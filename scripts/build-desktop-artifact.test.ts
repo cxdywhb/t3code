@@ -514,7 +514,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
-  it.effect("only enables macOS release updates for signed builds", () =>
+  it.effect("enables update feeds across signed, unsigned macOS, and Windows release builds", () =>
     Effect.gen(function* () {
       const release = yield* createBuildConfig(
         "mac",
@@ -535,12 +535,26 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         undefined,
         undefined,
       );
+      const win = yield* createBuildConfig(
+        "win",
+        "nsis",
+        "0.1.18",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
 
       assert.deepStrictEqual(release.publish, [
         { provider: "github", owner: "cxdywhb", repo: "t3code", releaseType: "release" },
       ]);
       assert.deepStrictEqual(mock.publish, [{ provider: "generic", url: "http://localhost:3000" }]);
-      assert.isNull(unsigned.publish);
+      assert.deepStrictEqual(unsigned.publish, [
+        { provider: "github", owner: "cxdywhb", repo: "t3code", releaseType: "release" },
+      ]);
+      assert.deepStrictEqual(win.publish, [
+        { provider: "github", owner: "cxdywhb", repo: "t3code", releaseType: "release" },
+      ]);
     }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
   );
 

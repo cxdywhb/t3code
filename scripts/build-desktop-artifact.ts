@@ -2853,11 +2853,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   const updateChannel = resolveDesktopUpdateChannel(version);
   // Missing publish config infers a GitHub feed from tokens; staging has no repository, so manifest generation would crash.
   buildConfig.publish = null;
-  // macOS 自动更新必须校验发布方签名；无证书的 fork 仅提供手动安装包。
-  if (!isDesktopPreviewVersion(version) && (platform !== "mac" || signed || mockUpdates)) {
+  // 所有非 preview 正式/测试版本统一写入 GitHub 更新源与清单（含未签名 macOS 与 Windows 本地包），
+  // 避免缺失 app-update.yml 或 latest*.yml 导致 APP 内无法检测更新。
+  if (!isDesktopPreviewVersion(version)) {
     const publishConfig = yield* resolveGitHubPublishConfig(
       updateChannel,
-      platform === "mac" && !mockUpdates ? "cxdywhb/t3code" : undefined,
+      mockUpdates ? undefined : "cxdywhb/t3code",
     );
     if (publishConfig) {
       buildConfig.publish = [publishConfig];

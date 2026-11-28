@@ -12,17 +12,26 @@ vp exec node scripts/release-xcode-mac.ts 0.1.25 --publish --notes /path/to/rele
 
 第一次切换签名时，通过 DMG 手动替换现有临时签名版或缺少更新源的版本。发布后用上一个同团队签名的版本实际走一遍「检查更新 → 下载 → 安装 → 重启」，确认进入新版本。手动安装用的临时签名包可单独验证和分发，稳定更新通道由带更新源的签名包维护。
 
-## X Code macOS 和 Windows 预发布
+## X Code 一键发布（macOS + Windows + Android）
 
-先将 Windows 构建产物中的 `latest-win-x64.yml` 复制为同目录下的 `latest.yml`。从现有 GitHub 预发布版本补充或更新安装包时，运行以下命令。
+使用 `.github/workflows/xcode-release.yml`（`workflow_dispatch`）构建全部平台并发布正式 GitHub Release：
+
+- macOS arm64 固定运行在 `macos-26`（`AppleSpeechEngine.swift` 需要 Xcode 26+ SDK），自动产物含 `X-Code-<version>-arm64.dmg`、`.zip`、`.blockmap` 与 `latest-mac.yml`，并自带 `app-update.yml`。
+- Windows x64 先由 `windows-2025` 原生编译 `t3-resource-monitor.exe`，再打包 NSIS + WSL 运行时并回 `windows-2025` 实机校验，保留规范清单 `latest.yml`。
+- Android arm64 APK 使用 Gradle/ccache 缓存构建并校验证书、Bundle 与 `.so`；配置 `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` secrets 后可保持升级签名一致。
+- 默认发布为正式 `Release`（`--latest`，非 `Pre-release`），仅当显式勾选 `prerelease` 时才标记为预发布。
+
+## X Code 资产补传与清单校验
+
+从本地目录校验或补传安装包、`.blockmap`、`latest.yml`、`latest-mac.yml`（以及可选 `--apk`）到现有 GitHub Release 时运行：
 
 ```sh
-vp run release:xcode:prerelease-assets 0.1.27 \
+vp run release:xcode:assets 0.1.28 \
   --mac-dir /path/to/mac-artifacts --win-dir /path/to/windows-artifacts \
   --publish
 ```
 
-命令要求两个平台的更新清单以及各安装包的差分索引齐全，校验版本、文件名、大小和 SHA-512，并检查 GitHub 上的附件与本地 SHA-256 一致。省略 `--publish` 只校验本地产物。临时签名的 macOS 手动安装包可以传入 `--generate-mac-manifest`，从本次构建的 DMG 和 ZIP 生成 `latest-mac.yml`。
+脚本会自动将 `latest-win-x64.yml` 规范化为 `latest.yml`，校对版本、文件名、大小和 SHA-512，生成 `SHA256SUMS.txt` 并核对远端 SHA-256 摘要；仅预发布版本需要额外传入 `--prerelease`。
 
 ## 上游发布流程
 

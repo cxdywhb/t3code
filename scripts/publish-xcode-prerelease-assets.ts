@@ -7,6 +7,7 @@ import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -18,6 +19,7 @@ import { parseUpdateManifest, serializeUpdateManifest } from "./lib/update-manif
 const repository = "cxdywhb/t3code";
 const Release = Schema.fromJsonString(
   Schema.Struct({
+    isDraft: Schema.Boolean,
     isPrerelease: Schema.Boolean,
     assets: Schema.Array(
       Schema.Struct({ name: Schema.String, digest: Schema.NullOr(Schema.String) }),
@@ -102,17 +104,19 @@ const requireUpdaterManifest = Effect.fn("requireXCodeUpdaterManifest")(function
 });
 
 const command = Command.make(
-  "publish-xcode-prerelease-assets",
+  "publish-xcode-assets",
   {
     version: Argument.String("version").pipe(
       Argument.withSchema(Schema.String.check(Schema.isPattern(/^\d+\.\d+\.\d+$/u))),
     ),
     macDir: Flag.String("mac-dir"),
     winDir: Flag.String("win-dir"),
+    apk: Flag.String("apk").pipe(Flag.optional),
     generateMacManifest: Flag.Boolean("generate-mac-manifest").pipe(Flag.withDefault(false)),
+    prerelease: Flag.Boolean("prerelease").pipe(Flag.withDefault(false)),
     publish: Flag.Boolean("publish").pipe(Flag.withDefault(false)),
   },
-  ({ version, macDir, winDir, generateMacManifest, publish }) =>
+  ({ version, macDir, winDir, apk, generateMacManifest, prerelease, publish }) =>
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -120,6 +124,9 @@ const command = Command.make(
         const macZip = yield* readAsset(macDir, `X-Code-${version}-arm64.zip`);
         const macDmg = yield* readAsset(macDir, `X-Code-${version}-arm64.dmg`);
         const windows = yield* readAsset(winDir, `X-Code-${version}-x64.exe`);
+        const apkAsset = Option.isSome(apk)
+          ? yield* readAsset(path.dirname(apk.value), path.basename(apk.value))
+          : null;
         const blockmaps = yield* Effect.forEach(
           [
             [macDir, macZip],
@@ -143,13 +150,30 @@ const command = Command.make(
             manifest + `path: ${macZip.url}\nsha512: ${macZip.sha512}\n`,
           );
         }
+        if (
+          !(yield* fs.exists(path.join(winDir, "latest.yml"))) &&
+          (yield* fs.exists(path.join(winDir, "latest-win-x64.yml")))
+        ) {
+          yield* fs.copyFile(
+            path.join(winDir, "latest-win-x64.yml"),
+            path.join(winDir, "latest.yml"),
+          );
+        }
 
         const macManifest = yield* requireUpdaterManifest(macDir, "latest-mac.yml", version, [
           macZip,
           macDmg,
         ]);
         const winManifest = yield* requireUpdaterManifest(winDir, "latest.yml", version, [windows]);
-        const files = [macZip, macDmg, windows, ...blockmaps, macManifest, winManifest];
+        const files = [
+          macZip,
+          macDmg,
+          windows,
+          ...blockmaps,
+          macManifest,
+          winManifest,
+          ...(apkAsset ? [apkAsset] : []),
+        ];
         const temporary = yield* fs.makeTempDirectoryScoped({ prefix: "xcode-release-assets-" });
         yield* fs.writeFileString(
           path.join(temporary, "SHA256SUMS.txt"),
@@ -169,13 +193,23 @@ const command = Command.make(
                 "--repo",
                 repository,
                 "--json",
-                "isPrerelease,assets",
+                "isDraft,isPrerelease,assets",
               ]),
             )
             .pipe(Effect.flatMap(Schema.decodeEffect(Release)));
           const before = yield* readRelease;
-          if (!before.isPrerelease) {
+          if (before.isDraft) {
+            return yield* new ReleaseAssetError({
+              message: `${tag} 仍是草稿状态，请先发布或取消草稿`,
+            });
+          }
+          if (prerelease && !before.isPrerelease) {
             return yield* new ReleaseAssetError({ message: `${tag} 必须是 GitHub 预发布版本` });
+          }
+          if (!prerelease && before.isPrerelease) {
+            return yield* new ReleaseAssetError({
+              message: `${tag} 不能是预发布版本，请先转为正式 Release`,
+            });
           }
           for (const { name, file, sha256 } of assets) {
             if (
@@ -211,7 +245,9 @@ const command = Command.make(
       }),
     ),
 ).pipe(
-  Command.withDescription("Validate and upload complete X Code macOS and Windows updater assets."),
+  Command.withDescription(
+    "Validate and upload complete X Code macOS, Windows, and optional Android release assets.",
+  ),
 );
 
 if (import.meta.main) {
