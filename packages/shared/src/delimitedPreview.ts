@@ -20,6 +20,7 @@ export function parseDelimitedPreview(
     detectCsv = true,
     stripBom = true,
     inputComplete = true,
+    onCell,
   }: {
     maxRows?: number;
     maxColumns?: number;
@@ -27,6 +28,7 @@ export function parseDelimitedPreview(
     detectCsv?: boolean;
     stripBom?: boolean;
     inputComplete?: boolean;
+    onCell?: (row: number, column: number, start: number, end: number) => void;
   } = {},
 ) {
   if (delimiter === "," && detectCsv) {
@@ -39,7 +41,11 @@ export function parseDelimitedPreview(
   let quoted = false;
   let truncated = false;
   let rowStart = stripBom && text.charCodeAt(0) === 0xfeff ? 1 : 0;
-  const endCell = () => {
+  let cellStart = rowStart;
+  let column = 0;
+  const endCell = (end: number) => {
+    if (!quoted) onCell?.(rows.length, column, cellStart, end);
+    column++;
     if (cell.length > maxCellLength) {
       let end = maxCellLength;
       const before = cell.charCodeAt(end - 1);
@@ -67,23 +73,139 @@ export function parseDelimitedPreview(
       }
     }
     if (!quoted && (char === delimiter || char === "\n" || char === "\r")) {
-      endCell();
+      endCell(index);
       if (char !== delimiter) {
         rows.push(row);
         row = [];
+        column = 0;
         if (char === "\r" && text[index + 1] === "\n") index++;
         rowStart = index + 1;
         if (rows.length === maxRows)
           return { rows, truncated: truncated || index < text.length - 1 };
       }
+      cellStart = index + 1;
     } else if (cell.length <= maxCellLength) cell += char;
     else truncated = true;
   }
   if (rowStart < text.length) {
-    endCell();
+    endCell(text.length);
     rows.push(row);
   }
   return { rows, truncated: truncated || quoted };
+}
+
+export function deleteDelimitedTrack(
+  text: string,
+  delimiter: "," | ";" | "\t",
+  axis: "row" | "column",
+  index: number,
+  { detectCsv = true } = {},
+) {
+  if (!Number.isSafeInteger(index) || index < 0) return null;
+  let separator: "," | ";" | "\t" = delimiter;
+  if (delimiter === "," && detectCsv) {
+    const detector = createCsvPreviewDetector();
+    separator = detector.push(text) ?? detector.finish(true);
+  }
+  const parts: string[] = [];
+  let cursor = 0;
+  let found = false;
+  let rowStart = 0;
+  const remove = (start: number, end: number) => {
+    parts.push(text.slice(cursor, start));
+    cursor = end;
+    found = true;
+  };
+  const parsed = parseDelimitedPreview(text, separator, {
+    detectCsv: false,
+    maxRows: Infinity,
+    maxColumns: Infinity,
+    maxCellLength: text.length,
+    onCell(row, column, start, end) {
+      if (column === 0) rowStart = start;
+      if (axis === "column" && column === index) {
+        if (column > 0) remove(start - 1, end);
+        else remove(start, text[end] === separator ? end + 1 : end);
+      }
+      if (axis === "row" && row === index && text[end] !== separator) {
+        if (end < text.length) remove(rowStart, end + (text.startsWith("\r\n", end) ? 2 : 1));
+        else if (row > 0)
+          remove(rowStart - (text.slice(rowStart - 2, rowStart) === "\r\n" ? 2 : 1), end);
+        else remove(rowStart, end);
+      }
+    },
+  });
+  if (parsed.truncated || !found) return null;
+  let columns = 0;
+  for (const [row, cells] of parsed.rows.entries()) {
+    if (axis === "row" && row === index) continue;
+    columns = Math.max(columns, cells.length - (axis === "column" && index < cells.length ? 1 : 0));
+  }
+  const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
+  if (!columns) return { text: bom, columns };
+  parts.push(text.slice(cursor));
+  let next = parts.join("");
+  // A blank final record needs an explicit empty field when the original had no trailing newline.
+  if (!/[\r\n]$/.test(text) && (next === bom || /[\r\n]$/.test(next))) next += '""';
+  if (separator !== "\t") {
+    const detector = createCsvPreviewDetector();
+    const detected = detector.push(next) ?? detector.finish(true);
+    if (detected !== separator) {
+      const protectedFields: string[] = [];
+      let from = 0;
+      parseDelimitedPreview(next, separator, {
+        detectCsv: false,
+        maxRows: Infinity,
+        maxColumns: Infinity,
+        maxCellLength: next.length,
+        onCell(_row, _column, start, end) {
+          const raw = next.slice(start, end);
+          if (raw.startsWith('"') || !raw.includes(detected)) return;
+          protectedFields.push(next.slice(from, start), `"${raw.replaceAll('"', '""')}"`);
+          from = end;
+        },
+      });
+      next = protectedFields.join("") + next.slice(from);
+    }
+  }
+  return { text: next, columns };
+}
+
+export function replaceDelimitedCell(
+  text: string,
+  delimiter: "," | ";" | "\t",
+  row: number,
+  column: number,
+  value: string,
+  { detectCsv = true } = {},
+): string | null {
+  if (value.includes("\0")) return null;
+  let columnDelimiter: "," | ";" | "\t" = delimiter;
+  if (delimiter === "," && detectCsv) {
+    const detector = createCsvPreviewDetector();
+    columnDelimiter = detector.push(text) ?? detector.finish(true);
+  }
+  let span: { start: number; end: number } | undefined;
+  const parsed = parseDelimitedPreview(text, columnDelimiter, {
+    maxRows: row + 1,
+    maxColumns: column + 1,
+    maxCellLength: text.length,
+    detectCsv: false,
+    onCell: (r, c, start, end) => {
+      if (r === row && c === column) span = { start, end };
+    },
+  });
+  if (!span) return null;
+  if (parsed.rows[row]?.[column] === value) return text;
+  const { start, end } = span;
+  const quoted =
+    text[start] === '"' ||
+    value === "" ||
+    value.includes(columnDelimiter) ||
+    (columnDelimiter !== "\t" && /[,;]/.test(value)) ||
+    /["\r\n]/.test(value);
+  const encoded = quoted ? `"${value.replaceAll('"', '""')}"` : value;
+  return text.slice(0, start) + encoded + text.slice(end);
 }
 
 // Push text until a delimiter is returned, or finish at the end of the sample. Records are

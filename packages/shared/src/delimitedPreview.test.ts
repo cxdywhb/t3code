@@ -1,5 +1,30 @@
 import { describe, expect, it } from "vite-plus/test";
-import { filePreviewDelimiter, parseDelimitedPreview } from "./delimitedPreview.ts";
+import {
+  deleteDelimitedTrack,
+  filePreviewDelimiter,
+  parseDelimitedPreview,
+  replaceDelimitedCell,
+} from "./delimitedPreview.ts";
+
+describe("delimited cell editing", () => {
+  it("replaces only the requested cell while retaining original line endings and other fields", () => {
+    const text = '\ufeffname,comment,number\r\n"Ada","old\r\nline",0004\r\nBob,,0020';
+    expect(replaceDelimitedCell(text, ",", 1, 1, 'new, "quoted"\nline')).toBe(
+      '\ufeffname,comment,number\r\n"Ada","new, ""quoted""\nline",0004\r\nBob,,0020',
+    );
+    expect(replaceDelimitedCell(text, ",", 1, 1, "old\r\nline")).toBe(text);
+  });
+
+  it("honors the detected delimiter and preserves a record emptied by an edit", () => {
+    expect(replaceDelimitedCell("a;b\r\n1;2", ",", 0, 1, "b;c")).toBe('a;"b;c"\r\n1;2');
+    expect(replaceDelimitedCell("one\ttwo\r\n3\t4", "\t", 1, 0, "5\t6")).toBe(
+      'one\ttwo\r\n"5\t6"\t4',
+    );
+    expect(replaceDelimitedCell("last", ",", 0, 0, "")).toBe('""');
+    expect(replaceDelimitedCell('one,"unfinished', ",", 0, 1, "new")).toBeNull();
+    expect(replaceDelimitedCell("one", ",", 0, 1, "new")).toBeNull();
+  });
+});
 
 describe("delimited file previews", () => {
   it("falls back to the file name under generic MIME types", () => {
@@ -184,4 +209,44 @@ describe("delimited file previews", () => {
       }).rows[0]?.[0],
     ).toHaveLength(3000);
   });
+});
+
+it("deletes logical records and fields without reserializing other values", () => {
+  const csv = '\uFEFFa;b;c\r\n01;"two\r\nlines";"005"\r\nlast;;';
+  expect(deleteDelimitedTrack(csv, ",", "row", 1)?.text).toBe("\uFEFFa;b;c\r\nlast;;");
+  expect(deleteDelimitedTrack(csv, ",", "column", 1)?.text).toBe('\uFEFFa;c\r\n01;"005"\r\nlast;');
+  expect(deleteDelimitedTrack(csv, ",", "row", 2)?.text).toBe(
+    '\uFEFFa;b;c\r\n01;"two\r\nlines";"005"',
+  );
+  expect(deleteDelimitedTrack("a\tb\n1\n2\t3\n", "\t", "column", 1)?.text).toBe("a\n1\n2\n");
+  expect(deleteDelimitedTrack("a,b\nsolo", ",", "column", 0)?.text).toBe('b\n""');
+  expect(deleteDelimitedTrack("\ufeffid\r\n1", ",", "column", 0)?.text).toBe("\ufeff");
+  expect(deleteDelimitedTrack("a,b\nx,", ",", "column", 0)?.text).toBe('b\n""');
+  expect(deleteDelimitedTrack("h\n\nx", ",", "row", 2)?.text).toBe('h\n""');
+  expect(deleteDelimitedTrack("a,b\n1,2,3", ",", "row", 1)).toEqual({ text: "a,b", columns: 2 });
+  expect(deleteDelimitedTrack('a,b\n1,"open', ",", "row", 0)).toBeNull();
+});
+
+it("preserves the indexed delimiter across edits and row deletions", () => {
+  expect(replaceDelimitedCell("A,B\nC;D,E,F", ",", 0, 0, "A;X", { detectCsv: false })).toBe(
+    '"A;X",B\nC;D,E,F',
+  );
+  const singleColumn = deleteDelimitedTrack("name;id,value\nsam;2,10\npat;3,20", ",", "column", 1);
+  expect(singleColumn?.text).toBe('"name;id"\n"sam;2"\n"pat;3"');
+  expect(parseDelimitedPreview(singleColumn!.text, ",").rows).toEqual([
+    ["name;id"],
+    ["sam;2"],
+    ["pat;3"],
+  ]);
+  const deleted = deleteDelimitedTrack(
+    "Left;tag,Right\nkeep,only\npayload;tag,with,extra",
+    ",",
+    "row",
+    1,
+    { detectCsv: false },
+  );
+  expect(deleted).toEqual({ text: '"Left;tag",Right\n"payload;tag",with,extra', columns: 3 });
+  expect(replaceDelimitedCell(deleted!.text, ",", 1, 1, "Z", { detectCsv: false })).toBe(
+    '"Left;tag",Right\n"payload;tag",Z,extra',
+  );
 });
