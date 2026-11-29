@@ -246,9 +246,10 @@ it("asks for confirmation before removing a project from its folder menu", async
       variant: "destructive",
     }),
   );
-  expect(show.mock.calls[0]?.[0]).toContainEqual(
-    expect.objectContaining({ id: "remove-project", label: "Remove project", destructive: true }),
-  );
+  expect(show.mock.calls[0]?.[0]).toContainEqual({
+    id: "remove-project",
+    label: "Remove project",
+  });
   expect(dispatch).not.toHaveBeenCalled();
 });
 

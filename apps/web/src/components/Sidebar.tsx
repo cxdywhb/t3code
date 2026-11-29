@@ -1393,8 +1393,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     {
                       id: "remove-project",
                       label: gt("Remove project"),
-                      icon: "trash",
-                      destructive: true,
                     } as const,
                   ]
                 : []),
