@@ -1,3 +1,4 @@
+import { collectHit, type SearchPage } from "../previewSearchResults";
 // Adapted from opencode (MIT). Copyright (c) 2025 opencode. See LICENSE.opencode.
 import {
   initWasm,
@@ -21,7 +22,11 @@ import { serveWorker, Transfer } from "./worker-rpc";
 // One worker holds one open workbook: its engine, recalculation, display lists and the painting of its cells. The
 // window terminates the worker when the workbook closes, which is the only way the engine's memory is given back.
 
+type Track = { sheet: number; axis: "row" | "column"; index: number };
 type Opened = {
+  readonly source: ArrayBuffer | undefined;
+  exportBook?: WorkbookHandle;
+  hidden: Track[];
   readonly workbook: WorkbookHandle;
   /** The active sheet's metadata; the engine draws only the active sheet. */
   info: SheetInfo;
@@ -49,6 +54,8 @@ serveWorker<SheetMethods>({
     const info = workbook.sheetInfo();
 
     state.opened = {
+      source: input.original,
+      hidden: [],
       workbook,
       info,
       ends: new Map(),
@@ -75,6 +82,110 @@ serveWorker<SheetMethods>({
     attempt(() => show(opened, current));
 
     throw new Error(`Sheet ${input.sheet} could not open`);
+  },
+  search: ({ sheet, query, offset }) => {
+    const opened = required();
+    const page: SearchPage = { total: 0, hits: [] };
+    const { used, hidden } = layout(opened.workbook, sheet);
+    const sheetId = opened.info.sheetIds[sheet]!;
+    const needle = query.toLowerCase();
+    const visit = (top: number, bottom: number, left: number, right: number) => {
+      const result = opened.workbook.findText({
+        text: query,
+        range: {
+          sheetId,
+          range: {
+            kind: "rowCol",
+            start: { row: top, col: left },
+            end: { row: bottom, col: right },
+          },
+        },
+        limit: 10000,
+      });
+      if (!result.ok) throw new Error("Sheet search failed");
+      // The engine caps one reply at 10,000. Split dense ranges in reading order for an exact count.
+      if (result.truncated && bottom > top) {
+        const middle = Math.floor((top + bottom) / 2);
+        visit(top, middle, left, right);
+        visit(middle + 1, bottom, left, right);
+      } else if (result.truncated && right > left) {
+        const middle = Math.floor((left + right) / 2);
+        visit(top, bottom, left, middle);
+        visit(top, bottom, middle + 1, right);
+      } else
+        for (const { cell, text } of result.matches) {
+          if (
+            hidden.rows.some((span) => span.start <= cell.row && span.end >= cell.row) ||
+            hidden.columns.some((span) => span.start <= cell.col && span.end >= cell.col)
+          )
+            continue;
+          collectHit(
+            page,
+            offset,
+            cell.row,
+            cell.col,
+            text,
+            Math.max(0, text.toLowerCase().indexOf(needle)),
+          );
+        }
+    };
+    if (used) visit(used.top, used.bottom, used.left, used.right);
+    return page;
+  },
+  track: (input) => {
+    const { sheet, axis, index, action } = input;
+    const opened = active(sheet);
+    const visibility = (track: Track, hidden: boolean) =>
+      track.axis === "column"
+        ? { type: "setColVisibility", sheet: track.sheet, col: track.index, hidden }
+        : { type: "setRowVisibility", sheet: track.sheet, row: track.index, hidden };
+    const deletion = (track: Track) => ({
+      type: track.axis === "column" ? "deleteCols" : "deleteRows",
+      sheet: track.sheet,
+      at: track.index,
+      count: 1,
+    });
+    let copy: ArrayBuffer | undefined;
+    if (action === "delete") {
+      // Export only the requested deletions; temporary preview widths and visibility stay local.
+      if (!opened.source) throw new Error("The original workbook is not available");
+      const output = (opened.exportBook ??= openWorkbook(new Uint8Array(opened.source)));
+      const op = deletion(input);
+      output.applyOps([op]);
+      try {
+        const saved = output.saveWithWarnings();
+        if (saved.warnings.length) throw new Error(saved.warnings[0]!.message);
+        copy = saved.bytes.slice().buffer;
+        opened.info = opened.workbook.applyOps([op]).sheetInfo;
+      } catch (cause) {
+        output.undo();
+        throw cause;
+      }
+      opened.hidden = opened.hidden.flatMap((track) =>
+        track.sheet !== sheet || track.axis !== axis || track.index < index
+          ? [track]
+          : track.index === index
+            ? []
+            : [{ ...track, index: track.index - 1 }],
+      );
+    } else if (action === "hide") {
+      opened.info = opened.workbook.applyOps([visibility(input, true)]).sheetInfo;
+      opened.hidden.push({ sheet, axis, index });
+    } else {
+      opened.info = opened.workbook.applyOps(
+        opened.hidden
+          .filter((track) => track.sheet === sheet)
+          .map((track) => visibility(track, false)),
+      ).sheetInfo;
+      opened.hidden = opened.hidden.filter((track) => track.sheet !== sheet);
+    }
+    opened.ends.clear();
+    const result = {
+      layout: show(opened, sheet),
+      hasHidden: opened.hidden.some((track) => track.sheet === sheet),
+      ...(copy && { copy }),
+    };
+    return copy ? new Transfer(result, [copy]) : result;
   },
   resize: (input) => {
     const opened = active(input.sheet);

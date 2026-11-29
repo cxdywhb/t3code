@@ -260,7 +260,7 @@ it.each([false, true])(
   },
 );
 
-it("requests current dimensions after resizing and scrolling away and back before a frame arrives", async () => {
+async function renderSparseSheet(onError = vi.fn()) {
   const archive = new JSZip();
   archive.file(
     "xl/workbook.xml",
@@ -272,13 +272,12 @@ it("requests current dimensions after resizing and scrolling away and back befor
   );
   archive.file(
     "xl/worksheets/sheet1.xml",
-    '<worksheet><sheetData><row r="1"><c r="A1"><v>42</v></c></row><row r="1000"><c r="A1000"><v>99</v></c></row></sheetData></worksheet>',
+    '<worksheet><sheetData><row r="1"><c r="A1"><v>42</v></c></row><row r="1000"><c r="A1000"><v>4299</v></c></row></sheetData></worksheet>',
   );
   const bytes = await archive.generateAsync({ type: "arraybuffer" });
   const container = document.createElement("div");
   Object.assign(container.style, { display: "flex", width: "500px", height: "300px" });
-  const onError = vi.fn();
-  await using screen = await render(
+  return render(
     createElement(Spreadsheet, {
       bytes,
       view: { digitWidth: 7, themeFonts: { major: "Calibri Light", minor: "Calibri" } },
@@ -287,6 +286,29 @@ it("requests current dimensions after resizing and scrolling away and back befor
     }),
     { container },
   );
+}
+
+it("follows the search field's arrow keys to distant worksheet cells", async () => {
+  await using screen = await renderSparseSheet();
+  const grid = screen.getByRole("grid", { name: "Sample" });
+  await expect.element(grid).toBeVisible();
+  await screen.getByRole("button", { name: "Find in preview" }).click();
+  const input = page.getByRole("combobox", { name: "Find in preview" });
+  await input.fill("42");
+  await expect.element(page.getByRole("option", { name: /Row 1000/ })).toBeVisible();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(grid).toHaveAttribute("aria-activedescendant", "office-cell-999-0");
+  await vi.waitFor(() => expect(grid.element().scrollTop).toBeGreaterThan(1000));
+  await expect.element(input).toHaveFocus();
+  await userEvent.keyboard("{ArrowUp}");
+  await expect.element(grid).toHaveAttribute("aria-activedescendant", "office-cell-0-0");
+  await vi.waitFor(() => expect(grid.element().scrollTop).toBe(0));
+  await expect.element(input).toHaveFocus();
+});
+
+it("requests current dimensions after resizing and scrolling away and back before a frame arrives", async () => {
+  const onError = vi.fn();
+  await using screen = await renderSparseSheet(onError);
   await expect.element(screen.getByRole("grid", { name: "Sample" })).toBeVisible();
   const root = screen.getByRole("grid", { name: "Sample" }).element();
   const canvas = root.querySelector("canvas")!;
@@ -482,4 +504,61 @@ it("Shift+Click on a hyperlinked cell does not follow the link", async () => {
 
   await clickLink(false);
   expect(open).toHaveBeenCalledWith("https://example.com/", "_blank", "noopener,noreferrer");
+});
+
+it("finds cells, reverses preview hides and saves a deleted track into a separate workbook", async () => {
+  const zip = new JSZip();
+  zip.file(
+    "xl/workbook.xml",
+    '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sample" sheetId="1" r:id="s"/></sheets></workbook>',
+  );
+  zip.file(
+    "xl/_rels/workbook.xml.rels",
+    '<Relationships><Relationship Id="s" Target="worksheets/sheet1.xml" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"/></Relationships>',
+  );
+  zip.file(
+    "xl/worksheets/sheet1.xml",
+    '<worksheet><sheetData><row r="1"><c r="A1"><v>42</v></c></row><row r="2"><c r="B2"><v>123</v></c></row><row r="3"><c r="C3"><v>456</v></c></row></sheetData></worksheet>',
+  );
+  const view = { digitWidth: 7, themeFonts: { major: "Calibri", minor: "Calibri" } };
+  const client = () =>
+    createWorkerClient<SheetMethods>(
+      new Worker(new URL("./spreadsheet.worker.ts", import.meta.url), { type: "module" }),
+    );
+  const engine = client();
+  const copy = client();
+  try {
+    const original = await zip.generateAsync({ type: "arraybuffer" });
+    zip.file(
+      "xl/worksheets/sheet1.xml",
+      '<worksheet><sheetData><row r="2"><c r="B2"><v>123</v></c></row></sheetData></worksheet>',
+    );
+    await engine.call("open", {
+      bytes: await zip.generateAsync({ type: "arraybuffer" }),
+      original,
+      view,
+    });
+    const search = { sheet: 0, query: "123", offset: 0 };
+    expect((await engine.call("search", search)).hits).toEqual([
+      { row: 1, column: 1, text: "123" },
+    ]);
+    const row = { sheet: 0, axis: "row", index: 1 } as const;
+    await engine.call("track", { ...row, action: "hide" });
+    expect((await engine.call("search", search)).total).toBe(0);
+    await engine.call("track", { ...row, action: "restore" });
+    const edited = await engine.call("track", {
+      sheet: 0,
+      axis: "column",
+      index: 0,
+      action: "delete",
+    });
+    await copy.call("open", { bytes: edited.copy!, view });
+    expect((await copy.call("search", search)).hits).toEqual([{ row: 1, column: 0, text: "123" }]);
+    expect((await copy.call("search", { ...search, query: "456" })).hits).toEqual([
+      { row: 2, column: 1, text: "456" },
+    ]);
+  } finally {
+    engine.close();
+    copy.close();
+  }
 });

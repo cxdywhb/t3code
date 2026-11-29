@@ -14156,5 +14156,8 @@
   "5fca044edc752cb3": "Rechercher dans l’aperçu",
   "45aea66fe383d4c0": "{count} résultats",
   "e4bc1643eb024e23": "Ligne {line}",
-  "c799f26bc8728d88": "Ligne {row}"
+  "c799f26bc8728d88": "Ligne {row}",
+  "7de9abe4abe0f179": "Impossible de modifier cette feuille.",
+  "61c101f6f3839abe": "Supprimer la ligne et enregistrer une copie",
+  "a71f598fc3554cd1": "Supprimer la colonne et enregistrer une copie"
 }

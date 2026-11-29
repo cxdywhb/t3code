@@ -14151,5 +14151,8 @@
   "5fca044edc752cb3": "Buscar en la vista previa",
   "45aea66fe383d4c0": "{count} resultados",
   "e4bc1643eb024e23": "Línea {line}",
-  "c799f26bc8728d88": "Fila {row}"
+  "c799f26bc8728d88": "Fila {row}",
+  "7de9abe4abe0f179": "No se pudo modificar esta hoja.",
+  "61c101f6f3839abe": "Eliminar fila y guardar una copia",
+  "a71f598fc3554cd1": "Eliminar columna y guardar una copia"
 }

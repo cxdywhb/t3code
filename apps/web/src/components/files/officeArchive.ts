@@ -284,6 +284,7 @@ function boundedWorksheet(
     shared: boolean;
   } | null = null;
   let truncated = false;
+  let protectedSheet = false;
   const coordinate = (ref: string) => {
     const match = /^([A-Z]{1,3})([1-9]\d{0,6})$/.exec(ref);
     if (!match) throw new PreviewError({ code: "workbook-cell-coordinates" });
@@ -303,6 +304,7 @@ function boundedWorksheet(
     )
       throw new PreviewError({ code: "workbook-structure" });
     const attribute = (name: string) => tag.attributes[name]?.value;
+    if (depth === 2 && tag.local === "sheetProtection") protectedSheet = true;
     if (["dimension", "mergeCell", "col"].includes(tag.local))
       metadataAttributes.set(
         xml.slice(xml.lastIndexOf("<", parser.position - 1), parser.position),
@@ -473,6 +475,7 @@ function boundedWorksheet(
           )
           .join("")}${metadata(xml.slice(dataEnd))}`,
     truncated,
+    protectedSheet,
   };
 }
 
@@ -597,15 +600,18 @@ async function boundWorkbook(archive: JSZip) {
   }
   const budget = { remaining: 1024 * 1024, cells: 0 };
   let truncated = false;
+  let protectedSheet = false;
   for (const path of new Set(sheetPaths)) {
     const file = archive.file(path);
     if (!file) throw new PreviewError({ code: "workbook-missing-sheet" });
     const sheet = boundedWorksheet(await file.async("string"), strings, budget);
     archive.file(path, sheet.xml);
     truncated ||= sheet.truncated;
+    protectedSheet ||= sheet.protectedSheet;
   }
   return {
     truncated,
+    protectedSheet,
     view: { themeFonts, digitWidth },
   };
 }
@@ -1346,6 +1352,7 @@ export async function prepareOffice(
     bytes: await result.archive.generateAsync({ type: "arraybuffer", compression: "STORE" }),
     truncated: result.word?.truncated || result.workbook?.truncated || false,
     view: result.workbook?.view,
+    ...(result.workbook?.protectedSheet && { protectedSheet: true }),
   };
 }
 

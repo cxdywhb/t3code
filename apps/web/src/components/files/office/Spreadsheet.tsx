@@ -1,7 +1,8 @@
+import { PreviewHeaderItem } from "../previewHeaderSlots";
 import * as Schema from "effect/Schema";
 import { observeResize } from "~/lib/observeResize";
 import { msg, useGT } from "gt-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { m } from "~/i18n/messages";
 import {
   cellAtPoint,
@@ -38,6 +39,9 @@ import {
 import { externalUrl } from "./links";
 import { bufferedViewport, cachedViewport, retainCachedViewport } from "./sheet-viewport";
 
+import { PreviewSearch } from "../PreviewSearch";
+import { readLocalApi } from "~/localApi";
+
 const isSupersededError = Schema.is(SupersededError);
 
 type Client = ReturnType<typeof createWorkerClient<SheetMethods>>;
@@ -48,14 +52,18 @@ type Opened = {
   target?: CellAddr | undefined;
 };
 export default function Spreadsheet(props: {
+  name?: string;
+  exportSource?: ArrayBuffer | undefined;
   bytes: ArrayBuffer;
   view: WorkbookView;
   onDetails: (text: string) => void;
   onError: (cause: unknown) => void;
 }) {
-  const { onError, bytes: source, onDetails, view } = props;
+  const { onError, bytes: source, exportSource, onDetails, view } = props;
   const gt = useGT();
   const [preview, setPreview] = useState<{ opened: Opened; error?: string }>();
+  const [hiddenSheets, setHiddenSheets] = useState(new Set<number>());
+  const [updating, setUpdating] = useState(false);
   const picking = useRef<AbortController | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Open the workbook worker and cancel workbook and sheet requests when the source changes or unmounts.
   useEffect(() => {
@@ -70,8 +78,10 @@ export default function Spreadsheet(props: {
     worker.addEventListener("error", fail);
     worker.addEventListener("messageerror", fail);
     const bytes = source.slice(0);
+    const original = exportSource?.slice(0);
+    const transfer = original ? [bytes, original] : [bytes];
     void engine
-      .call("open", { bytes, view }, { transfer: [bytes], signal: controller.signal })
+      .call("open", { bytes, original, view }, { transfer, signal: controller.signal })
       .then((value) => {
         if (!value) throw new Error(m(msg("This workbook has no visible sheets.")));
         setPreview({ opened: { ...value, engine } });
@@ -89,9 +99,9 @@ export default function Spreadsheet(props: {
       picking.current?.abort();
       engine.close();
     };
-  }, [source, view, onDetails, onError]);
+  }, [source, exportSource, view, onDetails, onError]);
   const show = (sheet: number, target?: CellAddr) => {
-    if (!preview) return;
+    if (!preview || updating) return;
     const { opened } = preview;
     picking.current?.abort();
     // The previous reply may have queued a state update that React has yet to commit.
@@ -111,14 +121,93 @@ export default function Spreadsheet(props: {
   };
   if (!preview) return <FileSurfaceLoading />;
   const { opened, error } = preview;
+  const sheet = opened.layout.info.activeSheet;
+  const track = async (
+    axis: "row" | "column",
+    index: number,
+    action: "hide" | "restore" | "delete",
+  ) => {
+    if (updating) return;
+    picking.current?.abort();
+    setUpdating(true);
+    try {
+      const result = await opened.engine.call("track", { sheet, axis, index, action });
+      if (result.copy) {
+        const url = URL.createObjectURL(
+          new Blob([result.copy], {
+            type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          }),
+        );
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        const basename = (props.name ?? "").split(/[\\/]/).at(-1) || "sheet.xlsx";
+        anchor.download = basename.replace(/\.xlsx$/i, "-edited.xlsx");
+        anchor.click();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+      }
+      setHiddenSheets((previous) => {
+        const next = new Set(previous);
+        if (result.hasHidden) next.add(sheet);
+        else next.delete(sheet);
+        return next;
+      });
+      setPreview({ opened: { ...opened, layout: result.layout, target: undefined } });
+    } catch {
+      setPreview({ opened, error: gt("Could not change this worksheet.") });
+    }
+    setUpdating(false);
+  };
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {error ? <FileSurfaceNotice>{error}</FileSurfaceNotice> : null}
+      <PreviewSearch
+        key={`search-${sheet}`}
+        revision={opened.layout}
+        search={(query, offset, signal) =>
+          opened.engine.call("search", { sheet, query, offset }, { signal, key: "search" })
+        }
+        onSelect={(hit) =>
+          setPreview({ opened: { ...opened, target: { row: hit.row, col: hit.column ?? 0 } } })
+        }
+      />
+      {hiddenSheets.has(sheet) && (
+        <PreviewHeaderItem slot="actions">
+          <button
+            type="button"
+            disabled={updating}
+            className="self-end px-3 text-xs hover:underline"
+            onClick={() => void track("row", 0, "restore")}
+          >
+            {gt("Unhide all")}
+          </button>
+        </PreviewHeaderItem>
+      )}
       <SpreadsheetGrid
         key={opened.layout.info.activeSheet}
         engine={opened.engine}
         layout={opened.layout}
         initialCell={opened.target}
+        onTrackMenu={async (event, axis, index) => {
+          if (updating) return;
+          const items = [
+            { id: "hide", label: axis === "row" ? gt("Hide row") : gt("Hide column") },
+          ];
+          if (exportSource)
+            items.push({
+              id: "delete",
+              label:
+                axis === "row"
+                  ? gt("Delete row and save a copy")
+                  : gt("Delete column and save a copy"),
+            });
+          const api = readLocalApi();
+          if (!api) return;
+          const action = await api.contextMenu.show(items, {
+            x: event.clientX,
+            y: event.clientY,
+          });
+          if (action === "hide" || action === "delete") await track(axis, index, action);
+        }}
         onNavigate={(name, cell) => {
           const tab = opened.tabs.find((tab) => tab.name.toLowerCase() === name.toLowerCase());
           if (tab) show(tab.index, cell);
@@ -153,6 +242,7 @@ export default function Spreadsheet(props: {
           <button
             key={tab.index}
             type="button"
+            disabled={updating}
             role="tab"
             aria-selected={tab.index === opened.layout.info.activeSheet}
             tabIndex={tab.index === opened.layout.info.activeSheet ? 0 : -1}
@@ -170,11 +260,14 @@ export default function Spreadsheet(props: {
 function SpreadsheetGrid(props: {
   engine: Client;
   layout: SheetLayout;
+  onTrackMenu: (event: MouseEvent, axis: "row" | "column", index: number) => void;
   initialCell: CellAddr | undefined;
   onNavigate: (sheet: string, cell: CellAddr) => void;
 }) {
   const { onNavigate, layout, engine, initialCell } = props;
+  const showCell = useRef<((cell: CellAddr | undefined) => void) | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const savedScroll = useRef<{ x: number; y: number } | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const spacer = useRef<HTMLDivElement>(null);
   const columnHeaderBand = useRef<HTMLDivElement>(null);
@@ -182,6 +275,7 @@ function SpreadsheetGrid(props: {
   const [notice, setNotice] = useState("");
   const [reader, setReader] = useState<{ row: number; col: number; text: string }[]>([]);
   const [active, setActive] = useState({ row: 0, col: 0 });
+  const menu = useEffectEvent(props.onTrackMenu);
   const navigate = useRef(onNavigate);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep the installed native pointer listener calling the latest navigation handler without restarting the canvas engine.
   useEffect(() => {
@@ -204,7 +298,7 @@ function SpreadsheetGrid(props: {
     const sheet = info.activeSheet;
     const frozen = { rows: info.frozenRows, cols: info.frozenCols };
     const headers = { width: 44, height: headerHeight };
-    let selection: Selection = selectionAt(initialCell ?? { row: 0, col: 0 });
+    let selection: Selection = selectionAt({ row: 0, col: 0 });
     let painted: Painted | undefined;
     let grid: ReturnType<typeof shiftGrid> | undefined;
     let raf = 0;
@@ -226,8 +320,8 @@ function SpreadsheetGrid(props: {
     let header: "row" | "column" | "all" | undefined;
     let pressed: { row: number; col: number } | undefined;
     let end: { x: number; y: number } | undefined;
-    let left = info.initialScrollX;
-    let top = info.initialScrollY;
+    let left = savedScroll.current?.x ?? info.initialScrollX;
+    let top = savedScroll.current?.y ?? info.initialScrollY;
     let drawn = { x: left, y: top };
     let reachX = 0;
     let reachY = 0;
@@ -420,7 +514,7 @@ function SpreadsheetGrid(props: {
       void engine
         .call("position", { sheet, cell }, { key: "position", signal: controller.signal })
         .then((position) => {
-          if (!position || controller.signal.aborted) return;
+          if (!position || controller.signal.aborted || selection.focus !== cell) return;
           const panes = painted?.frame.frozen ?? { width: 0, height: 0 };
           const place = (start: number, next: number, current: number, visible: number) =>
             start < current ? start : next > current + visible ? next - visible : current;
@@ -450,7 +544,7 @@ function SpreadsheetGrid(props: {
         })
         .catch(() => undefined);
     };
-    const hit = (event: PointerEvent) => {
+    const hit = (event: MouseEvent) => {
       if (!grid) return;
       const rect = target.getBoundingClientRect();
       const x = event.clientX - rect.left - headers.width;
@@ -685,6 +779,14 @@ function SpreadsheetGrid(props: {
     const leave = () => {
       if (!drag && !resizing) root.style.cursor = "";
     };
+    const contextMenu = (event: MouseEvent) => {
+      const found = hit(event);
+      if (!found || found.x < 0 === found.y < 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      menu(event, found.x < 0 ? "row" : "column", found.x < 0 ? found.cell.row : found.cell.col);
+    };
+    root.addEventListener("contextmenu", contextMenu);
     root.addEventListener("scroll", schedule);
     root.addEventListener("keydown", key);
     root.addEventListener("pointerdown", pointerDown);
@@ -697,19 +799,20 @@ function SpreadsheetGrid(props: {
     window.addEventListener("resize", schedule);
     resizeArea();
     root.scrollTo({ left, top });
-    if (initialCell) {
-      selection = at(initialCell);
-      reveal();
-    }
-    read();
-    schedule();
+    showCell.current = (cell) => {
+      select(cell ? at(cell) : selectionAt({ row: 0, col: 0 }));
+      if (cell) reveal();
+    };
     return () => {
+      showCell.current = null;
       controller.abort();
+      savedScroll.current = { x: root.scrollLeft, y: root.scrollTop };
       readController?.abort();
       cancelAnimationFrame(raf);
       unobserve();
       window.removeEventListener("resize", schedule);
       painted?.frame.bitmap.close();
+      root.removeEventListener("contextmenu", contextMenu);
       root.removeEventListener("scroll", schedule);
       root.removeEventListener("keydown", key);
       root.removeEventListener("pointerdown", pointerDown);
@@ -719,6 +822,11 @@ function SpreadsheetGrid(props: {
       root.removeEventListener("lostpointercapture", cancel);
       root.removeEventListener("pointerleave", leave);
     };
+  }, [engine, layout]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Move the live canvas selection without restarting its render loop on each search result.
+  useEffect(() => {
+    showCell.current?.(initialCell);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A replacement engine or layout installs a fresh canvas selection above.
   }, [engine, layout, initialCell]);
   return (
     <div className="relative flex min-h-0 flex-1">
@@ -734,7 +842,7 @@ function SpreadsheetGrid(props: {
         aria-colcount={lastCell.col + 1}
         aria-activedescendant={`office-cell-${active.row}-${active.col}`}
         // The sheet is white in every theme, so its scrollbars keep the light theme's thumb.
-        className="relative min-h-0 min-w-0 flex-1 select-none overflow-auto bg-white scheme-light outline-none [--app-scrollbar-thumb-hover:rgb(191_191_191)] [--app-scrollbar-thumb:rgb(217_217_217)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="file-preview-scroll relative min-h-0 min-w-0 flex-1 select-none overflow-auto bg-white scheme-light outline-none [--app-scrollbar-thumb-hover:rgb(191_191_191)] [--app-scrollbar-thumb:rgb(217_217_217)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <div
           ref={spacer}

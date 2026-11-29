@@ -14165,5 +14165,8 @@
   "5fca044edc752cb3": "Find in preview",
   "45aea66fe383d4c0": "{count} results",
   "e4bc1643eb024e23": "Line {line}",
-  "c799f26bc8728d88": "Row {row}"
+  "c799f26bc8728d88": "Row {row}",
+  "7de9abe4abe0f179": "Could not change this worksheet.",
+  "61c101f6f3839abe": "Delete row and save a copy",
+  "a71f598fc3554cd1": "Delete column and save a copy"
 }

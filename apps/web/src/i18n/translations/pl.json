@@ -14165,5 +14165,8 @@
   "5fca044edc752cb3": "Szukaj w podglądzie",
   "45aea66fe383d4c0": "Wyniki: {count}",
   "e4bc1643eb024e23": "Linia {line}",
-  "c799f26bc8728d88": "Wiersz {row}"
+  "c799f26bc8728d88": "Wiersz {row}",
+  "7de9abe4abe0f179": "Nie udało się zmienić arkusza.",
+  "61c101f6f3839abe": "Usuń wiersz i zapisz kopię",
+  "a71f598fc3554cd1": "Usuń kolumnę i zapisz kopię"
 }

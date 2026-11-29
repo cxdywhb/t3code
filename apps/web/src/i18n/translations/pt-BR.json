@@ -14157,5 +14157,8 @@
   "5fca044edc752cb3": "Buscar na prévia",
   "45aea66fe383d4c0": "{count} resultados",
   "e4bc1643eb024e23": "Linha {line}",
-  "c799f26bc8728d88": "Linha {row}"
+  "c799f26bc8728d88": "Linha {row}",
+  "7de9abe4abe0f179": "Não foi possível alterar esta planilha.",
+  "61c101f6f3839abe": "Excluir linha e salvar uma cópia",
+  "a71f598fc3554cd1": "Excluir coluna e salvar uma cópia"
 }

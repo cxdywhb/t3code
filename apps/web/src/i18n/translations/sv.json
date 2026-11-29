@@ -14163,5 +14163,8 @@
   "5fca044edc752cb3": "Sök i förhandsvisningen",
   "45aea66fe383d4c0": "{count} träffar",
   "e4bc1643eb024e23": "Rad {line}",
-  "c799f26bc8728d88": "Rad {row}"
+  "c799f26bc8728d88": "Rad {row}",
+  "7de9abe4abe0f179": "Det gick inte att ändra kalkylbladet.",
+  "61c101f6f3839abe": "Ta bort raden och spara en kopia",
+  "a71f598fc3554cd1": "Ta bort kolumnen och spara en kopia"
 }

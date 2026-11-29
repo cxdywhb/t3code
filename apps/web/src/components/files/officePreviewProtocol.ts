@@ -69,6 +69,7 @@ export type OfficeWorkerResult =
       readonly type: "docx" | "xlsx" | "pptx";
       readonly bytes: ArrayBuffer;
       readonly truncated: boolean;
+      readonly protectedSheet?: boolean;
       /** For a workbook; undefined for other files. */
       readonly view: WorkbookView | undefined;
     }
