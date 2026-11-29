@@ -22,7 +22,7 @@ import {
   useRemoteOpenState,
 } from "../../remoteOpen";
 import { useEnvironment } from "../../state/environments";
-import { ChevronDownIcon, SquareArrowOutUpRightIcon } from "lucide-react";
+import { ChevronDownIcon, ExternalLinkIcon, SquareArrowOutUpRightIcon } from "lucide-react";
 
 import { Group, GroupSeparator } from "../ui/group";
 import {
@@ -187,6 +187,28 @@ export const OpenInPicker = memo(function OpenInPicker({
               <T>No installed editors found</T>
             </MenuItem>
           )}
+          {openInCwdIsFile &&
+            openInCwd &&
+            /\.(?:csv|md|markdown)$/i.test(openInCwd) &&
+            remote.mode === "local-exec" &&
+            availableEditors.includes("file-manager") && (
+              <MenuItem
+                density={presentation === "menu" ? "touch" : "default"}
+                disabled={!canOperateHost}
+                onClick={() => {
+                  if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+                  void openInEditorMutation({
+                    environmentId,
+                    input: { cwd: openInCwd, editor: "file-manager" },
+                  });
+                }}
+              >
+                <ExternalLinkIcon aria-hidden="true" />
+                <MenuItemLabel>
+                  <T>Open with system default app</T>
+                </MenuItemLabel>
+              </MenuItem>
+            )}
           {options.map(({ label, Icon, value, kind }) => (
             <MenuItem
               density={presentation === "menu" ? "touch" : "default"}
