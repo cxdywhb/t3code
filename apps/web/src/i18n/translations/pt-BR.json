@@ -5784,6 +5784,12 @@
   "7b05d792ad825483": "Esta pasta está vazia.",
   "0a698dff05246810": "Esta tabela está vazia.",
   "a52678523d189f7b": "Este banco de dados não tem tabelas legíveis.",
+  "867a7ef9f485e4b1": "Editar célula ({row}, {column})",
+  "a44d9777edd870ef": "Não foi possível atualizar esta célula. Abra-a novamente e tente de novo.",
+  "4674a84ae9edffda": "Expandir prévia",
+  "800928fa59b4f590": "Restaurar largura da prévia",
+  "651eca781e5396d7": "Redimensionar a coluna {column}",
+  "ccfe061d1b5fe968": "Arraste para ajustar. Clique duas vezes para restaurar a largura automática.",
   "8366e42937c9e3e1": "Diminuir tamanho de leitura",
   "d847122435025b26": "Aumentar tamanho de leitura",
   "a2a71f4799fba9a9": "Redefinir tamanho de leitura",
@@ -14142,5 +14148,14 @@
   "27d76249d09eb69f": "Guia de revisão pronto",
   "faa3bb26abb39c93": "O guia de revisão falhou",
   "b7df38b7d8792d78": "Abrir guia",
-  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão"
+  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão",
+  "bbec33d6a8da6289": "Ocultar linha",
+  "43c0063d79d65e3f": "Ocultar coluna",
+  "951762229ab26809": "Excluir linha",
+  "1f6f5bdd845c30b5": "Excluir coluna",
+  "6c3b3ed70efe0eab": "Reexibir tudo",
+  "5fca044edc752cb3": "Buscar na prévia",
+  "45aea66fe383d4c0": "{count} resultados",
+  "e4bc1643eb024e23": "Linha {line}",
+  "c799f26bc8728d88": "Linha {row}"
 }

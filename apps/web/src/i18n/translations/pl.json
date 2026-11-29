@@ -5786,6 +5786,12 @@
   "7b05d792ad825483": "Ten folder jest pusty.",
   "0a698dff05246810": "Ta tabela jest pusta.",
   "a52678523d189f7b": "Ta baza danych nie ma czytelnych tabel.",
+  "867a7ef9f485e4b1": "Edytuj komórkę ({row}, {column})",
+  "a44d9777edd870ef": "Nie udało się zaktualizować tej komórki. Otwórz ją ponownie i spróbuj jeszcze raz.",
+  "4674a84ae9edffda": "Rozszerz podgląd",
+  "800928fa59b4f590": "Przywróć szerokość podglądu",
+  "651eca781e5396d7": "Zmień szerokość kolumny {column}",
+  "ccfe061d1b5fe968": "Przeciągnij, aby zmienić szerokość. Kliknij dwukrotnie, aby przywrócić szerokość automatyczną.",
   "8366e42937c9e3e1": "Zmniejsz rozmiar czytania",
   "d847122435025b26": "Zwiększ rozmiar czytania",
   "a2a71f4799fba9a9": "Resetuj rozmiar czytania",
@@ -14150,5 +14156,14 @@
   "27d76249d09eb69f": "Przewodnik przeglądu gotowy",
   "faa3bb26abb39c93": "Przewodnik przeglądu nie powiódł się",
   "b7df38b7d8792d78": "Otwórz przewodnik",
-  "9e91e9a77b664e4e": "Nie udało się rozpocząć przewodnika przeglądu"
+  "9e91e9a77b664e4e": "Nie udało się rozpocząć przewodnika przeglądu",
+  "bbec33d6a8da6289": "Ukryj wiersz",
+  "43c0063d79d65e3f": "Ukryj kolumnę",
+  "951762229ab26809": "Usuń wiersz",
+  "1f6f5bdd845c30b5": "Usuń kolumnę",
+  "6c3b3ed70efe0eab": "Odkryj wszystko",
+  "5fca044edc752cb3": "Szukaj w podglądzie",
+  "45aea66fe383d4c0": "Wyniki: {count}",
+  "e4bc1643eb024e23": "Linia {line}",
+  "c799f26bc8728d88": "Wiersz {row}"
 }

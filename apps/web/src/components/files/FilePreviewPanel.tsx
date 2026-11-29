@@ -1,3 +1,5 @@
+import { observeResize } from "~/lib/observeResize";
+import { PreviewFileSurface, usePreviewHeaderSlots } from "./previewHeaderSlots";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { DownloadIcon, CopyIcon, CheckIcon, Code2Icon, EyeIcon, Table2Icon } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
@@ -78,7 +80,7 @@ import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
 import { cn } from "~/lib/utils";
 import { requestWorkspaceFocus } from "~/lib/workspaceFocus";
 import type { ChatFileAttachment } from "~/types";
-import { isHostPath } from "@t3tools/shared/path";
+import { isHostPath, workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
@@ -123,6 +125,8 @@ import {
   FILE_LINK_REVEAL_UNSAFE_CSS,
   FILE_SURFACE_SUBHEADER_CLASS,
   FileSurfaceAction,
+  FileSurfaceActionSpace,
+  FilePreviewExpandAction,
   FileSurfaceFailure,
   FileSurfaceLoading,
 } from "./fileSurfaceChrome";
@@ -1190,6 +1194,38 @@ function EditableFileSurface({
   );
 }
 
+function EditableDelimitedSurface(props: {
+  environmentId: EnvironmentId;
+  cwd: string;
+  relativePath: string;
+  contents: string;
+  delimiter: "," | "\t";
+  onPendingChange: FilePreviewPanelProps["onPendingChange"];
+}) {
+  const { environmentId, cwd, relativePath } = props;
+  const saveTarget = { environmentId, cwd, relativePath };
+  useFileSaveSession(saveTarget, props.onPendingChange);
+  return (
+    <DelimitedTablePreview
+      name={relativePath}
+      text={props.contents}
+      truncated={false}
+      delimiter={props.delimiter}
+      onCommitCell={(source, next) => {
+        const current =
+          getOptimisticProjectFileQueryData(environmentId, cwd, relativePath)?.contents ??
+          props.contents;
+        if (source !== current) return false;
+        if (source !== next) {
+          setProjectFileQueryData(environmentId, cwd, relativePath, next);
+          changeFileSaveSession(saveTarget, next);
+        }
+        return true;
+      }}
+    />
+  );
+}
+
 function RenderedMarkdownSurface({
   environmentId,
   cwd,
@@ -1297,8 +1333,12 @@ function FilePreviewPanelContent({
   selectedFilePending,
   workspaceMutationId,
 }: FilePreviewPanelProps) {
-  const relativePath =
+  const resolvedPath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
+  const relativePath =
+    attachment === undefined && resolvedPath && filePreviewDelimiter({ name: resolvedPath })
+      ? (workspaceRelativeFilePath(resolvedPath, cwd) ?? resolvedPath)
+      : resolvedPath;
   const draft = typeof composerDraftTarget === "string";
   const gt = useGT();
   const sizeFormat = new Intl.NumberFormat(useFormattingLocale());
@@ -1391,6 +1431,8 @@ function FilePreviewPanelContent({
   const [handledReveal, setHandledReveal] = useState<{ path: string; requestId: number } | null>(
     null,
   );
+  const headerSlots = usePreviewHeaderSlots();
+  const { setStatus, setActions } = headerSlots;
   const breadcrumbRef = useRef<HTMLDivElement>(null);
   const isMarkdown = previewPath ? isMarkdownPreviewFile(previewPath) : false;
   const isMermaid = previewPath !== null && /\.(mmd|mermaid)$/i.test(previewPath);
@@ -1636,30 +1678,41 @@ function FilePreviewPanelContent({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+    <PreviewFileSurface slots={breadcrumbPath !== null ? headerSlots : null}>
       {breadcrumbPath !== null && breadcrumbTrail !== null ? (
         <div className={FILE_SURFACE_SUBHEADER_CLASS} data-surface-subheader>
-          <ScrollArea
-            radius="none"
-            ref={breadcrumbRef}
-            hideScrollbars
-            scrollFade
-            className="min-w-0 flex-1"
-            data-file-breadcrumbs
+          <div
+            data-preview-content-heading=""
+            className="me-auto flex h-full min-w-0 flex-1 items-center gap-1"
+            style={{ maxWidth: "calc(var(--file-content-width, 100%) - 1.5rem)" }}
           >
-            <div className="flex h-full w-max min-w-full items-center text-xs">
-              <FileBreadcrumbs
-                cwd={cwd}
-                environmentId={environmentId}
-                onNavigateFolder={navigateToFolder}
-                onOpenFile={onOpenFile}
-                projectName={projectName}
-                relativePath={breadcrumbPath}
-                trail={breadcrumbTrail}
-                workspaceMutationId={workspaceMutationId}
-              />
-            </div>
-          </ScrollArea>
+            <ScrollArea
+              radius="none"
+              ref={breadcrumbRef}
+              hideScrollbars
+              scrollFade
+              className="min-w-0 flex-1"
+              data-file-breadcrumbs
+            >
+              <div className="flex h-full w-max min-w-full items-center text-xs">
+                <FileBreadcrumbs
+                  cwd={cwd}
+                  environmentId={environmentId}
+                  onNavigateFolder={navigateToFolder}
+                  onOpenFile={onOpenFile}
+                  projectName={projectName}
+                  relativePath={breadcrumbPath}
+                  trail={breadcrumbTrail}
+                  workspaceMutationId={workspaceMutationId}
+                />
+                <span
+                  ref={setStatus}
+                  className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-muted-foreground not-empty:ms-2"
+                />
+              </div>
+            </ScrollArea>
+            <span ref={setActions} className="inline-flex shrink-0 items-center empty:hidden" />
+          </div>
           {absolutePath &&
           (environmentId === primaryEnvironmentId ||
             environmentId === hostEnvironmentId ||
@@ -1698,7 +1751,14 @@ function FilePreviewPanelContent({
               )}
             </FileSurfaceAction>
           ) : null}
-          {showsRawText ? (
+          {previewPath &&
+          !attachment &&
+          (renderMarkdown || renderTable || officePreviewKind({ name: previewPath }) === "xlsx") ? (
+            <FilePreviewExpandAction
+              key={`${threadRef.threadId}:${previewPath}`}
+              mode={renderMarkdown ? "markdown" : "table"}
+            />
+          ) : showsRawText ? (
             <FileSurfaceAction
               label={wordWrap ? gt("Disable word wrap") : gt("Enable word wrap")}
               pressed={wordWrap}
@@ -1706,13 +1766,15 @@ function FilePreviewPanelContent({
             >
               <WrapTextIcon className="size-3.5" />
             </FileSurfaceAction>
+          ) : canToggleRendered ? (
+            <FileSurfaceActionSpace />
           ) : null}
-          {copyableContents !== null ? (
+          {canOpenInBrowser ? (
             <FileSurfaceAction
-              label={isCopied ? gt("Copied") : gt("Copy contents")}
-              onPress={() => copyToClipboard(copyableContents, undefined)}
+              label={gt("Open file in preview browser")}
+              onPress={handleOpenInBrowser}
             >
-              {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+              <Globe2 className="size-3.5" />
             </FileSurfaceAction>
           ) : null}
           {showsLargeText && absolutePath && relativePath ? (
@@ -1724,28 +1786,39 @@ function FilePreviewPanelContent({
               name={relativePath}
               copyContents={copyLargeText}
             />
-          ) : null}
-          {canOpenInBrowser ? (
-            <FileSurfaceAction
-              label={gt("Open file in preview browser")}
-              onPress={handleOpenInBrowser}
-            >
-              <Globe2 className="size-3.5" />
-            </FileSurfaceAction>
-          ) : null}
-          {handleSave ? (
-            <FileSurfaceAction label={gt("Save file")} onPress={handleSave}>
-              <DownloadIcon className="size-3.5" />
-            </FileSurfaceAction>
-          ) : null}
+          ) : (
+            <>
+              {copyableContents !== null ? (
+                <FileSurfaceAction
+                  label={isCopied ? gt("Copied") : gt("Copy contents")}
+                  onPress={() => copyToClipboard(copyableContents, undefined)}
+                >
+                  {isCopied ? (
+                    <CheckIcon className="size-3.5" />
+                  ) : (
+                    <CopyIcon className="size-3.5" />
+                  )}
+                </FileSurfaceAction>
+              ) : canToggleRendered ? (
+                <FileSurfaceActionSpace />
+              ) : null}
+              {handleSave ? (
+                <FileSurfaceAction label={gt("Save file")} onPress={handleSave}>
+                  <DownloadIcon className="size-3.5" />
+                </FileSurfaceAction>
+              ) : null}
+            </>
+          )}
           {!isHostFile && previewPath !== null ? (
-            <FileSurfaceAction
-              label={explorerOpen ? gt("Hide file explorer") : gt("Show file explorer")}
-              pressed={explorerOpen}
-              onPress={toggleExplorer}
-            >
-              <FolderTree className="size-3.5" />
-            </FileSurfaceAction>
+            <span className="inline-flex" data-file-explorer-toggle>
+              <FileSurfaceAction
+                label={explorerOpen ? gt("Hide file explorer") : gt("Show file explorer")}
+                pressed={explorerOpen}
+                onPress={toggleExplorer}
+              >
+                <FolderTree className="size-3.5" />
+              </FileSurfaceAction>
+            </span>
           ) : null}
         </div>
       ) : null}
@@ -1769,6 +1842,15 @@ function FilePreviewPanelContent({
       ) : null}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div
+          data-preview-content=""
+          ref={(node) => {
+            const surface = node?.closest<HTMLElement>("[data-file-preview-surface]");
+            if (!node || !surface) return;
+            const sync = () =>
+              surface.style.setProperty("--file-content-width", node.clientWidth + "px");
+            sync();
+            return observeResize(node, sync);
+          }}
           className={cn("min-w-0 flex-1 flex-col overflow-hidden", previewPath ? "flex" : "hidden")}
         >
           {mayOpenEditor ? (
@@ -1788,6 +1870,7 @@ function FilePreviewPanelContent({
           {isFolder ? null : relativePath && attachment ? (
             <AttachmentFilePreview
               key={`${environmentId}:${attachment.id}`}
+              expandInPanel
               name={attachment.name}
               mimeType={attachment.mimeType}
               sizeBytes={attachment.sizeBytes}
@@ -1932,13 +2015,25 @@ function FilePreviewPanelContent({
                 onPendingChange={onPendingChange}
               />
             ) : tableDelimiter && renderTable ? (
-              <DelimitedTablePreview
-                key={`${threadRef.threadId}:${relativePath}`}
-                name={relativePath}
-                text={file.data.contents}
-                truncated={file.data.truncated}
-                delimiter={tableDelimiter}
-              />
+              !file.data.truncated && !file.data.readOnly && !isHostFile && canWriteFiles ? (
+                <EditableDelimitedSurface
+                  key={`${threadRef.threadId}:${relativePath}`}
+                  environmentId={environmentId}
+                  cwd={cwd}
+                  relativePath={relativePath}
+                  contents={file.data.contents}
+                  delimiter={tableDelimiter}
+                  onPendingChange={onPendingChange}
+                />
+              ) : (
+                <DelimitedTablePreview
+                  key={`${threadRef.threadId}:${relativePath}`}
+                  name={relativePath}
+                  text={file.data.contents}
+                  truncated={file.data.truncated}
+                  delimiter={tableDelimiter}
+                />
+              )
             ) : file.data.truncated ||
               file.data.readOnly === true ||
               isHostFile ||
@@ -2013,7 +2108,7 @@ function FilePreviewPanelContent({
           </FileExplorerPane>
         ) : null}
       </div>
-    </div>
+    </PreviewFileSurface>
   );
 }
 

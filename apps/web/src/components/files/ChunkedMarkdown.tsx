@@ -19,13 +19,18 @@ import {
   prepareMarkdownChunk,
 } from "@t3tools/shared/markdownChunks";
 
+import { MarkdownPreviewSearch, FILE_SEARCH, revealMarkdownMatch } from "./MarkdownPreviewSearch";
+
 const ESTIMATED_LINE_PX = 24;
 const FOOTNOTE_TARGET_ID = /^fn-\d+$/;
 const FOOTNOTE_REF_ID = /^fnref-(\d+)(?:-(\d+))?$/;
 
-const CHUNK_FOOTNOTES_OMIT: MarkdownExtensions = { footnotes: "omit" };
-const CHUNK_FOOTNOTES_OMIT_SEEDED: MarkdownExtensions = { footnotes: "omit-seeded" };
-const CHUNK_FOOTNOTES_ONLY: MarkdownExtensions = { footnotes: "only" };
+const CHUNK_FOOTNOTES_OMIT: MarkdownExtensions = { ...FILE_SEARCH, footnotes: "omit" };
+const CHUNK_FOOTNOTES_OMIT_SEEDED: MarkdownExtensions = {
+  ...FILE_SEARCH,
+  footnotes: "omit-seeded",
+};
+const CHUNK_FOOTNOTES_ONLY: MarkdownExtensions = { ...FILE_SEARCH, footnotes: "only" };
 
 const savedPositions = createPositionMemory<{
   readonly index: number;
@@ -169,131 +174,169 @@ export function ChunkedMarkdown(props: {
   }`;
 
   return (
-    <div
-      ref={containerRef}
-      // Clicking the text focuses the preview, so Select All stays inside it.
-      tabIndex={-1}
-      className="flex min-h-0 flex-1 flex-col outline-none"
-      onClickCapture={handleFragmentClickCapture}
-      onKeyDown={selectRenderedContentOnSelectAll}
-      onCopy={(event) => {
-        // Select All only reaches rendered pieces; copying all of it copies the whole file.
-        const list = event.currentTarget.firstElementChild;
-        const selection = window.getSelection();
-        if (!list || !selection?.rangeCount) return;
-        // Chromium's containsNode says false for a list selected through its parent's children.
-        const range = selection.getRangeAt(0);
-        const listRange = document.createRange();
-        listRange.selectNode(list);
-        if (
-          range.compareBoundaryPoints(Range.START_TO_START, listRange) > 0 ||
-          range.compareBoundaryPoints(Range.END_TO_END, listRange) < 0
-        ) {
-          return;
-        }
-        event.preventDefault();
-        // A rendered piece's own handler already wrote just its part.
-        event.clipboardData.clearData();
-        event.clipboardData.setData("text/plain", joinMarkdownChunks(chunks));
-      }}
-    >
-      <LegendList<ChunkItem>
-        // The panel keeps this mounted across threads; the initial index only applies on mount.
-        key={positionKey}
-        ref={listRef}
-        data={items}
-        {...(saved && {
-          initialScrollIndex: {
-            index: Math.min(saved.index, Math.max(items.length - 1, 0)),
-            viewOffset: saved.viewOffset,
-          },
-        })}
-        onScroll={() => {
-          const list = listRef.current?.getState();
-          if (!list) return;
-          savedPositions.set(positionKey, {
-            index: list.start,
-            viewOffset: list.positionAtIndex(list.start) - list.scroll,
-          });
+    <>
+      {!props.loading && (
+        <MarkdownPreviewSearch
+          chunks={chunks}
+          reveal={(hit, query, highlight, isCurrent) => {
+            const index = hit.chunk ?? 0;
+            const chunk = chunks[index];
+            if (!chunk) return;
+            const findChunk = () =>
+              containerRef.current?.querySelector<HTMLElement>(`[data-preview-chunk="${index}"]`);
+            const reveal = (root: HTMLElement) => {
+              const prepared =
+                chunk.text.length > LARGE_MARKDOWN_CHUNK_MAX_CHARS
+                  ? { text: chunk.text, offsetShift: 0 }
+                  : prepareMarkdownChunk(chunk.text, index, props.definitions, props.footnotes);
+              revealMarkdownMatch(
+                root,
+                (hit.position ?? 0) + prepared.offsetShift,
+                query,
+                prepared.text,
+                highlight,
+              );
+            };
+            const mounted = findChunk();
+            if (mounted) {
+              reveal(mounted);
+              return;
+            }
+            void listRef.current
+              ?.scrollToIndex({ index, viewPosition: 0, animated: false })
+              .then(() => {
+                const root = findChunk();
+                if (root && isCurrent()) reveal(root);
+              });
+          }}
+        />
+      )}
+      <div
+        ref={containerRef}
+        // Clicking the text focuses the preview, so Select All stays inside it.
+        tabIndex={-1}
+        className="flex min-h-0 flex-1 flex-col outline-none"
+        onClickCapture={handleFragmentClickCapture}
+        onKeyDown={selectRenderedContentOnSelectAll}
+        onCopy={(event) => {
+          // Select All only reaches rendered pieces; copying all of it copies the whole file.
+          const list = event.currentTarget.firstElementChild;
+          const selection = window.getSelection();
+          if (!list || !selection?.rangeCount) return;
+          // Chromium's containsNode says false for a list selected through its parent's children.
+          const range = selection.getRangeAt(0);
+          const listRange = document.createRange();
+          listRange.selectNode(list);
+          if (
+            range.compareBoundaryPoints(Range.START_TO_START, listRange) > 0 ||
+            range.compareBoundaryPoints(Range.END_TO_END, listRange) < 0
+          ) {
+            return;
+          }
+          event.preventDefault();
+          // A rendered piece's own handler already wrote just its part.
+          event.clipboardData.clearData();
+          event.clipboardData.setData("text/plain", joinMarkdownChunks(chunks));
         }}
-        extraData={extraData}
-        keyExtractor={(item) => (item.kind === "footnotes" ? "footnotes" : String(item.index))}
-        estimatedItemSize={(lines / Math.max(items.length, 1)) * ESTIMATED_LINE_PX}
-        drawDistance={800}
-        recycleItems={false}
-        className="h-full scrollbar-gutter-both"
-        contentContainerClassName="py-5"
-        ListFooterComponent={props.loading ? spinner : null}
-        renderItem={({ item }) => {
-          if (item.kind === "footnotes") {
+      >
+        <LegendList<ChunkItem>
+          // The panel keeps this mounted across threads; the initial index only applies on mount.
+          key={positionKey}
+          ref={listRef}
+          data={items}
+          {...(saved && {
+            initialScrollIndex: {
+              index: Math.min(saved.index, Math.max(items.length - 1, 0)),
+              viewOffset: saved.viewOffset,
+            },
+          })}
+          onScroll={() => {
+            const list = listRef.current?.getState();
+            if (!list) return;
+            savedPositions.set(positionKey, {
+              index: list.start,
+              viewOffset: list.positionAtIndex(list.start) - list.scroll,
+            });
+          }}
+          extraData={extraData}
+          keyExtractor={(item) => (item.kind === "footnotes" ? "footnotes" : String(item.index))}
+          estimatedItemSize={(lines / Math.max(items.length, 1)) * ESTIMATED_LINE_PX}
+          drawDistance={800}
+          recycleItems={false}
+          className="h-full scrollbar-gutter-both"
+          contentContainerClassName="py-5"
+          ListFooterComponent={props.loading ? spinner : null}
+          renderItem={({ item }) => {
+            if (item.kind === "footnotes") {
+              return (
+                <div className="pb-5">
+                  <FileMarkdownPreview
+                    text={item.section.text}
+                    cwd={props.cwd}
+                    relativePath={props.relativePath}
+                    threadRef={props.threadRef}
+                    workspaceMutationId={props.workspaceMutationId}
+                    className="mx-auto max-w-4xl px-6"
+                    extensions={CHUNK_FOOTNOTES_ONLY}
+                    onTaskListChange={
+                      onTaskListChange &&
+                      ((input) => {
+                        const markerOffset = item.section.fileOffset(input.markerOffset);
+                        if (markerOffset !== null) {
+                          onTaskListChange({ markerOffset, checked: input.checked });
+                        }
+                      })
+                    }
+                  />
+                </div>
+              );
+            }
+            if (item.chunk.text.length > LARGE_MARKDOWN_CHUNK_MAX_CHARS) {
+              return (
+                <div className="pb-5" data-preview-chunk={item.index}>
+                  {/* One block this long (a huge fence or HTML block) is too slow to parse. */}
+                  <pre className="mx-auto max-w-4xl overflow-x-auto px-6 font-mono text-xs whitespace-pre">
+                    {item.chunk.text}
+                  </pre>
+                </div>
+              );
+            }
+            const prepared = prepareMarkdownChunk(
+              item.chunk.text,
+              item.index,
+              props.definitions,
+              props.footnotes,
+            );
+            const extensions =
+              prepared.footnotesMode === "omit-seeded"
+                ? CHUNK_FOOTNOTES_OMIT_SEEDED
+                : prepared.footnotesMode === "omit"
+                  ? CHUNK_FOOTNOTES_OMIT
+                  : undefined;
             return (
-              <div className="pb-5">
+              <div className="pb-5" data-preview-chunk={item.index}>
                 <FileMarkdownPreview
-                  text={item.section.text}
+                  text={prepared.text}
                   cwd={props.cwd}
                   relativePath={props.relativePath}
                   threadRef={props.threadRef}
                   workspaceMutationId={props.workspaceMutationId}
                   className="mx-auto max-w-4xl px-6"
-                  extensions={CHUNK_FOOTNOTES_ONLY}
+                  extensions={extensions ?? FILE_SEARCH}
                   onTaskListChange={
                     onTaskListChange &&
-                    ((input) => {
-                      const markerOffset = item.section.fileOffset(input.markerOffset);
-                      if (markerOffset !== null) {
-                        onTaskListChange({ markerOffset, checked: input.checked });
-                      }
-                    })
+                    ((input) =>
+                      onTaskListChange({
+                        markerOffset: item.start + input.markerOffset - prepared.offsetShift,
+                        checked: input.checked,
+                      }))
                   }
                 />
               </div>
             );
-          }
-          if (item.chunk.text.length > LARGE_MARKDOWN_CHUNK_MAX_CHARS) {
-            return (
-              <div className="pb-5">
-                {/* One block this long (a huge fence or HTML block) is too slow to parse. */}
-                <pre className="mx-auto max-w-4xl overflow-x-auto px-6 font-mono text-xs whitespace-pre">
-                  {item.chunk.text}
-                </pre>
-              </div>
-            );
-          }
-          const prepared = prepareMarkdownChunk(
-            item.chunk.text,
-            item.index,
-            props.definitions,
-            props.footnotes,
-          );
-          const extensions =
-            prepared.footnotesMode === "omit-seeded"
-              ? CHUNK_FOOTNOTES_OMIT_SEEDED
-              : prepared.footnotesMode === "omit"
-                ? CHUNK_FOOTNOTES_OMIT
-                : undefined;
-          return (
-            <div className="pb-5">
-              <FileMarkdownPreview
-                text={prepared.text}
-                cwd={props.cwd}
-                relativePath={props.relativePath}
-                threadRef={props.threadRef}
-                workspaceMutationId={props.workspaceMutationId}
-                className="mx-auto max-w-4xl px-6"
-                extensions={extensions}
-                onTaskListChange={
-                  onTaskListChange &&
-                  ((input) =>
-                    onTaskListChange({
-                      markerOffset: item.start + input.markerOffset - prepared.offsetShift,
-                      checked: input.checked,
-                    }))
-                }
-              />
-            </div>
-          );
-        }}
-      />
-    </div>
+          }}
+        />
+      </div>
+    </>
   );
 }

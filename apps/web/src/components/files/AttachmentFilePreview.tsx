@@ -1,3 +1,4 @@
+import { PreviewFileSurface, usePreviewHeaderSlots } from "./previewHeaderSlots";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { filePreviewDelimiter } from "@t3tools/shared/delimitedPreview";
 import type { AssetResource, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
@@ -29,6 +30,7 @@ import { m, type MessageResolver } from "~/i18n/messages";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
+import { MarkdownPreviewSearch, FILE_SEARCH, revealMarkdownMatch } from "./MarkdownPreviewSearch";
 import ChatMarkdown from "~/components/ChatMarkdown";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { ScrollArea } from "~/components/ui/scroll-area";
@@ -45,6 +47,8 @@ import { DelimitedTablePreview } from "./DelimitedTablePreview";
 import {
   FILE_SURFACE_SUBHEADER_CLASS,
   FileSurfaceAction,
+  FileSurfaceActionSpace,
+  FilePreviewExpandAction,
   FileSurfaceFailure,
   FileSurfaceLoading,
   FileSurfaceNotice,
@@ -100,6 +104,7 @@ function renderedToggleLabel(
 
 export function AttachmentFilePreview(props: {
   name: string;
+  expandInPanel?: boolean;
   mimeType: string;
   sizeBytes: number;
   file?: Blob | null;
@@ -291,6 +296,11 @@ export function AttachmentFilePreview(props: {
   const extension =
     dotIndex > 0 && dotIndex < basename.length - 1 ? basename.slice(dotIndex + 1) : null;
 
+  const headerSlots = usePreviewHeaderSlots();
+  const { setStatus, setActions } = headerSlots;
+  const markdownBody = useRef<HTMLDivElement>(null);
+  const markdownText =
+    kind === "markdown" && rendered && content ? maskMarkdownFrontmatter(content.text) : "";
   const body = failure ? (
     <FileSurfaceFailure
       message={failure}
@@ -327,13 +337,30 @@ export function AttachmentFilePreview(props: {
         <MermaidFilePreview text={content.text} />
       </Suspense>
     ) : kind === "markdown" && rendered ? (
-      <ScrollArea className="min-h-0 flex-1">
-        <ChatMarkdown
-          text={maskMarkdownFrontmatter(content.text)}
-          cwd={undefined}
-          className="mx-auto max-w-4xl px-6 py-5"
+      <>
+        <MarkdownPreviewSearch
+          chunks={[{ text: markdownText }]}
+          reveal={(hit, query, highlight) =>
+            revealMarkdownMatch(
+              markdownBody.current,
+              hit.position ?? 0,
+              query,
+              markdownText,
+              highlight,
+            )
+          }
         />
-      </ScrollArea>
+        <ScrollArea className="min-h-0 flex-1">
+          <div ref={markdownBody}>
+            <ChatMarkdown
+              extensions={FILE_SEARCH}
+              text={markdownText}
+              cwd={undefined}
+              className="mx-auto max-w-4xl px-6 py-5"
+            />
+          </div>
+        </ScrollArea>
+      </>
     ) : (
       <ReadOnlySourcePreview name={props.name} text={content.text} wordWrap={wordWrap} />
     )
@@ -420,9 +447,9 @@ export function AttachmentFilePreview(props: {
   );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+    <PreviewFileSurface slots={headerSlots}>
       <div className={cn(FILE_SURFACE_SUBHEADER_CLASS)} data-surface-subheader>
-        <div className="flex min-w-0 flex-1 items-center text-xs">
+        <div data-preview-content-heading="" className="flex min-w-0 flex-1 items-center text-xs">
           <span className="shrink-0 px-0.5 text-muted-foreground">
             {props.origin ?? gt("Attachment")}
           </span>
@@ -430,11 +457,19 @@ export function AttachmentFilePreview(props: {
           <span aria-current="page" className="min-w-0 truncate px-0.5 font-medium text-foreground">
             {props.name}
           </span>
-          {props.sizeBytes > 0 ? (
+          <span
+            ref={setStatus}
+            className="inline-flex min-w-0 items-center gap-1 truncate text-muted-foreground not-empty:ms-2"
+          />
+          {props.sizeBytes > 0 && !(streamsText || (delimiter && rendered)) ? (
             <span className="ml-2 shrink-0 text-muted-foreground">
               {formatAttachmentSize(props.sizeBytes, messages)}
             </span>
           ) : null}
+          <span
+            ref={setActions}
+            className="ms-auto inline-flex shrink-0 items-center empty:hidden"
+          />
         </div>
         {renderedMode ? (
           <FileSurfaceAction
@@ -451,7 +486,14 @@ export function AttachmentFilePreview(props: {
             )}
           </FileSurfaceAction>
         ) : null}
-        {showsRawText ? (
+        {props.expandInPanel &&
+        (officeKind === "xlsx" ||
+          (rendered && (renderedMode === "markdown" || renderedMode === "table"))) ? (
+          <FilePreviewExpandAction
+            key={props.name}
+            mode={renderedMode === "markdown" ? "markdown" : "table"}
+          />
+        ) : showsRawText ? (
           <FileSurfaceAction
             label={wordWrap ? gt("Disable word wrap") : gt("Enable word wrap")}
             pressed={wordWrap}
@@ -459,6 +501,8 @@ export function AttachmentFilePreview(props: {
           >
             <WrapTextIcon className="size-3.5" />
           </FileSurfaceAction>
+        ) : renderedMode ? (
+          <FileSurfaceActionSpace />
         ) : null}
         {failure === null && (content || streamsText) ? (
           <FileSurfaceAction
@@ -496,6 +540,8 @@ export function AttachmentFilePreview(props: {
           >
             {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
           </FileSurfaceAction>
+        ) : renderedMode ? (
+          <FileSurfaceActionSpace />
         ) : null}
         {url ? (
           <FileSurfaceAction
@@ -531,6 +577,6 @@ export function AttachmentFilePreview(props: {
         </FileSurfaceNotice>
       ) : null}
       {body}
-    </div>
+    </PreviewFileSurface>
   );
 }

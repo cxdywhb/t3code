@@ -1,4 +1,5 @@
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import { useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { Maximize2Icon, Minimize2Icon } from "lucide-react";
 
 import { T, useGT } from "gt-react";
 import { Spinner } from "~/components/ui/spinner";
@@ -99,6 +100,26 @@ export function FileSurfaceAction(props: {
       label={props.label}
     />
   );
+}
+
+export function FilePreviewExpandAction({ mode }: { mode: "table" | "markdown" }) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <span className="inline-flex shrink-0" data-file-preview-expanded={expanded ? mode : undefined}>
+      <FileSurfaceAction
+        label={expanded ? gt("Restore preview width") : gt("Expand preview")}
+        pressed={expanded}
+        onPress={() => setExpanded(!expanded)}
+      >
+        {expanded ? <Minimize2Icon className="size-3.5" /> : <Maximize2Icon className="size-3.5" />}
+      </FileSurfaceAction>
+    </span>
+  );
+}
+
+export function FileSurfaceActionSpace() {
+  return <span aria-hidden="true" className="size-8 shrink-0 sm:size-7" />;
 }
 
 export function FileSurfaceNotice(props: { readonly children: ReactNode }) {

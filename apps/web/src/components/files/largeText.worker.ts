@@ -9,6 +9,8 @@ import {
 } from "./largeTextProtocol";
 import { PreviewError, previewFailure } from "./previewFailure";
 
+import { originalRow, collectHit, type SearchPage } from "./previewSearchResults";
+
 const chunks: { start: number; blob: Blob }[] = [];
 const offsets: Uint32Array[] = [new Uint32Array(65536)];
 let entries = 1;
@@ -19,14 +21,16 @@ let columns = 1;
 function reply(value: TextPreviewResult) {
   self.postMessage(value, { transfer: [] });
 }
-function meta() {
+function meta(columnWidthsEm?: number[]) {
   reply({
     type: "meta",
     count: entries - 1,
     columns: Math.min(LARGE_TEXT_MAX_COLUMNS, columns),
     columnsTruncated: columns > LARGE_TEXT_MAX_COLUMNS,
+    delimiter,
     complete,
     sizeBytes: size,
+    ...(columnWidthsEm ? { columnWidthsEm } : {}),
   });
 }
 function at(index: number) {
@@ -54,16 +58,13 @@ async function read(start: number, end: number) {
     await new Blob(parts).arrayBuffer(),
   );
 }
-async function page(index: number) {
-  const start = index * PREVIEW_PAGE_ROWS;
-  const end = Math.min(entries - 1, start + PREVIEW_PAGE_ROWS);
-  if (start >= end) return;
+async function readRows(start: number, end: number, maxCellLength = 1024 * 1024) {
   const text = await read(at(start), at(end));
-  const rows = delimiter
+  return delimiter
     ? parseDelimitedPreview(text, delimiter, {
-        maxRows: PREVIEW_PAGE_ROWS,
+        maxRows: end - start,
         maxColumns: LARGE_TEXT_MAX_COLUMNS,
-        maxCellLength: 1024 * 1024,
+        maxCellLength,
         detectCsv: false,
         stripBom: false,
       }).rows
@@ -71,7 +72,101 @@ async function page(index: number) {
         .replace(/\r?\n$|\r$/, "")
         .split(/\r\n|\n|\r/)
         .map((line) => [line]);
-  reply({ type: "page", index, rows });
+}
+
+async function page(index: number, hidden: number[] = [], view = 0) {
+  const start = index * PREVIEW_PAGE_ROWS;
+  const end = Math.min(entries - 1 - hidden.length, start + PREVIEW_PAGE_ROWS);
+  if (start >= end) return;
+  if (!hidden.length) {
+    reply({ type: "page", index, rows: await readRows(start, end), ...(view && { view }) });
+    return;
+  }
+  const rows: string[][] = [];
+  let first = originalRow(start, hidden);
+  const last = originalRow(end - 1, hidden);
+  for (const skip of hidden) {
+    if (skip < first) continue;
+    if (skip > last) break;
+    if (skip > first) rows.push(...(await readRows(first, skip)));
+    first = skip + 1;
+  }
+  rows.push(...(await readRows(first, last + 1)));
+  reply({ type: "page", index, rows, view });
+}
+
+let searching: number | null = null;
+async function search(input: Extract<TextPreviewRequest, { type: "search" }>) {
+  searching = input.id;
+  const result: SearchPage = { total: 0, hits: [] };
+  const needle = input.query.toLowerCase();
+  const hiddenRows = new Set(input.hiddenRows);
+  const hiddenColumns = new Set(input.hiddenColumns);
+  for (let start = 0; start < entries - 1;) {
+    let end = Math.min(entries - 1, start + 1024);
+    while (end > start + 1 && at(end) - at(start) > 1024 * 1024)
+      end = start + Math.ceil((end - start) / 2);
+    const rows = await readRows(start, end);
+    if (searching !== input.id) return;
+    for (const [local, cells] of rows.entries()) {
+      const row = start + local;
+      if (hiddenRows.has(row)) continue;
+      const edits = input.edits?.get(row);
+      for (const [column, original] of cells.entries()) {
+        if (hiddenColumns.has(column)) continue;
+        const value = edits?.get(column) ?? original;
+        const at = value.toLowerCase().indexOf(needle);
+        if (at >= 0)
+          collectHit(result, input.offset, row, delimiter ? column : undefined, value, at);
+      }
+    }
+    start = end;
+  }
+  reply({ type: "search", id: input.id, result });
+}
+
+// Estimate the widest physical line in ems. Widths beyond the display cap need no more scanning.
+function naturalWidthEm(value: string) {
+  let line = 0;
+  let widest = 0;
+  for (const char of value) {
+    if (char === "\n" || char === "\r") line = 0;
+    else if (char === "\t") line += 4;
+    else line += char.charCodeAt(0) < 256 ? 0.6 : 1;
+    widest = Math.max(widest, line);
+    if (widest >= 64) break;
+  }
+  return widest;
+}
+
+async function sampleColumnWidths() {
+  const count = entries - 1;
+  const samples: number[][] = Array.from(
+    { length: Math.min(columns, LARGE_TEXT_MAX_COLUMNS) },
+    () => [],
+  );
+  const header: number[] = [];
+  const block = PREVIEW_PAGE_ROWS;
+  const starts =
+    count <= 3 * block
+      ? [0, block, 2 * block].filter((start) => start < count)
+      : [0, Math.floor((count - block) / 2), count - block];
+  for (const start of starts) {
+    // Only a bounded prefix is needed for width estimation; page reads retain the full field.
+    const rows = await readRows(start, Math.min(start + block, count), 2048);
+    for (const [offset, row] of rows.entries()) {
+      for (const [column, value] of row.entries()) {
+        if (!value) continue;
+        const width = naturalWidthEm(value);
+        if (start + offset === 0) header[column] = width;
+        else samples[column]?.push(width);
+      }
+    }
+  }
+  return samples.map((widths, column) => {
+    widths.sort((a, b) => a - b);
+    return Math.max(header[column] ?? 0, widths[Math.ceil(widths.length * 0.9) - 1] ?? 0);
+  });
 }
 async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
   delimiter = input.delimiter;
@@ -189,13 +284,14 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
       }
     }
     if (total > 0 && size !== total) throw new PreviewError({ code: "text-download-incomplete" });
-    if (size > at(entries - 1)) {
+    if (size > at(entries - 1) && !(size === 3 && entries === 1 && (await read(0, size)) === "")) {
       if (entries > LARGE_TEXT_MAX_ROWS) throw new PreviewError({ code: "text-too-many-rows" });
       set(entries++, size);
       columns = Math.max(columns, rowColumns);
     }
+    const widths = delimiter && entries > 1 ? await sampleColumnWidths() : undefined;
     complete = true;
-    meta();
+    meta(widths);
     await page(0);
   } finally {
     await reader.cancel();
@@ -203,11 +299,19 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
 }
 self.addEventListener("message", (event: MessageEvent<TextPreviewRequest>) => {
   const input = event.data;
+  if (input.type === "cancelSearch") {
+    if (searching === input.id) searching = null;
+    return;
+  }
+  if (input.type === "search") {
+    void search(input).catch(() => reply({ type: "search", id: input.id, result: null }));
+    return;
+  }
   void (
     input.type === "open"
       ? open(input)
       : input.type === "page"
-        ? page(input.index)
+        ? page(input.index, input.hidden, input.view)
         : complete
           ? read(0, size).then((text) => reply({ type: "copy", text }))
           : Promise.reject(new PreviewError({ code: "text-copy-before-loaded" }))

@@ -442,7 +442,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 }
 
-::highlight(t3-thread-find-active) {
+::highlight(t3-thread-find-active),
+::highlight(t3-preview-find-active) {
   color: var(--app-theme-search-match-active-foreground, oklch(0.216164 0.028283 77.423));
   background-color: var(
     --app-theme-search-match-active-background,
@@ -2750,4 +2751,71 @@ code {
       transform: translateX(100%);
     }
   }
+}
+
+/* This override belongs to the mounted preview. Its removal restores the saved panel and sidebar widths. */
+[data-preview-panel-mode="inline"]:not([inert]):has([data-file-preview-expanded]) {
+  --file-preview-width: 100%;
+  --file-preview-inner-width: 100%;
+  transition-duration: 0ms;
+}
+
+[data-preview-panel-mode="inline"]:not([inert]):has([data-file-preview-expanded="markdown"]) {
+  --file-preview-width: min(100%, max(808px, var(--resizable-width)));
+}
+
+[data-preview-panel-mode]:has([data-file-preview-expanded]) > [role="separator"],
+[data-preview-panel-mode]:has([data-file-preview-expanded]) [data-file-explorer-pane],
+[data-slot="sidebar-wrapper"]:has(
+    [data-preview-panel-mode="inline"]:not([inert]) [data-file-preview-expanded="table"]
+  )
+  > :is([data-slot="sidebar"], [data-sidebar-control], [data-slot="sidebar-restore-edge"]),
+[data-chat-column]:has(
+  ~ [data-preview-panel-mode="inline"]:not([inert]) [data-file-preview-expanded="table"]
+) {
+  display: none;
+}
+
+[data-preview-panel-mode]:has([data-file-preview-expanded]) [data-file-explorer-toggle] {
+  visibility: hidden;
+}
+
+[data-preview-panel-mode="inline"]:has([data-file-preview-expanded="table"])
+  [data-right-panel-tabbar] {
+  padding-left: var(--workspace-titlebar-content-left);
+}
+
+[data-slot="sheet-popup"]:has([data-file-preview-expanded]) {
+  width: 100dvw;
+  max-width: 100dvw;
+}
+
+[data-slot="sheet-popup"]:has([data-file-preview-expanded="markdown"]) {
+  width: min(808px, 100dvw);
+}
+
+[data-preview-panel-mode]:has([data-file-preview-expanded="markdown"]) .max-w-4xl {
+  max-width: 808px;
+}
+
+/* Keep enough room for the reading column even when the user's thread list is unusually wide. */
+[data-slot="sidebar-wrapper"]:has(
+    [data-preview-panel-mode="inline"]:not([inert]) [data-file-preview-expanded="markdown"]
+  )
+  > [data-slot="sidebar"][data-state="expanded"]
+  > :is([data-slot="sidebar-gap"], [data-slot="sidebar-container"]) {
+  width: min(var(--sidebar-width), max(0px, calc(100dvw - 808px)));
+}
+
+.file-preview-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.file-preview-scroll::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.file-preview-scroll [data-search-hit="true"] {
+  background-color: color-mix(in srgb, var(--primary) 16%, var(--background));
+  outline: 1px solid var(--ring);
+  outline-offset: -1px;
 }

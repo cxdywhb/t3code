@@ -1,11 +1,23 @@
-/* oxlint-disable react/no-array-index-key -- Positions identify source rows and columns. */
-import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { useGT } from "gt-react";
+import { useResizeDrag } from "~/hooks/useResizeDrag";
 import { useClientSettings } from "~/hooks/useSettings";
 import { observeResize } from "~/lib/observeResize";
 import { PREVIEW_PAGE_ROWS } from "./largeTextProtocol";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
 import { createPositionMemory, PreviewPositionKey } from "./previewPosition";
+
+const MIN_COLUMN_WIDTH = 64;
+const MAX_MANUAL_COLUMN_WIDTH = 2048;
 
 const savedRowPositions = createPositionMemory<{
   position: number | "end";
@@ -16,25 +28,34 @@ export default function VirtualTablePreview(props: {
   readonly name: string;
   readonly count: number;
   readonly columns: number;
+  readonly columnWidthsEm?: readonly number[] | undefined;
   readonly getRows: (page: number) => readonly (readonly string[])[] | undefined;
   readonly loadPage?: (page: number) => void;
   readonly indexing?: boolean;
   readonly header?: readonly string[] | undefined;
   readonly rowIndexes?: readonly number[] | undefined;
   readonly columnIndexes?: readonly number[] | undefined;
+  readonly sourceRow?: (index: number) => number;
+  readonly onTrackMenu?:
+    | ((event: React.MouseEvent, axis: "row" | "column", index: number) => void)
+    | undefined;
+  readonly revealColumn?: number | undefined;
   readonly source?: boolean;
   readonly wrap?: boolean;
   readonly revealLine?: number | null;
   readonly revealRequestId?: number;
+  readonly editingCell?: boolean | undefined;
+  readonly renderCell?: ((row: number, column: number, value: string) => ReactNode) | undefined;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [left, setLeft] = useState(0);
   const [size, setSize] = useState({ width: 0, height: 600 });
   const { width } = size;
-  const widthRef = useRef(0);
-  const measureRef = useRef<HTMLTableElement>(null);
-  const [measured, setMeasured] = useState<number[] | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure the viewport before paint and observe container resizes to invalidate column measurements.
+  const [fontSize, setFontSize] = useState(12);
+  const typographyKey = useClientSettings(
+    (settings) => `${settings.fontFamilySans}:${settings.fontSizeInterface}`,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Size the virtual grid from its viewport and the user's actual interface font size.
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
@@ -42,30 +63,64 @@ export default function VirtualTablePreview(props: {
       const width = node.clientWidth;
       const height = node.clientHeight;
       setSize((old) => (old.width === width && old.height === height ? old : { width, height }));
-      if (widthRef.current !== width) {
-        widthRef.current = width;
-        setMeasured(null);
-      }
+      setFontSize(parseFloat(getComputedStyle(node).fontSize));
     };
     update();
     return observeResize(node, update);
-  }, []);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Read the browser's laid-out table column widths before displaying the virtual table.
-  useLayoutEffect(() => {
-    if (!width || !props.header || !measureRef.current || measured) return;
-    const widths = [...measureRef.current.querySelectorAll("thead th")].map(
-      (cell) => cell.getBoundingClientRect().width,
-    );
-    if (widths.length) setMeasured(widths);
-  }, [measured, width, props.header]);
-  const columnWidth = props.source
-    ? 0
-    : Math.max(128, Math.min(320, (width - 56) / Math.min(props.columns, 6)));
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Interface font changes can leave the viewport bounds unchanged.
+  }, [typographyKey]);
+  const [manualWidths, setManualWidths] = useState<ReadonlyMap<number, number>>(() => new Map());
+  const changeColumnWidth = (column: number, width: number | undefined) => {
+    setManualWidths((old) => {
+      if (old.get(column) === width) return old;
+      const next = new Map(old);
+      if (width === undefined) next.delete(column);
+      else next.set(column, width);
+      return next;
+    });
+  };
   const rowHeader = 56;
-  const sizes = Array.from(
-    { length: props.columns },
-    (_, column) => measured?.[column] ?? columnWidth,
+  const cap = Math.max(MIN_COLUMN_WIDTH, Math.min(480, width / 2));
+  const fallback = props.source
+    ? 0
+    : Math.max(128, Math.min(320, (width - rowHeader) / Math.min(props.columns, 6)));
+  const autoSizes = Array.from({ length: props.columns }, (_, column) =>
+    props.columnWidthsEm
+      ? Math.max(
+          MIN_COLUMN_WIDTH,
+          Math.min(
+            cap,
+            Math.ceil((props.columnWidthsEm[column] ?? 0) * fontSize + CELL_HORIZONTAL_INSET),
+          ),
+        )
+      : fallback,
   );
+  const sizes = manualWidths.size
+    ? autoSizes.map(
+        (width, column) => manualWidths.get(props.columnIndexes?.[column] ?? column) ?? width,
+      )
+    : autoSizes;
+  const headerProbe = useRef<HTMLDivElement>(null);
+  const [measuredHeaderHeight, setMeasuredHeaderHeight] = useState(BASE_ROW_HEIGHT);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure the wrapped header including columns outside the horizontal viewport.
+  useLayoutEffect(() => {
+    if (!headerProbe.current || !props.header || !props.columnWidthsEm || !width) return;
+    const probe = headerProbe.current;
+    const result = measureRowsFullHeight(
+      probe,
+      [{ index: 0, row: props.header }],
+      props.columns,
+      sizes,
+      fontSize,
+      parseFloat(getComputedStyle(probe).lineHeight),
+      Infinity,
+    );
+    setMeasuredHeaderHeight(result.measured.get(0)?.height ?? BASE_ROW_HEIGHT);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Font families can change line breaks at the same font size.
+  }, [props.header, props.columnWidthsEm, props.columns, sizes, fontSize, typographyKey, width]);
+  const headerHeight = props.columnWidthsEm
+    ? Math.min(measuredHeaderHeight, Math.max(BASE_ROW_HEIGHT, Math.floor(size.height / 3)))
+    : BASE_ROW_HEIGHT;
   const offsets = [0];
   for (const size of sizes) offsets.push(offsets[offsets.length - 1]! + size);
   const firstColumn = props.source
@@ -84,10 +139,45 @@ export default function VirtualTablePreview(props: {
   const offset = (column: number) => offsets[column]!;
   const tableWidth = props.source ? "100%" : Math.max(width, offset(props.columns) + rowHeader);
   const hasHorizontalOverflow = !props.source && offset(props.columns) + rowHeader > width;
+  const scrollToColumn = useEffectEvent(() => {
+    const column = props.revealColumn;
+    const node = ref.current;
+    if (!node || column === undefined || column < 0) return;
+    const start = offset(column);
+    const end = offset(column + 1) + rowHeader;
+    if (start < node.scrollLeft || end > node.scrollLeft + node.clientWidth)
+      node.scrollLeft = start;
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reveal the selected search column inside the horizontal scroll viewport.
+  useLayoutEffect(() => {
+    scrollToColumn();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A repeated result click must reveal the column after a manual scroll.
+  }, [props.revealColumn, props.revealRequestId]);
   return (
     <div
       ref={ref}
-      className="relative min-h-0 flex-1 overflow-x-auto contain-strict"
+      className="file-preview-scroll relative min-h-0 flex-1 overflow-x-auto overflow-y-hidden text-xs contain-strict"
+      onScrollCapture={(event) => {
+        const editor = document.activeElement;
+        const viewport = event.target;
+        if (
+          !(editor instanceof HTMLTextAreaElement) ||
+          !(viewport instanceof HTMLElement) ||
+          viewport === editor ||
+          !viewport.contains(editor)
+        )
+          return;
+        // Virtual rows unmount without a blur event when their cell leaves the viewport.
+        const cell = editor.getBoundingClientRect();
+        const bounds = viewport.getBoundingClientRect();
+        if (
+          cell.bottom <= bounds.top ||
+          cell.top >= bounds.bottom ||
+          cell.right <= bounds.left ||
+          cell.left >= bounds.right
+        )
+          editor.blur();
+      }}
       onScroll={(event) => {
         event.currentTarget.style.setProperty(
           "--preview-scroll-left",
@@ -96,45 +186,7 @@ export default function VirtualTablePreview(props: {
         setLeft(event.currentTarget.scrollLeft);
       }}
     >
-      {props.header && props.columns <= 30 && !measured && width > 0 ? (
-        <table
-          ref={measureRef}
-          aria-hidden="true"
-          className="invisible absolute top-0 border-separate border-spacing-0 text-xs"
-          style={{ width: Math.max(width - rowHeader, props.columns * 128) }}
-        >
-          <thead>
-            <tr>
-              {props.header.map((cell, i) => (
-                <th
-                  key={i}
-                  className="min-w-32 max-w-80 border-b px-3 py-1.5 text-left font-medium whitespace-nowrap"
-                >
-                  {cell}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {props
-              .getRows(0)
-              ?.slice(1, 20)
-              .map((row, i) => (
-                <tr key={i}>
-                  {row.map((cell, j) => (
-                    <td
-                      key={j}
-                      className="max-w-80 border-b px-3 py-1.5 whitespace-pre-wrap break-words tabular-nums"
-                    >
-                      {cell}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-          </tbody>
-        </table>
-      ) : null}
-      {width > 0 && (!props.header || props.columns > 30 || measured) ? (
+      {width > 0 ? (
         <div
           role={props.source ? "region" : "table"}
           aria-label={props.name}
@@ -144,9 +196,17 @@ export default function VirtualTablePreview(props: {
           style={{ width: tableWidth }}
           onKeyDown={selectRenderedContentOnSelectAll}
         >
+          {props.columnWidthsEm ? (
+            <div
+              ref={headerProbe}
+              aria-hidden="true"
+              className="pointer-events-none invisible absolute h-0 w-0 overflow-hidden font-medium"
+            />
+          ) : null}
           {!props.source ? (
             <div
               role="row"
+              style={props.columnWidthsEm ? { height: headerHeight } : undefined}
               className="relative z-10 flex min-h-[29px] shrink-0 border-b border-border bg-muted/60 font-medium backdrop-blur"
             >
               <div className="sticky left-0 z-10 w-14 shrink-0 border-r border-border bg-background" />
@@ -154,15 +214,33 @@ export default function VirtualTablePreview(props: {
               {columns.map((column) => (
                 <SharedTooltipTrigger
                   key={column}
+                  disabled={props.renderCell !== undefined}
                   render={
                     <div
                       role="columnheader"
+                      onContextMenu={
+                        props.onTrackMenu && ((e) => props.onTrackMenu!(e, "column", column))
+                      }
+                      data-search-hit={
+                        (props.revealLine === 1 && props.revealColumn === column) || undefined
+                      }
                       aria-colindex={column + 1}
-                      className="shrink-0 overflow-hidden border-r border-border/40 px-3 py-1.5 text-ellipsis whitespace-pre"
+                      className={`relative shrink-0 border-r border-border/40 ${props.columnWidthsEm ? "overflow-x-hidden overflow-y-auto whitespace-pre-wrap wrap-anywhere" : "overflow-hidden text-ellipsis whitespace-pre"} ${props.renderCell && props.header?.[column] !== undefined ? "" : "px-3 py-1.5"}`}
                       style={{ width: sizes[column] }}
                     >
-                      {props.header?.[column] ??
-                        columnLabel(props.columnIndexes?.[column] ?? column)}
+                      {props.renderCell && props.header?.[column] !== undefined
+                        ? props.renderCell(0, column, props.header[column])
+                        : (props.header?.[column] ??
+                          columnLabel(props.columnIndexes?.[column] ?? column))}
+                      {props.columnWidthsEm ? (
+                        <ColumnResizeHandle
+                          column={props.columnIndexes?.[column] ?? column}
+                          editingCell={props.editingCell === true}
+                          width={sizes[column]!}
+                          override={manualWidths.get(props.columnIndexes?.[column] ?? column)}
+                          onChange={changeColumnWidth}
+                        />
+                      ) : null}
                     </div>
                   }
                   label={
@@ -179,13 +257,84 @@ export default function VirtualTablePreview(props: {
             hasHorizontalOverflow={hasHorizontalOverflow}
             rowHeader={rowHeader}
             firstColumn={firstColumn}
-            viewportHeight={size.height - (props.source ? 0 : 29)}
+            viewportHeight={size.height - (props.source ? 0 : headerHeight)}
           />
         </div>
       ) : null}
     </div>
   );
 }
+function ColumnResizeHandle(props: {
+  editingCell: boolean;
+  column: number;
+  width: number;
+  override: number | undefined;
+  onChange: (column: number, width: number | undefined) => void;
+}) {
+  const gt = useGT();
+  const { ref, onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onLostPointerCapture } =
+    useResizeDrag<HTMLDivElement>(() => ({
+      width: props.width,
+      edge: "right",
+      bounds: { min: MIN_COLUMN_WIDTH, max: MAX_MANUAL_COLUMN_WIDTH },
+      cancelOnInterrupt: true,
+      resize(width) {
+        props.onChange(props.column, width === props.width ? props.override : width);
+        return width;
+      },
+      finish() {},
+      cleanup(committed) {
+        if (!committed) props.onChange(props.column, props.override);
+      },
+    }));
+  return (
+    <SharedTooltipTrigger
+      label={gt("Drag to resize. Double-click to restore automatic width.")}
+      render={
+        <div
+          ref={ref}
+          role="separator"
+          tabIndex={props.editingCell ? -1 : 0}
+          aria-orientation="vertical"
+          aria-label={gt("Resize column {column}", { column: columnLabel(props.column) })}
+          aria-valuemin={MIN_COLUMN_WIDTH}
+          aria-valuemax={MAX_MANUAL_COLUMN_WIDTH}
+          aria-valuenow={Math.round(props.width)}
+          className="group absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none select-none focus-visible:outline-none"
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+          onLostPointerCapture={onLostPointerCapture}
+          onDoubleClick={() => props.onChange(props.column, undefined)}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+              props.onChange(
+                props.column,
+                Math.max(
+                  MIN_COLUMN_WIDTH,
+                  Math.min(
+                    MAX_MANUAL_COLUMN_WIDTH,
+                    props.width + (event.key === "ArrowLeft" ? -16 : 16),
+                  ),
+                ),
+              );
+            } else if (event.key === "Home") props.onChange(props.column, undefined);
+            else return;
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+        >
+          <span
+            aria-hidden
+            className="pointer-events-none absolute inset-y-1 right-0 w-px bg-border group-hover:w-0.5 group-hover:bg-primary group-active:bg-primary group-focus-visible:bg-primary"
+          />
+        </div>
+      }
+    />
+  );
+}
+
 function RowPage(
   props: Parameters<typeof VirtualTablePreview>[0] & {
     page: number;
@@ -236,6 +385,7 @@ function RowPage(
           >
             <div
               role={props.source ? undefined : "rowheader"}
+              onContextMenu={props.onTrackMenu && ((e) => props.onTrackMenu!(e, "row", index))}
               className={`${props.source ? "sticky left-0" : "relative"} z-1 shrink-0 border-r border-border bg-background px-2 py-1.5 text-right font-normal text-muted-foreground tabular-nums select-none`}
               style={{
                 width: props.rowHeader,
@@ -243,7 +393,8 @@ function RowPage(
               }}
             >
               <span className="sticky top-0 block">
-                {(props.rowIndexes?.[index] ?? index - (props.header ? 1 : 0)) + 1}
+                {(props.rowIndexes?.[index] ??
+                  (props.sourceRow?.(index) ?? index) - (props.header ? 1 : 0)) + 1}
               </span>
             </div>
             {!props.source ? (
@@ -258,15 +409,20 @@ function RowPage(
               <div
                 key={column}
                 role={props.source ? undefined : "cell"}
+                data-search-hit={
+                  (props.revealLine === index + 1 && column === props.revealColumn) || undefined
+                }
                 aria-colindex={props.source ? undefined : column + 1}
                 className={
                   props.source
                     ? `min-w-0 flex-1 px-3 py-1 ${props.wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"}`
-                    : "shrink-0 border-r border-border/40 px-3 py-1.5 whitespace-pre-wrap break-words tabular-nums"
+                    : `shrink-0 border-r border-border/40 whitespace-pre-wrap break-words tabular-nums ${props.renderCell && row?.[column] !== undefined ? "" : "px-3 py-1.5"}`
                 }
                 style={props.source ? undefined : { width: props.sizes[column] }}
               >
-                {row?.[column] ?? ""}
+                {props.renderCell && row?.[column] !== undefined
+                  ? props.renderCell(index, column, row[column])
+                  : (row?.[column] ?? "")}
               </div>
             ))}
           </div>
@@ -634,7 +790,8 @@ function ScaledRows(
     <div
       ref={ref}
       tabIndex={0}
-      className="min-h-0 flex-1 overflow-auto"
+      data-preview-row-scroll=""
+      className={`file-preview-scroll min-h-0 flex-1 ${props.source ? "overflow-auto" : "overflow-x-hidden overflow-y-auto"}`}
       onKeyDown={(event) => {
         const node = event.currentTarget;
         const delta =

@@ -1,3 +1,4 @@
+import type { SearchPage } from "./previewSearchResults";
 import type { PreviewFailure } from "./previewFailure";
 export const LARGE_TEXT_MAX_BYTES = 256 * 1024 * 1024;
 export const LARGE_TEXT_MAX_ROWS = 5_000_000;
@@ -18,7 +19,17 @@ export type TextPreviewRequest =
       sizeBytes?: number;
       delimiter: "," | "\t" | null;
     }
-  | { type: "page"; index: number }
+  | { type: "page"; index: number; hidden?: number[]; view?: number }
+  | {
+      type: "search";
+      id: number;
+      query: string;
+      offset: number;
+      hiddenRows: number[];
+      hiddenColumns: number[];
+      edits?: ReadonlyMap<number, ReadonlyMap<number, string>>;
+    }
+  | { type: "cancelSearch"; id: number }
   | { type: "copy" };
 export type TextPreviewResult =
   | {
@@ -26,9 +37,12 @@ export type TextPreviewResult =
       count: number;
       columns: number;
       columnsTruncated: boolean;
+      delimiter?: "," | ";" | "\t" | null;
       complete: boolean;
+      columnWidthsEm?: number[];
       sizeBytes?: number;
     }
-  | { type: "page"; index: number; rows: string[][] }
+  | { type: "page"; index: number; rows: string[][]; view?: number }
+  | { type: "search"; id: number; result: SearchPage | null }
   | { type: "copy"; text: string }
   | ({ type: "error"; operation: TextPreviewRequest["type"] } & PreviewFailure);

@@ -63,6 +63,7 @@ export function FileExplorerPane({
         measure();
         return observeResize(row, measure);
       }}
+      data-file-explorer-pane=""
       aria-label={gt("File explorer")}
       className={cn(
         "relative flex min-h-0 min-w-0 shrink-0 bg-background",

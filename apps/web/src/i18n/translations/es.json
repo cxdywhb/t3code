@@ -5784,6 +5784,12 @@
   "7b05d792ad825483": "Esta carpeta está vacía.",
   "0a698dff05246810": "Esta tabla está vacía.",
   "a52678523d189f7b": "Esta base de datos no tiene tablas legibles.",
+  "867a7ef9f485e4b1": "Editar celda ({row}, {column})",
+  "a44d9777edd870ef": "No se pudo actualizar esta celda. Vuelve a abrirla e inténtalo de nuevo.",
+  "4674a84ae9edffda": "Ampliar la vista previa",
+  "800928fa59b4f590": "Restaurar el ancho de la vista previa",
+  "651eca781e5396d7": "Cambiar el ancho de la columna {column}",
+  "ccfe061d1b5fe968": "Arrastra para ajustar el ancho. Haz doble clic para restaurar el ancho automático.",
   "8366e42937c9e3e1": "Reducir el tamaño de lectura",
   "d847122435025b26": "Aumentar el tamaño de lectura",
   "a2a71f4799fba9a9": "Restablecer el tamaño de lectura",
@@ -14136,5 +14142,14 @@
   "27d76249d09eb69f": "Guía de revisión lista",
   "faa3bb26abb39c93": "Falló la guía de revisión",
   "b7df38b7d8792d78": "Abrir guía",
-  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión"
+  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión",
+  "bbec33d6a8da6289": "Ocultar fila",
+  "43c0063d79d65e3f": "Ocultar columna",
+  "951762229ab26809": "Eliminar fila",
+  "1f6f5bdd845c30b5": "Eliminar columna",
+  "6c3b3ed70efe0eab": "Mostrar todo",
+  "5fca044edc752cb3": "Buscar en la vista previa",
+  "45aea66fe383d4c0": "{count} resultados",
+  "e4bc1643eb024e23": "Línea {line}",
+  "c799f26bc8728d88": "Fila {row}"
 }

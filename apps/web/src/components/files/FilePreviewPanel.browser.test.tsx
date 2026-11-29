@@ -7,10 +7,11 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import JSZip from "jszip";
-import { StrictMode, type ReactNode } from "react";
+import { StrictMode, useState, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { cdp, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
+import { RightPanelSheet } from "../RightPanelSheet";
 import appCss from "~/index.css?inline";
 import { isMacPlatform } from "~/lib/utils";
 import {
@@ -206,16 +207,19 @@ import type { WordPageSize, WordSpan } from "./office/word-protocol";
 import { PREVIEW_PAGE_ROWS } from "./largeTextProtocol";
 import { PreviewPositionKey } from "./previewPosition";
 import VirtualTablePreview from "./VirtualTablePreview";
+import { PreviewPanelShell } from "../preview/PreviewPanelShell";
+import { DelimitedTablePreview } from "./DelimitedTablePreview";
 import { ChunkedMarkdown } from "./ChunkedMarkdown";
 import { splitMarkdown } from "@t3tools/shared/markdownChunks";
 
 const environmentId = EnvironmentId.make("markdown-preview-test");
 const threadRef = { environmentId, threadId: ThreadId.make("thread") };
 function setup() {
-  const keys = ["t3code.fileExplorerOpen", "t3code.renderMarkdown"];
+  const keys = ["t3code.fileExplorerOpen", "t3code.renderMarkdown", "t3code.renderTable"];
   const previous = keys.map((key) => localStorage.getItem(key));
   localStorage.setItem(keys[0]!, "false");
   localStorage.setItem(keys[1]!, "true");
+  localStorage.setItem(keys[2]!, "true");
   state.file = null;
   state.fileRefresh.mockReset();
   state.optimistic = null;
@@ -1184,10 +1188,15 @@ describe("table preview select all", () => {
         {sized(filePreview("cities.csv"))}
       </>,
     );
+    const selectAll = isMacPlatform(navigator.platform)
+      ? "{Meta>}a{/Meta}"
+      : "{Control>}a{/Control}";
     await userEvent.click(screen.getByText("London"));
-    await userEvent.keyboard(
-      isMacPlatform(navigator.platform) ? "{Meta>}a{/Meta}" : "{Control>}a{/Control}",
-    );
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    await userEvent.keyboard(selectAll);
+    expect(input.value.slice(input.selectionStart, input.selectionEnd)).toBe("London");
+    await userEvent.keyboard("{Escape}");
+    await userEvent.keyboard(selectAll);
     const selection = window.getSelection()?.toString() ?? "";
     expect(selection).toContain("city");
     expect(selection).toContain("London");
@@ -1270,6 +1279,217 @@ describe("table preview select all", () => {
       URL.revokeObjectURL(sqliteSrc);
     }
   });
+});
+
+it.each(["notes.md", "cities.csv", "budget.xlsx"])(
+  "restores the split after expanding %s",
+  async (name) => {
+    using _settings = setup();
+    using _style = withAppCss();
+    const markdown = name.endsWith(".md");
+    const contents = markdown ? "# Reading width" : "id,city\n1,Paris\n";
+    state.file = { relativePath: name, contents, byteLength: contents.length, truncated: false };
+    await using screen = await render(
+      <div data-slot="sidebar-wrapper" style={{ width: 1200, height: 420, display: "flex" }}>
+        <div data-slot="sidebar" style={{ width: 160 }}>
+          Threads
+        </div>
+        <div style={{ display: "flex", flex: 1, minWidth: 0 }}>
+          <div data-chat-column style={{ flex: 1 }}>
+            Chat
+          </div>
+          <PreviewPanelShell mode="inline" open defaultWidth={400}>
+            {filePreview(name)}
+          </PreviewPanelShell>
+        </div>
+      </div>,
+    );
+    const panel = screen.container.querySelector<HTMLElement>("[data-preview-panel-mode]")!;
+    const initial = panel.getBoundingClientRect().width;
+    const expand = screen.getByRole("button", { name: "Expand preview" });
+    await expand.click();
+    await vi.waitFor(() => expect(panel.getBoundingClientRect().width).toBe(markdown ? 808 : 1200));
+    if (markdown) {
+      const heading = screen.getByRole("heading", { name: "Reading width" }).element();
+      expect(heading.getBoundingClientRect().width).toBeGreaterThan(735);
+      expect(heading.getBoundingClientRect().width).toBeLessThanOrEqual(760);
+    }
+    await screen.getByRole("button", { name: "Restore preview width" }).click();
+    await vi.waitFor(() => expect(panel.getBoundingClientRect().width).toBe(initial));
+    if (!name.endsWith(".xlsx")) {
+      await expand.click();
+      await screen
+        .getByRole("button", { name: markdown ? "Show markdown source" : "Show source" })
+        .click();
+      await expect.element(expand).not.toBeInTheDocument();
+      expect(panel.getBoundingClientRect().width).toBe(initial);
+      expect(screen.getByText("Threads").element().getBoundingClientRect().width).toBe(160);
+    }
+  },
+);
+
+it("edits a cell from an absolute CSV link inside the workspace and saves the original format", async () => {
+  using _settings = setup();
+  using _style = withAppCss();
+  const contents = 'name,city\r\n"Ada",London\r\nBob,Paris\r\n';
+  const expected = 'name,city\r\n"Ada","Paris, France"\r\nBob,Paris\r\n';
+  state.file = {
+    relativePath: "cities.csv",
+    contents,
+    byteLength: contents.length,
+    truncated: false,
+  };
+  await using screen = await render(sized(filePreview("/workspace/cities.csv")));
+  const city = screen.getByRole("cell").filter({ hasText: "London" });
+  await city.click();
+  const input = city.getByRole("textbox");
+  await expect.element(input).toHaveFocus();
+  const bounds = city.element().getBoundingClientRect();
+  const editorBounds = input.element().getBoundingClientRect();
+  expect(editorBounds.left).toBeGreaterThanOrEqual(bounds.left);
+  expect(editorBounds.right).toBeLessThanOrEqual(bounds.right);
+  expect(editorBounds.top).toBe(bounds.top);
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await input.fill("Paris, France");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => {
+    expect(state.writeFile).toHaveBeenCalledWith({
+      environmentId,
+      input: { cwd: "/workspace", relativePath: "cities.csv", contents: expected },
+    });
+  });
+  state.file = state.optimistic;
+  await screen.rerender(sized(filePreview("cities.csv")));
+  await expect.element(screen.getByText("Paris, France")).toBeVisible();
+  await screen.getByRole("cell").filter({ hasText: "Paris, France" }).click();
+  await screen.getByRole("textbox").fill("Discarded");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(screen.getByText("Paris, France")).toBeVisible();
+  expect(state.writeFile).toHaveBeenCalledTimes(1);
+});
+
+it("moves between inline TSV editors and commits each draft against the latest contents", async () => {
+  using _settings = setup();
+  using _style = withAppCss();
+  const original = "name\tcity\nAda\tLondon\n";
+  const commit = vi.fn();
+  function Preview() {
+    const [text, setText] = useState(original);
+    return (
+      <DelimitedTablePreview
+        name="cities.tsv"
+        delimiter={"\t"}
+        truncated={false}
+        text={text}
+        onCommitCell={(source, next) => {
+          if (source !== text) return false;
+          commit(next);
+          setText(next);
+          return true;
+        }}
+      />
+    );
+  }
+  await using screen = await render(sized(<Preview />));
+  await screen.getByRole("button", { name: "Edit cell (2, 1)" }).click();
+  const editor = screen.getByRole("textbox");
+  await editor.fill("Grace");
+  await userEvent.tab();
+  await expect.element(editor).toHaveAccessibleName("Edit cell (2, 2)");
+  await expect.element(editor).toHaveFocus();
+  await editor.fill("Paris");
+  await userEvent.keyboard("{End}{Shift>}{Enter}{/Shift}France");
+  await screen.getByRole("columnheader").first().click();
+  await expect.element(editor).toHaveAccessibleName("Edit cell (1, 1)");
+  expect(commit.mock.calls).toEqual([
+    ["name\tcity\nGrace\tLondon\n"],
+    ['name\tcity\nGrace\t"Paris\nFrance"\n'],
+  ]);
+  await editor.fill("header");
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(screen.getByRole("columnheader").filter({ hasText: "header" }))
+    .toBeVisible();
+  expect(commit).toHaveBeenLastCalledWith('header\tcity\nGrace\t"Paris\nFrance"\n');
+});
+
+it("keeps an offscreen draft when another virtual row is activated", async () => {
+  using _settings = setup();
+  using _style = withAppCss();
+  const source =
+    "id,city\n" + Array.from({ length: 500 }, (_, index) => index + ",London\n").join("");
+  const commit = vi.fn(() => true);
+  await using screen = await render(
+    sized(
+      <DelimitedTablePreview
+        name="cities.csv"
+        delimiter=","
+        truncated={false}
+        text={source}
+        onCommitCell={commit}
+      />,
+    ),
+  );
+  await screen.getByRole("button", { name: "Edit cell (2, 2)" }).click();
+  await screen.getByRole("textbox").fill("北京");
+  const scroller = screen.getByRole("rowgroup").element().closest("[tabindex]") as HTMLElement;
+  await act(() => {
+    scroller.scrollTop = scroller.scrollHeight;
+  });
+  await screen.getByRole("button", { name: "Edit cell (501, 2)" }).click();
+  await expect.element(screen.getByRole("textbox", { name: "Edit cell (501, 2)" })).toHaveFocus();
+  expect(commit).toHaveBeenCalledWith(source, source.replace("0,London", "0,北京"));
+});
+
+it("keeps an inline draft when saving fails and lets Escape return to the file value", async () => {
+  using _settings = setup();
+  using _style = withAppCss();
+  const commit = vi.fn(() => false);
+  await using screen = await render(
+    sized(
+      <DelimitedTablePreview
+        name="cities.csv"
+        delimiter=","
+        truncated={false}
+        text={"name,city\nAda,London\n"}
+        onCommitCell={commit}
+      />,
+    ),
+  );
+  await screen.getByRole("button", { name: "Edit cell (2, 2)" }).click();
+  const editor = screen.getByRole("textbox", { name: "Edit cell (2, 2)" });
+  await editor.fill("上海");
+  await act(() => {
+    editor
+      .element()
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true }),
+      );
+  });
+  expect(commit).not.toHaveBeenCalled();
+  await screen.getByRole("button", { name: "Edit cell (2, 1)" }).click();
+  await expect.element(screen.getByRole("alert")).toBeVisible();
+  await expect.element(editor).toHaveValue("上海");
+  await editor.click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(screen.getByText("London")).toBeVisible();
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+});
+
+it("keeps a CSV file outside the workspace read-only", async () => {
+  using _settings = setup();
+  using _style = withAppCss();
+  state.file = {
+    relativePath: "/outside/cities.csv",
+    contents: "name,city\nAda,Paris\n",
+    byteLength: 20,
+    truncated: false,
+    readOnly: true,
+  };
+  await using screen = await render(sized(filePreview("/outside/cities.csv")));
+  await expect.element(screen.getByText("Paris")).toBeVisible();
+  await screen.getByText("Paris").click();
+  await expect.element(screen.getByRole("textbox")).not.toBeInTheDocument();
 });
 
 function stubWordDocumentWorker(pages: readonly WordPageSize[], spans: readonly WordSpan[]) {
@@ -1764,7 +1984,7 @@ describe("large text scroll position", () => {
   const scroller = () =>
     document
       .querySelector<HTMLElement>("[data-preview-row]")
-      ?.closest<HTMLElement>(".overflow-auto") ?? expect.unreachable();
+      ?.closest<HTMLElement>("[data-preview-row-scroll]") ?? expect.unreachable();
   const firstVisibleRow = () => {
     const top = scroller().getBoundingClientRect().top;
     const row = Array.from(scroller().querySelectorAll<HTMLElement>("[data-preview-row]")).find(
@@ -2108,4 +2328,169 @@ it("groups a truncated preview's byte count in the app language, not the browser
     // Restore the GT fallback locale for tests that render without an I18nProvider.
     initializeI18n(() => {});
   }
+});
+
+it.each(["inline", "sheet"])(
+  "opens search from the %s content heading, reveals a Markdown line and closes the popover",
+  async (mode) => {
+    using _settings = setup();
+    using _style = withAppCss();
+    const contents = Array.from(
+      { length: 800 },
+      (_, i) => `${i === 790 ? "**Bold** İİİİ TARGET-HERE" : `Paragraph ${i}`}\n`,
+    ).join("\n");
+    const preview = sized(markdownPreview(false, contents, "search.md"));
+    await using _screen = await render(
+      mode === "sheet" ? (
+        <RightPanelSheet open onClose={() => {}} animationDurationMs={0}>
+          {preview}
+        </RightPanelSheet>
+      ) : (
+        preview
+      ),
+    );
+    const trigger = page.getByRole("button", { name: "Find in preview" });
+    await expect.element(trigger).toBeVisible();
+    expect(trigger.element().closest("[data-preview-content-heading]")).toBeTruthy();
+    const input = page.getByRole("combobox", { name: "Find in preview" });
+    await trigger.click();
+    await expect.element(input).toHaveFocus();
+    expect(getComputedStyle(input.element()).textDecorationLine).toBe("none");
+    await input.click();
+    await cdp().send("Input.imeSetComposition", {
+      text: "hang",
+      selectionStart: 4,
+      selectionEnd: 4,
+    });
+    await cdp().send("Input.insertText", { text: "杭" });
+    await expect.element(input).toHaveValue("杭");
+    await trigger.click();
+    await expect.element(input).not.toBeInTheDocument();
+    const rect = trigger.element().getBoundingClientRect();
+    const frame = window.frameElement?.getBoundingClientRect();
+    const touch = {
+      x: rect.left + rect.width / 2 + (frame?.left ?? 0),
+      y: rect.top + rect.height / 2 + (frame?.top ?? 0),
+    };
+    await cdp().send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [touch] });
+    await cdp().send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect.element(input).toHaveFocus();
+    await userEvent.keyboard("{End}{Backspace}target{Space}x{Backspace}{Backspace}-here");
+    await expect.element(input).toHaveValue("target-here");
+    await page.getByRole("option", { name: /Line 1581.*TARGET-HERE/ }).click();
+    await vi.waitFor(() => expect(window.getSelection()?.toString()).toBe("TARGET-HERE"));
+    await expect.element(input).not.toBeInTheDocument();
+  },
+);
+
+it("reveals Markdown matches as arrow keys cross pages while the search field keeps focus", async () => {
+  using _settings = setup();
+  using _style = withAppCss();
+  const markdown = Array.from({ length: 45 }, (_, i) => `match number ${i + 1}`).join("\n\n");
+  await using screen = await render(sized(markdownPreview(false, markdown, "matches.md")));
+  await screen.getByRole("button", { name: "Find in preview" }).click();
+  const input = page.getByRole("combobox", { name: "Find in preview" });
+  const content = screen.container.querySelector<HTMLElement>("[data-preview-content]")!;
+  const originalTop = content.getBoundingClientRect().top;
+  const active = page.getByRole("option", { selected: true });
+  const selectedText = () => active.element().lastElementChild?.textContent;
+  await input.fill("match");
+  await vi.waitFor(() => expect(selectedText()).toBe("match number 1"));
+  input
+    .element()
+    .dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+    );
+  const expectMatch = async (number: number) => {
+    const text = `match number ${number}`;
+    await vi.waitFor(() => expect(selectedText()).toBe(text));
+    await vi.waitFor(() => {
+      const [range] = CSS.highlights.get("t3-preview-find-active") ?? [];
+      expect(range?.startContainer.textContent).toBe(text);
+    });
+    await expect.element(input).toHaveFocus();
+  };
+  await userEvent.keyboard("{ArrowDown}");
+  await expectMatch(2);
+  const popup = input.element().closest("[data-slot=popover-popup]")!;
+  await vi.waitFor(() =>
+    expect(content.getBoundingClientRect().top + 1).toBeGreaterThanOrEqual(
+      popup.getBoundingClientRect().bottom,
+    ),
+  );
+  await userEvent.keyboard("x");
+  await expect.element(input).toHaveValue("matchx");
+  expect(CSS.highlights.has("t3-preview-find-active")).toBe(false);
+  await userEvent.keyboard("{Backspace}");
+  await vi.waitFor(() => expect(selectedText()).toBe("match number 1"));
+  await userEvent.keyboard("{ArrowDown}".repeat(39));
+  await expectMatch(40);
+  const list = page.getByRole("listbox").element();
+  expect(list.scrollTop).toBeGreaterThan(0);
+  expect(active.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    list.getBoundingClientRect().bottom + 1,
+  );
+  await userEvent.keyboard("{ArrowDown}");
+  await expectMatch(41);
+  await userEvent.keyboard("{ArrowUp}");
+  await expectMatch(40);
+  await expect.element(input).toHaveAttribute("aria-activedescendant", active.element().id);
+  await userEvent.keyboard("{Enter}");
+  await expect.element(input).not.toBeInTheDocument();
+  expect(content.getBoundingClientRect().top).toBe(originalTop);
+  await vi.waitFor(() =>
+    expect(window.getSelection()?.anchorNode?.textContent).toBe("match number 40"),
+  );
+});
+
+it("deletes virtual rows and columns in place and searches the remaining coordinates", async () => {
+  using _settings = setup();
+  using _style = withAppCss();
+  const initial = [
+    "id,drop,city",
+    ...Array.from({ length: 400 }, (_, i) => `${i},x,${i === 399 ? "tailcity" : "city"}`),
+  ].join("\r\n");
+  let saved = initial;
+  function Preview() {
+    const [text, setText] = useState(initial);
+    return (
+      <DelimitedTablePreview
+        name="sheet.csv"
+        delimiter=","
+        truncated={false}
+        text={text}
+        onCommitCell={(source, next) => {
+          if (source !== saved) return false;
+          saved = next;
+          setText(next);
+          return true;
+        }}
+      />
+    );
+  }
+  await using screen = await render(sized(<Preview />));
+  const trigger = screen.getByRole("button", { name: "Find in preview" });
+  await trigger.click();
+  await page.getByRole("combobox", { name: "Find in preview" }).fill("tailcity");
+  await page.getByRole("option", { name: /Row 400.*C.*tailcity/ }).click();
+  await expect.element(screen.getByRole("rowheader", { name: "400", exact: true })).toBeVisible();
+  const scroll = screen.container.querySelector<HTMLElement>("[data-preview-row-scroll]")!;
+  const before = scroll.scrollTop;
+  using post = vi.spyOn(Worker.prototype, "postMessage");
+  using menu = vi.spyOn(ensureLocalApi().contextMenu, "show").mockResolvedValue("delete");
+  await screen.getByRole("rowheader", { name: "399", exact: true }).click({ button: "right" });
+  await expect.element(screen.getByRole("cell").filter({ hasText: "tailcity" })).toBeVisible();
+  await vi.waitFor(() => expect(saved).not.toContain("398,x,city"));
+  expect(scroll.isConnected).toBe(true);
+  expect(Math.abs(scroll.scrollTop - before)).toBeLessThan(100);
+  await screen.getByRole("columnheader").filter({ hasText: "drop" }).click({ button: "right" });
+  await vi.waitFor(() => expect(saved).toContain("399,tailcity"));
+  expect(menu).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls.some(([input]) => input.type === "open")).toBe(false);
+  await trigger.click();
+  await page.getByRole("option", { name: /Row 399.*B.*tailcity/ }).click();
+  await screen.getByRole("button", { name: "Edit cell (400, 2)" }).click();
+  await screen.getByRole("textbox").fill("edited-tail");
+  await userEvent.keyboard("{Enter}");
+  expect(saved.endsWith("399,edited-tail")).toBe(true);
 });

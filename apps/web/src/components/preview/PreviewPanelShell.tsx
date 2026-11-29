@@ -181,7 +181,7 @@ function PreviewPanelShellFrame(
                 ? "100%"
                 : collapsible && !open
                   ? "0px"
-                  : `var(${RESIZABLE_WIDTH_PROPERTY})`,
+                  : `var(--file-preview-width, var(${RESIZABLE_WIDTH_PROPERTY}))`,
               transitionDuration: suppressWidthTransition ? "0ms" : undefined,
             } as CSSProperties)
           : undefined
@@ -206,7 +206,9 @@ function PreviewPanelShellFrame(
           )}
           style={
             collapsible && !maximized
-              ? { width: `calc(var(${RESIZABLE_WIDTH_PROPERTY}) - 1px)` }
+              ? {
+                  width: `var(--file-preview-inner-width, calc(var(${RESIZABLE_WIDTH_PROPERTY}) - 1px))`,
+                }
               : undefined
           }
         >

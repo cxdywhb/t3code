@@ -5785,6 +5785,12 @@
   "7b05d792ad825483": "Den här mappen är tom.",
   "0a698dff05246810": "Den här tabellen är tom.",
   "a52678523d189f7b": "Den här databasen har inga läsbara tabeller.",
+  "867a7ef9f485e4b1": "Redigera cell ({row}, {column})",
+  "a44d9777edd870ef": "Det gick inte att uppdatera cellen. Öppna den igen och försök på nytt.",
+  "4674a84ae9edffda": "Bredda förhandsvisningen",
+  "800928fa59b4f590": "Återställ förhandsvisningens bredd",
+  "651eca781e5396d7": "Ändra bredd på kolumn {column}",
+  "ccfe061d1b5fe968": "Dra för att ändra bredden. Dubbelklicka för att återställa automatisk bredd.",
   "8366e42937c9e3e1": "Minska textstorleken för läsning",
   "d847122435025b26": "Öka textstorleken för läsning",
   "a2a71f4799fba9a9": "Återställ textstorleken för läsning",
@@ -14148,5 +14154,14 @@
   "27d76249d09eb69f": "Granskningsguiden är klar",
   "faa3bb26abb39c93": "Granskningsguiden misslyckades",
   "b7df38b7d8792d78": "Öppna guiden",
-  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide"
+  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
+  "bbec33d6a8da6289": "Dölj rad",
+  "43c0063d79d65e3f": "Dölj kolumn",
+  "951762229ab26809": "Ta bort rad",
+  "1f6f5bdd845c30b5": "Ta bort kolumn",
+  "6c3b3ed70efe0eab": "Visa alla",
+  "5fca044edc752cb3": "Sök i förhandsvisningen",
+  "45aea66fe383d4c0": "{count} träffar",
+  "e4bc1643eb024e23": "Rad {line}",
+  "c799f26bc8728d88": "Rad {row}"
 }

@@ -27,6 +27,7 @@ import { rehypeTextDirection } from "../components/chat/markdownTextDirection";
 
 /** What a kind of message adds to chat Markdown. Pass a stable object: renderers cache by it. */
 export interface MarkdownExtensions {
+  readonly fileSearch?: boolean;
   /**
    * A sent user message: a single `~` stays text, and a written list number that breaks the
    * sequence stays, so the bubble shows what the composer showed.
@@ -1239,6 +1240,17 @@ function applyFootnoteMode(hast: Root, mode: NonNullable<MarkdownExtensions["foo
   hast.children = kept;
 }
 
+function markSourcePositions(node: Root | Element) {
+  for (const child of node.children) {
+    if (child.type !== "element") continue;
+    if (child.position?.start.offset !== undefined) {
+      child.properties.dataPreviewOffset = child.position.start.offset;
+      child.properties.dataPreviewEnd = child.position.end.offset;
+    }
+    markSourcePositions(child);
+  }
+}
+
 /** ChatMarkdown's sanitized hast for `text`, rendered by Words. */
 export function wordsHast(text: string, options: WordsHastOptions): Root {
   const { extensions } = options;
@@ -1291,6 +1303,7 @@ export function wordsHast(text: string, options: WordsHastOptions): Root {
   if (extensions.footnotes) applyFootnoteMode(hast, extensions.footnotes);
   if (extensions.inert) makeInert(hast);
   if (extensions.preview) return flattenPreview(hast, extensions.preview);
+  if (extensions.fileSearch) markSourcePositions(hast);
   addHeadingIds(hast);
   addTextDirection(hast as never);
   groupChipPunctuation(hast as never);

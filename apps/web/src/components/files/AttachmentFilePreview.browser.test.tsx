@@ -2,7 +2,7 @@ import DocumentPages, { sanitizeDocumentHtml } from "./DocumentPages";
 import { act, fakeTimers, render, stubGlobal, type Screen } from "../../../test/render";
 import { EnvironmentId, ThreadId, type ClientSettings } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 // Prepare the real worker before tests; Vite's worker transform adds a large inline source map.
@@ -834,7 +834,7 @@ describe("large text preview recovery", () => {
       // A cold worker can take longer than waitFor allows to load and index on CI.
       await indexed[0];
       await vi.waitFor(() => expect(screen.container.textContent).toContain("1,000 lines"));
-      const viewport = screen.container.querySelector<HTMLElement>('[tabindex="0"]')!;
+      const viewport = screen.container.querySelector<HTMLElement>("[data-preview-row-scroll]")!;
       await act(() =>
         viewport.dispatchEvent(
           new WheelEvent("wheel", { deltaY: 250, bubbles: true, cancelable: true }),
@@ -844,7 +844,7 @@ describe("large text preview recovery", () => {
       const scrollTop = viewport.scrollTop;
       state(`${original}#renewed`, "one");
       await screen.rerender(preview("unrelated-command"));
-      expect(screen.container.querySelector('[tabindex="0"]')).toBe(viewport);
+      expect(screen.container.querySelector("[data-preview-row-scroll]")).toBe(viewport);
       expect(viewport.scrollTop).toBe(scrollTop);
       expect(workers).toHaveLength(1);
       state(`${changed}#updated`, "two");
@@ -1061,6 +1061,84 @@ describe("large text preview recovery", () => {
       expect(text("columnheader")).toEqual(["A", "C"]);
       expect(text("rowheader")).toEqual(["1", "5"]);
     });
+  });
+
+  it("sizes CSV columns from typical head, middle and tail values and wraps a late outlier", async () => {
+    await page.viewport(1100, 700);
+    const rows = Array.from({ length: 800 }, (_, i) =>
+      [
+        String(i),
+        i >= 380 && i < 420 ? "发货前请联系订单收件人" : "好",
+        i >= 770 ? "配送时间请与仓库确认收到后回复" : "",
+        i === 799 ? "包含连续文本".repeat(40) + "结束" : "短",
+      ].join(","),
+    );
+    await using screen = await render(
+      <div style={{ display: "flex", width: 600, height: 320 }}>
+        <LargeTextViewer
+          name="sizing.csv"
+          delimiter=","
+          text={["编号,备注,回访,记录", ...rows].join("\n")}
+        />
+      </div>,
+    );
+    const widths = () =>
+      Array.from(
+        screen.container.querySelectorAll('[role="columnheader"]'),
+        (cell) => cell.getBoundingClientRect().width,
+      );
+    await vi.waitFor(() => {
+      const [id, notes, followUp, record] = widths();
+      expect(id).toBe(64);
+      expect(notes).toBeGreaterThan(120);
+      expect(followUp).toBeGreaterThan(150);
+      expect(record).toBe(64);
+    });
+    const before = widths();
+    const vertical = screen
+      .getByRole("rowgroup")
+      .first()
+      .element()
+      .closest<HTMLElement>('[tabindex="0"]')!;
+    await act(() => {
+      vertical.focus();
+    });
+    await userEvent.keyboard("{End}");
+    const last = screen.getByRole("cell").filter({ hasText: "结束" });
+    await expect.element(last).toBeVisible();
+    expect(last.element().clientHeight).toBeGreaterThan(100);
+    expect(last.element().scrollWidth).toBeLessThanOrEqual(last.element().clientWidth + 1);
+    expect(widths()).toEqual(before);
+
+    const tall = last.element().clientHeight;
+    const handle = screen.getByRole("separator", { name: "Resize column D" });
+    const rect = handle.element().getBoundingClientRect();
+    const frame = window.frameElement?.getBoundingClientRect();
+    const x = rect.left + rect.width / 2 + (frame?.left ?? 0);
+    const y = rect.top + rect.height / 2 + (frame?.top ?? 0);
+    expect(
+      handle
+        .element()
+        .contains(
+          document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2),
+        ),
+    ).toBe(true);
+    for (const type of ["mousePressed", "mouseMoved", "mouseReleased"] as const) {
+      await cdp().send("Input.dispatchMouseEvent", {
+        type,
+        x: type === "mousePressed" ? x : x + 128,
+        y,
+        button: "left",
+        buttons: type === "mouseReleased" ? 0 : 1,
+        clickCount: 1,
+      });
+    }
+    await vi.waitFor(() => expect(widths()[3]).toBe(before[3]! + 128));
+    expect(last.element().clientHeight).toBeLessThan(tall);
+    expect(last.element().getBoundingClientRect().width).toBe(widths()[3]);
+    await handle.dblClick();
+    await vi.waitFor(() => expect(widths()).toEqual(before));
+    expect(last.element().clientHeight).toBe(tall);
   });
 
   it("fills the horizontal viewport using measured column widths", async () => {
@@ -2572,7 +2650,7 @@ it("opens each spreadsheet sheet at its own reading position", async () => {
   const scroller = () =>
     screen.container
       .querySelector<HTMLElement>("[data-preview-row]")
-      ?.closest<HTMLElement>(".overflow-auto") ?? expect.unreachable();
+      ?.closest<HTMLElement>("[data-preview-row-scroll]") ?? expect.unreachable();
   const firstVisibleRow = () => {
     const top = scroller().getBoundingClientRect().top;
     const row = Array.from(scroller().querySelectorAll<HTMLElement>("[data-preview-row]")).find(

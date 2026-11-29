@@ -5785,6 +5785,12 @@
   "7b05d792ad825483": "Dieser Ordner ist leer.",
   "0a698dff05246810": "Diese Tabelle ist leer.",
   "a52678523d189f7b": "Diese Datenbank hat keine lesbaren Tabellen.",
+  "867a7ef9f485e4b1": "Zelle bearbeiten ({row}, {column})",
+  "a44d9777edd870ef": "Diese Zelle konnte nicht aktualisiert werden. Öffne sie erneut und versuche es noch einmal.",
+  "4674a84ae9edffda": "Vorschau erweitern",
+  "800928fa59b4f590": "Vorschaubreite wiederherstellen",
+  "651eca781e5396d7": "Breite der Spalte {column} ändern",
+  "ccfe061d1b5fe968": "Zum Anpassen ziehen. Doppelklicken, um die automatische Breite wiederherzustellen.",
   "8366e42937c9e3e1": "Lesegröße verringern",
   "d847122435025b26": "Lesegröße erhöhen",
   "a2a71f4799fba9a9": "Lesegröße zurücksetzen",
@@ -14140,5 +14146,14 @@
   "27d76249d09eb69f": "Review-Leitfaden bereit",
   "faa3bb26abb39c93": "Review-Leitfaden fehlgeschlagen",
   "b7df38b7d8792d78": "Leitfaden öffnen",
-  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden"
+  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden",
+  "bbec33d6a8da6289": "Zeile ausblenden",
+  "43c0063d79d65e3f": "Spalte ausblenden",
+  "951762229ab26809": "Zeile löschen",
+  "1f6f5bdd845c30b5": "Spalte löschen",
+  "6c3b3ed70efe0eab": "Alle einblenden",
+  "5fca044edc752cb3": "In der Vorschau suchen",
+  "45aea66fe383d4c0": "{count} Ergebnisse",
+  "e4bc1643eb024e23": "Zeile {line}",
+  "c799f26bc8728d88": "Zeile {row}"
 }

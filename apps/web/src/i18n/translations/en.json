@@ -5786,6 +5786,12 @@
   "7b05d792ad825483": "This folder is empty.",
   "0a698dff05246810": "This table is empty.",
   "a52678523d189f7b": "This database has no readable tables.",
+  "867a7ef9f485e4b1": "Edit cell ({row}, {column})",
+  "a44d9777edd870ef": "This cell could not be updated. Reopen it and try again.",
+  "4674a84ae9edffda": "Expand preview",
+  "800928fa59b4f590": "Restore preview width",
+  "651eca781e5396d7": "Resize column {column}",
+  "ccfe061d1b5fe968": "Drag to resize. Double-click to restore automatic width.",
   "8366e42937c9e3e1": "Decrease reading size",
   "d847122435025b26": "Increase reading size",
   "a2a71f4799fba9a9": "Reset reading size",
@@ -14150,5 +14156,14 @@
   "27d76249d09eb69f": "Review guide ready",
   "faa3bb26abb39c93": "Review guide failed",
   "b7df38b7d8792d78": "Open guide",
-  "9e91e9a77b664e4e": "Could not start a review guide"
+  "9e91e9a77b664e4e": "Could not start a review guide",
+  "bbec33d6a8da6289": "Hide row",
+  "43c0063d79d65e3f": "Hide column",
+  "951762229ab26809": "Delete row",
+  "1f6f5bdd845c30b5": "Delete column",
+  "6c3b3ed70efe0eab": "Unhide all",
+  "5fca044edc752cb3": "Find in preview",
+  "45aea66fe383d4c0": "{count} results",
+  "e4bc1643eb024e23": "Line {line}",
+  "c799f26bc8728d88": "Row {row}"
 }
