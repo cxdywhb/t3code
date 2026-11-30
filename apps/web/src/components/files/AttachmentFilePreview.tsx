@@ -52,6 +52,7 @@ import {
   FileSurfaceFailure,
   FileSurfaceLoading,
   FileSurfaceNotice,
+  selectRenderedContentOnSelectAll,
 } from "./fileSurfaceChrome";
 
 const LargeTextViewer = lazy(() => import("./LargeTextViewer"));
@@ -350,7 +351,7 @@ export function AttachmentFilePreview(props: {
             )
           }
         />
-        <ScrollArea className="min-h-0 flex-1">
+        <ScrollArea className="min-h-0 flex-1" onKeyDown={selectRenderedContentOnSelectAll}>
           <div ref={markdownBody}>
             <ChatMarkdown
               extensions={FILE_SEARCH}

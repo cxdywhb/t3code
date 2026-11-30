@@ -1,6 +1,7 @@
 import type {
   EnvironmentId,
   ProviderInstanceId,
+  ResolvedMcpServer,
   ThreadId,
   ServerProviderSkill,
 } from "@t3tools/contracts";
@@ -90,6 +91,29 @@ export function sharedSkillsContext(
   ].join("\n");
 }
 
+/**
+ * The user's tools for one thread, resolved from settings and the thread's overrides when the
+ * session is prepared. Adapters add the servers next to `t3-code` and hide
+ * the skills where their provider can.
+ */
+export interface McpProviderSessionTools {
+  /** Enabled servers with secrets materialized, sorted by name. */
+  readonly servers: ReadonlyArray<ResolvedMcpServer>;
+  /** Skill names hidden from the agent, sorted. */
+  readonly disabledSkills: ReadonlyArray<string>;
+  /**
+   * Changes whenever `servers` or `disabledSkills` do, without exposing a
+   * secret. Adapters compare it to decide when a live process is stale.
+   */
+  readonly fingerprint: string;
+}
+
+export const EMPTY_MCP_PROVIDER_SESSION_TOOLS: McpProviderSessionTools = {
+  servers: [],
+  disabledSkills: [],
+  fingerprint: "",
+};
+
 export interface McpProviderSessionConfig {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -104,6 +128,8 @@ export interface McpProviderSessionConfig {
   readonly sharedResources?: SharedAgentResources;
   /** True while a delegated task this thread started will wake it with its result. */
   readonly hasPendingWake?: Effect.Effect<boolean>;
+  /** The user's servers and skill switches; absent means none. */
+  readonly tools?: McpProviderSessionTools;
 }
 
 export function withAgentDeviceEnvironment(
