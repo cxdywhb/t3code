@@ -25,6 +25,7 @@ import { classifyCodexManagedError } from "../../provider/CodexManagedErrors.ts"
 import {
   buildCodexInitializeParams,
   codexAppServerEnvironment,
+  codexDefaultReasoningEffortOverride,
   resolveCodexAppServerArgs,
 } from "../../provider/CodexProvider.ts";
 import {

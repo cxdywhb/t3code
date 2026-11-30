@@ -4351,7 +4351,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
                 threadId: GLOBAL_TERMINAL_THREAD_ID,
                 terminalId,
                 cwd,
-              }),
+              }).pipe(Effect.scoped),
             );
         yield* publishEvent({
           type: "activity",
