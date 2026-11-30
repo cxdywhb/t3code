@@ -922,16 +922,26 @@ function makeBrowserAccessProject(projectId: ProjectId): Project {
   };
 }
 
-// Every settings read fails, as when the secret store can't be read.
+// The global instruction snapshot succeeds before the secret store becomes unavailable.
 const unreadableSettings = (layer: ReturnType<typeof ServerSettings.layerTest>) =>
   Layer.effect(
     ServerSettings.ServerSettingsService,
     Effect.gen(function* () {
       const service = yield* ServerSettings.ServerSettingsService;
+      const first = yield* Ref.make(true);
       return ServerSettings.ServerSettingsService.of({
         ...service,
-        getSettings: Effect.fail(
-          new ServerSettingsError({ settingsPath: "settings.json", operation: "read-secret" }),
+        getSettings: Ref.getAndSet(first, false).pipe(
+          Effect.flatMap((initial) =>
+            initial
+              ? service.getSettings
+              : Effect.fail(
+                  new ServerSettingsError({
+                    settingsPath: "settings.json",
+                    operation: "read-secret",
+                  }),
+                ),
+          ),
         ),
       });
     }),

@@ -169,7 +169,8 @@ function StopGenerationButton({
         <button
           type="button"
           className={cn(
-            "flex shrink-0 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white shadow-xs shadow-destructive/24 inset-shadow-control-highlight transition-colors duration-150 hover:bg-destructive active:inset-shadow-control-pressed active:shadow-none disabled:cursor-default disabled:opacity-64 disabled:hover:bg-destructive/90 [&_svg]:pointer-events-none",
+            composerRoundButtonClassName,
+            "text-white before:from-destructive/90 before:to-destructive/90 enabled:hover:before:from-destructive enabled:hover:before:to-destructive active:before:inset-shadow-control-pressed disabled:opacity-64",
             collapsed ? "size-8" : "size-9 sm:size-8",
           )}
           onPointerDown={preserveComposerFocusOnPointerDown ? preventPointerFocus : undefined}
