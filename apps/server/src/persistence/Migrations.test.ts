@@ -19,6 +19,8 @@ import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
 import IssueAutomation from "./Migrations/119_IssueAutomation.ts";
 import PrReviewWorkstation from "./Migrations/120_PrReviewWorkstation.ts";
+import WorkflowSubject from "./Migrations/125_WorkflowRunSubject.ts";
+import PeerReachability from "./Migrations/126_PeerLinkReachabilityErrors.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
@@ -41,6 +43,54 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
+  it.effect.each(["valid", "wrong-index", "unknown-id"] as const)(
+    "reconciles upstream 121 atomically (%s)",
+    (scenario) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 118 });
+        yield* WorkflowSubject;
+        yield* PeerReachability;
+        yield* sql`ALTER TABLE agent_feedback ADD COLUMN error_code TEXT`;
+        if (scenario === "wrong-index") {
+          yield* sql`CREATE INDEX agent_feedback_problem_idx ON agent_feedback(created_at, subject)`;
+        } else {
+          yield* sql`CREATE INDEX agent_feedback_problem_idx ON agent_feedback(subject, created_at)`;
+        }
+        yield* sql`INSERT INTO agent_feedback (id, created_at, kind, subject, expected, actual,
+        workaround, source, error_code) VALUES ('sample', 'now', 'tool', 'subject', '', '', '', 'test', 'E1')`;
+        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES
+        (119, 'WorkflowRunSubject'), (120, 'PeerLinkReachabilityErrors'), (121, 'AgentFeedbackErrorCode')`;
+        if (scenario === "unknown-id")
+          yield* sql`INSERT INTO effect_sql_migrations (migration_id,name) VALUES (122,'UnknownMigration')`;
+        const before = yield* history;
+        if (scenario === "valid") {
+          yield* runMigrations();
+          assert.deepStrictEqual(yield* history, migrationManifest);
+          assert.lengthOf(
+            yield* sql`SELECT name FROM sqlite_master WHERE type='table' AND
+          name IN ('issue_automation_tasks','pr_review_presets')`,
+            2,
+          );
+          assert.deepStrictEqual(yield* runMigrations(), []);
+        } else {
+          assert.isTrue(Exit.isFailure(yield* Effect.exit(runMigrations())));
+          assert.deepStrictEqual(yield* history, before);
+        }
+        assert.deepStrictEqual(yield* sql`SELECT id,error_code FROM agent_feedback`, [
+          { id: "sample", error_code: "E1" },
+        ]);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("upgrades fork 126 exactly once", () =>
+    Effect.gen(function* () {
+      yield* runMigrations({ toMigrationInclusive: 126 });
+      assert.deepStrictEqual(yield* runMigrations(), [[127, "AgentFeedbackErrorCode"]]);
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect.each([106, 108, 111, 112, 117])(
     "upgrades fork tables originally registered at %i",
     (firstId) =>

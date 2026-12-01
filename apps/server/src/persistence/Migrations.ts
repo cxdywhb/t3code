@@ -137,7 +137,9 @@ import Migration0123 from "./Migrations/123_IssueAutomationRepair.ts";
 import Migration0124 from "./Migrations/124_IssueAutomationMcp.ts";
 import Migration0125 from "./Migrations/125_WorkflowRunSubject.ts";
 import Migration0126 from "./Migrations/126_PeerLinkReachabilityErrors.ts";
-import Migration0127 from "./Migrations/127_AgentFeedbackErrorCode.ts";
+import Migration0127, {
+  hasAgentFeedbackErrorCode,
+} from "./Migrations/127_AgentFeedbackErrorCode.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -373,11 +375,20 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   const includesV2 =
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
   const sql = yield* SqlClient.SqlClient;
-  if (hasPending) {
+  const reconcile = Effect.gen(function* () {
     const ledgerTables = yield* sql`
       SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
     `;
     if (ledgerTables.length > 0) {
+      const upstreamFeedback = yield* sql`SELECT 1 FROM effect_sql_migrations
+        WHERE migration_id = 121 AND name = 'AgentFeedbackErrorCode'`;
+      if (upstreamFeedback.length && !(yield* hasAgentFeedbackErrorCode)) {
+        return yield* new Migrator.MigrationError({
+          kind: "BadState",
+          message:
+            "Upstream migration 121_AgentFeedbackErrorCode does not match the database schema.",
+        });
+      }
       yield* sql`
         DELETE FROM effect_sql_migrations
         WHERE (migration_id IN (106, 108, 111, 112, 117) AND name = 'IssueAutomation')
@@ -388,14 +399,16 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
            OR (migration_id = 113 AND name = 'IssueAutomationMcp')
            OR (migration_id = 119 AND name = 'WorkflowRunSubject')
            OR (migration_id = 120 AND name = 'PeerLinkReachabilityErrors')
+           OR (migration_id = 121 AND name = 'AgentFeedbackErrorCode')
       `;
     }
-  }
-  // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
-  const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
-  if (includesV2) {
-    yield* assertV2MigrationsCanRun(toMigrationInclusive);
-  }
+    const preview = includesV2 ? yield* reconcileV2PreviewMigration() : [];
+    if (includesV2) yield* assertV2MigrationsCanRun(toMigrationInclusive);
+    return preview;
+  });
+  // Roll back ledger edits on incompatible histories; avoid taking a write lock on normal startup.
+  const previewMigrations = hasPending ? yield* sql.withTransaction(reconcile) : [];
+  if (!hasPending && includesV2) yield* assertV2MigrationsCanRun(toMigrationInclusive);
   const ledger = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;

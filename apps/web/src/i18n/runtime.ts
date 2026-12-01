@@ -64,12 +64,19 @@ function activateLocale(locale: string): void {
   for (const listener of listeners) listener();
 }
 
+let systemLanguages: readonly string[] | undefined;
+
+function refreshSystemLanguages(): void {
+  systemLanguages = window.desktopBridge?.getPreferredSystemLanguages?.();
+  applyLanguageSetting();
+}
+
 function applyLanguageSetting(): void {
   // Not desktopBridge.getSystemLocale(): that is the regional/time locale, not the UI language.
   requestedLocale = resolveWebLocaleSelection(
     getClientSettings().language,
     navigator.languages,
-    window.desktopBridge?.getPreferredSystemLanguages?.(),
+    systemLanguages,
   );
   void whenLocaleReady();
 }
@@ -82,8 +89,8 @@ export function persistGTLocale(locale: string): void {
 export function startI18n(): void {
   initializeI18n(persistGTLocale);
   subscribeClientSettings(applyLanguageSetting);
-  window.addEventListener("languagechange", applyLanguageSetting);
-  applyLanguageSetting();
+  window.addEventListener("languagechange", refreshSystemLanguages);
+  refreshSystemLanguages();
 }
 
 /** Resolves once the requested locale's translations are ready; immediate for English. */
