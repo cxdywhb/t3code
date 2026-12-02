@@ -79,7 +79,7 @@ export function IssueAutomationRepairSyncDialog({
     return (
       <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
         <CheckCircle2Icon className="size-3.5 text-success" />
-        {gt("Synced to ZenTao")}
+        {gt`Synced to ZenTao`}
       </span>
     );
   }
@@ -154,8 +154,8 @@ export function IssueAutomationRepairSyncDialog({
               {resolve && canResolve ? (
                 <div className="pt-1 ps-6 space-y-2">
                   <Select value={buildId} onValueChange={setBuildId} disabled={writingBack}>
-                    <SelectTrigger size="sm" aria-label={gt("Resolved build")}>
-                      <SelectValue placeholder={gt("Select the resolved build")}>
+                    <SelectTrigger size="sm" aria-label={gt`Resolved build`}>
+                      <SelectValue placeholder={gt`Select the resolved build`}>
                         {build?.name}
                       </SelectValue>
                     </SelectTrigger>
@@ -169,7 +169,7 @@ export function IssueAutomationRepairSyncDialog({
                   </Select>
                   {build ? (
                     <p className="text-xs text-muted-foreground">
-                      {gt("Bug will be marked as resolved in {build}.", { build: build.name })}
+                      {gt`Bug will be marked as resolved in ${{ build: build.name }}.`}
                     </p>
                   ) : null}
                 </div>

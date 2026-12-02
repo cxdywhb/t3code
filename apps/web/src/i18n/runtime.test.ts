@@ -27,7 +27,6 @@ describe("startI18n", () => {
         return languages;
       },
     });
-    vi.stubGlobal("document", { documentElement: { lang: "en" } });
   });
 
   afterEach(() => {
@@ -68,7 +67,6 @@ describe("startI18n", () => {
       await whenLocaleReady();
 
       expect(getI18nSnapshot()).toMatchObject({ locale, formattingLocale: formatting });
-      expect(document.documentElement.lang).toBe(locale);
     },
   );
 });

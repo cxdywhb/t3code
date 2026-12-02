@@ -315,11 +315,11 @@ export function useActionModeLabel() {
   return (mode: IssueAutomationActionMode): string => {
     switch (mode) {
       case "diagnose_only":
-        return gt("Diagnose the root cause only");
+        return gt`Diagnose the root cause only`;
       case "fix_worktree_review":
-        return gt("Fix in an isolated worktree");
+        return gt`Fix in an isolated worktree`;
       case "auto_resolve":
-        return gt("Fix in an isolated worktree and mark as resolved");
+        return gt`Fix in an isolated worktree and mark as resolved`;
     }
   };
 }

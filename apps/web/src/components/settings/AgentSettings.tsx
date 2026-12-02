@@ -38,27 +38,23 @@ export function AgentSettingsPanel() {
 
   return (
     <SettingsPageContainer>
-      <SettingsSection title={gt("Agent global settings")}>
+      <SettingsSection title={gt`Agent global settings`}>
         <SettingsRow
           serverScoped
           managed={
             !supported
-              ? gt("Update older servers to save this setting.")
+              ? gt`Update older servers to save this setting.`
               : !canWrite || !canOperate
-                ? gt(
-                    "This connection lacks permission to change settings on the selected environment.",
-                  )
+                ? gt`This connection lacks permission to change settings on the selected environment.`
                 : undefined
           }
           settingKeys={["globalAgentInstructions"]}
           {...setting("global-agents-md")}
-          description={gt(
-            "Shared instructions for all projects and agents on this environment. Project instructions and your explicit requests take precedence.",
-          )}
+          description={gt`Shared instructions for all projects and agents on this environment. Project instructions and your explicit requests take precedence.`}
         >
           <div className="space-y-3 pt-3 pb-3.5">
             <Textarea
-              aria-label={gt("Global AGENTS.md")}
+              aria-label={gt`Global AGENTS.md`}
               rows={12}
               value={value}
               disabled={saving || !editable}
@@ -74,10 +70,7 @@ export function AgentSettingsPanel() {
             </p>
             <div className="flex items-center justify-between gap-3">
               <p className="text-xs text-muted-foreground">
-                {gt("{count} / {max} characters", {
-                  count: value.length,
-                  max: GLOBAL_AGENT_INSTRUCTIONS_MAX_LENGTH,
-                })}
+                {gt`${{ count: value.length }} / ${{ max: GLOBAL_AGENT_INSTRUCTIONS_MAX_LENGTH }} characters`}
               </p>
               <Button
                 size="sm"
@@ -95,15 +88,15 @@ export function AgentSettingsPanel() {
                   if (result.value.globalAgentInstructions !== value) {
                     toastManager.add({
                       type: "error",
-                      title: gt("Setting not saved"),
-                      description: gt("Update older servers to save this setting."),
+                      title: gt`Setting not saved`,
+                      description: gt`Update older servers to save this setting.`,
                     });
                     return;
                   }
                   setDraft(null);
                   toastManager.add({
                     type: "success",
-                    title: gt("Saved", { $context: "settings save confirmation" }),
+                    title: gt({ context: "settings save confirmation" })`Saved`,
                   });
                 }}
               >

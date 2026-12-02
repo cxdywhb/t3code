@@ -30,7 +30,7 @@ export function ComposerEffortSlider(props: {
   const choice = props.choices[index]!;
   const progress = index / maxIndex;
   const defaultLabel = choice.isDefault
-    ? gt("Default", { $context: "marks the default option" })
+    ? gt({ context: "marks the default option" })`Default`
     : null;
   const starCount = Math.round(stars.length * Math.sqrt(progress));
   const fillRef = useRef<HTMLDivElement>(null);

@@ -1,7 +1,7 @@
 import { PreviewHeaderItem } from "../previewHeaderSlots";
 import * as Schema from "effect/Schema";
 import { observeResize } from "~/lib/observeResize";
-import { msg, useGT } from "gt-react";
+import { msg, useGT, plural, part } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { m } from "~/i18n/messages";
 import {
@@ -87,9 +87,13 @@ export default function Spreadsheet(props: {
         setPreview({ opened: { ...value, engine } });
         onDetails(
           m(
-            msg("{count, plural, one {{count} sheet} other {{count} sheets}}", {
-              count: value.tabs.length,
-            }),
+            msg`${plural(
+              { count: value.tabs.length },
+              {
+                one: part`${{ count: value.tabs.length }} sheet`,
+                other: part`${{ count: value.tabs.length }} sheets`,
+              },
+            )}`,
           ),
         );
       })
@@ -153,7 +157,7 @@ export default function Spreadsheet(props: {
       });
       setPreview({ opened: { ...opened, layout: result.layout, target: undefined } });
     } catch {
-      setPreview({ opened, error: gt("Could not change this worksheet.") });
+      setPreview({ opened, error: gt`Could not change this worksheet.` });
     }
     setUpdating(false);
   };
@@ -178,7 +182,7 @@ export default function Spreadsheet(props: {
             className="self-end px-3 text-xs hover:underline"
             onClick={() => void track("row", 0, "restore")}
           >
-            {gt("Unhide all")}
+            {gt`Unhide all`}
           </button>
         </PreviewHeaderItem>
       )}
@@ -189,16 +193,12 @@ export default function Spreadsheet(props: {
         initialCell={opened.target}
         onTrackMenu={async (event, axis, index) => {
           if (updating) return;
-          const items = [
-            { id: "hide", label: axis === "row" ? gt("Hide row") : gt("Hide column") },
-          ];
+          const items = [{ id: "hide", label: axis === "row" ? gt`Hide row` : gt`Hide column` }];
           if (exportSource)
             items.push({
               id: "delete",
               label:
-                axis === "row"
-                  ? gt("Delete row and save a copy")
-                  : gt("Delete column and save a copy"),
+                axis === "row" ? gt`Delete row and save a copy` : gt`Delete column and save a copy`,
             });
           const api = readLocalApi();
           if (!api) return;
@@ -215,7 +215,7 @@ export default function Spreadsheet(props: {
       />
       <div
         role="tablist"
-        aria-label={gt("Sheets")}
+        aria-label={gt`Sheets`}
         className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-t border-border px-2"
         onKeyDown={(event) => {
           // Focus moves before the worker confirms the selected sheet.
@@ -326,6 +326,7 @@ function SpreadsheetGrid(props: {
     let reachX = 0;
     let reachY = 0;
     let readController: AbortController | undefined;
+    let revealController: AbortController | undefined;
     const range = () => coverMerges(normalizeRange(selection), layout.merges);
     const at = (cell: { row: number; col: number }) => {
       const merge = layout.merges.find((item) => contains(item, cell));
@@ -505,16 +506,20 @@ function SpreadsheetGrid(props: {
         .catch(() => undefined);
     };
     const select = (next: Selection) => {
+      // A newer selection replaces any jump still waiting for its cell position.
+      revealController?.abort();
       selection = next;
       read();
       schedule();
     };
     const reveal = () => {
       const cell = selection.focus;
+      const revealing = new AbortController();
+      revealController = revealing;
       void engine
-        .call("position", { sheet, cell }, { key: "position", signal: controller.signal })
+        .call("position", { sheet, cell }, { key: "position", signal: revealing.signal })
         .then((position) => {
-          if (!position || controller.signal.aborted || selection.focus !== cell) return;
+          if (!position || revealing.signal.aborted || selection.focus !== cell) return;
           const panes = painted?.frame.frozen ?? { width: 0, height: 0 };
           const place = (start: number, next: number, current: number, visible: number) =>
             start < current ? start : next > current + visible ? next - visible : current;
@@ -809,6 +814,7 @@ function SpreadsheetGrid(props: {
       controller.abort();
       savedScroll.current = { x: root.scrollLeft, y: root.scrollTop };
       readController?.abort();
+      revealController?.abort();
       cancelAnimationFrame(raf);
       unobserve();
       window.removeEventListener("resize", schedule);

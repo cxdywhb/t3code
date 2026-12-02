@@ -139,8 +139,8 @@ export function describeComposerEffort(
       ? null
       : reasoning.type === "boolean"
         ? reasoning.currentValue === true
-          ? resolve(msg("{option} On", { option: reasoning.label }))
-          : resolve(msg("{option} Off", { option: reasoning.label }))
+          ? resolve(msg`${{ option: reasoning.label }} On`)
+          : resolve(msg`${{ option: reasoning.label }} Off`)
         : ultrathink
           ? "Ultrathink"
           : (getProviderOptionCurrentLabel(
@@ -230,15 +230,13 @@ function ColumnRow(props: {
       {props.selected ? (
         <>
           {props.isDefault ? (
-            <span className="sr-only">
-              {gt("Default", { $context: "marks the default option" })}
-            </span>
+            <span className="sr-only">{gt({ context: "marks the default option" })`Default`}</span>
           ) : null}
           <CheckIcon aria-hidden="true" className="size-3.5" />
         </>
       ) : props.isDefault ? (
         <span className="text-muted-foreground/70 text-xs">
-          {gt("Default", { $context: "marks the default option" })}
+          {gt({ context: "marks the default option" })`Default`}
         </span>
       ) : null}
     </>
@@ -307,8 +305,8 @@ function EffortLevels(props: { traits: TraitsSelectionInput; moveCyberAccess?: b
   const label =
     effort?.descriptor.label ??
     (others.length
-      ? gt("Options", { $context: "heading for model options" })
-      : gt("Effort", { $context: "heading for reasoning effort levels" }));
+      ? gt({ context: "heading for model options" })`Options`
+      : gt({ context: "heading for reasoning effort levels" })`Effort`);
   if (traits.modelIsUnavailable) {
     return (
       <EffortColumnLayout label={label}>
@@ -402,9 +400,7 @@ function EffortRows(props: {
           <ColumnRow
             key={String(value)}
             label={
-              value
-                ? gt("On", { $context: "option state" })
-                : gt("Off", { $context: "option state" })
+              value ? gt({ context: "option state" })`On` : gt({ context: "option state" })`Off`
             }
             selected={(control.descriptor.currentValue === true) === value}
             tabStop={(control.descriptor.currentValue === true) === value}
@@ -513,11 +509,7 @@ function OptionMenuRow(props: {
           />
         }
       >
-        {props.advanced ? (
-          gt("Advanced")
-        ) : (
-          <OptionRowText label={descriptor.label} value={current} />
-        )}
+        {props.advanced ? gt`Advanced` : <OptionRowText label={descriptor.label} value={current} />}
         <ChevronRightIcon
           aria-hidden="true"
           className="-me-1 size-3.5 shrink-0 text-muted-foreground"
@@ -560,7 +552,7 @@ function OptionMenuRow(props: {
                 </span>
                 {choice.isDefault ? (
                   <span className="text-muted-foreground/70 text-xs">
-                    {gt("Default", { $context: "marks the default option" })}
+                    {gt({ context: "marks the default option" })`Default`}
                   </span>
                 ) : null}
                 <MenuRadioItemIndicator />
@@ -586,9 +578,7 @@ function OptionSwitchRow(props: {
     <label className={cn(OPTION_ROW, "has-focus-visible:bg-foreground/[0.09]")}>
       <OptionRowText
         label={descriptor.label}
-        value={
-          checked ? gt("On", { $context: "option state" }) : gt("Off", { $context: "option state" })
-        }
+        value={checked ? gt({ context: "option state" })`On` : gt({ context: "option state" })`Off`}
       />
       <Switch
         size="sm"
@@ -636,7 +626,7 @@ export function ComposerEffortColumn(props: {
   return props.traits ? (
     <EffortLevels traits={props.traits} moveCyberAccess={props.moveCyberAccess === true} />
   ) : (
-    <EffortColumnLayout label={gt("Effort", { $context: "heading for reasoning effort levels" })}>
+    <EffortColumnLayout label={gt({ context: "heading for reasoning effort levels" })`Effort`}>
       <NoEffortRow />
     </EffortColumnLayout>
   );
@@ -695,7 +685,7 @@ function SpeedControl(props: { traits: TraitsSelectionInput }) {
       role="radiogroup"
       aria-label={
         speedSelect?.label === "Service Tier"
-          ? gt("Speed", { $context: "model option name" })
+          ? gt({ context: "model option name" })`Speed`
           : (speedSelect?.label ?? fastToggle?.label)
       }
       className="rounded-lg bg-input/40 p-0.5"
@@ -711,7 +701,7 @@ function SpeedControl(props: { traits: TraitsSelectionInput }) {
                 label={speedTierLabel(option.label, resolve)}
                 description={
                   option.description === "Even faster, more expensive"
-                    ? gt("Even faster, more expensive")
+                    ? gt`Even faster, more expensive`
                     : option.description
                 }
                 onPick={() => traits.changeSelect(speedSelect, option.id)}
@@ -725,8 +715,8 @@ function SpeedControl(props: { traits: TraitsSelectionInput }) {
                   speed={value ? "Fast" : "Standard"}
                   label={
                     value
-                      ? gt("Fast", { $context: "response speed" })
-                      : gt("Standard", { $context: "response speed" })
+                      ? gt({ context: "response speed" })`Fast`
+                      : gt({ context: "response speed" })`Standard`
                   }
                   onPick={() => traits.changeBoolean(fastToggle.id, value)}
                 />
@@ -806,7 +796,7 @@ export function ComposerPickerFooter(props: {
                 ref={permissionTriggerRef}
                 type="button"
                 data-composer-permissions-trigger
-                aria-label={gt("Permissions: {mode}", { mode: current.label })}
+                aria-label={gt`Permissions: ${{ mode: current.label }}`}
                 className={cn(
                   COMPOSER_SEGMENT_CLASS,
                   "group h-7 whitespace-nowrap data-popup-open:bg-input/72 data-popup-open:text-foreground",

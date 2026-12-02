@@ -22,7 +22,7 @@ const GlobalTerminalPanel = lazy(() =>
 export function GlobalTerminalButton() {
   const gt = useGT();
   const environmentId = useGlobalTerminalEnvironmentId();
-  const label = gt("Global terminal");
+  const label = gt`Global terminal`;
   const { isMobile, setOpenMobile } = useSidebar();
   return (
     <SharedTooltipTrigger
@@ -36,7 +36,7 @@ export function GlobalTerminalButton() {
             if (!environmentId) return;
             if (isMobile) setOpenMobile(false);
             void showGlobalTerminal(environmentId).catch(() =>
-              toastManager.add({ type: "error", title: gt("Could not open the global terminal") }),
+              toastManager.add({ type: "error", title: gt`Could not open the global terminal` }),
             );
           }}
         >
@@ -53,7 +53,7 @@ function GlobalTerminalReveal({ environmentId }: { environmentId: EnvironmentId 
   const request = AsyncResult.isSuccess(feed) ? feed.value.revealRequest : undefined;
   const lastRequest = useRef<string | undefined>(undefined);
   const reportFailure = useEffectEvent(() =>
-    toastManager.add({ type: "error", title: gt("Could not open the global terminal") }),
+    toastManager.add({ type: "error", title: gt`Could not open the global terminal` }),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reveals the native window when the server publishes an agent's open request
   useEffect(() => {
@@ -83,7 +83,7 @@ export function GlobalTerminalHost() {
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label={gt("Hide global terminal")}
+              aria-label={gt`Hide global terminal`}
               onClick={() => useGlobalTerminalStore.setState({ target: null })}
             >
               <XIcon />

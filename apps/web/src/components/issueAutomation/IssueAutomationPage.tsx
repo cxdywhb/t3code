@@ -201,7 +201,7 @@ export function IssueAutomationPage() {
   const gt = useGT();
   const locale = useLocale();
   const pageTitle =
-    locale === "zh" ? issueAutomationWorkbenchTitleZh : gt("ZenTao Issue Auto-Analysis");
+    locale === "zh" ? issueAutomationWorkbenchTitleZh : gt`ZenTao Issue Auto-Analysis`;
   const navigate = useNavigate();
   const actionModeLabel = useActionModeLabel();
   const isWideDesktop = useMediaQuery("(min-width: 1024px)");
@@ -655,7 +655,7 @@ export function IssueAutomationPage() {
     if (result._tag === "Failure") {
       toastManager.add({
         type: "error",
-        title: gt("Could not scan issues"),
+        title: gt`Could not scan issues`,
         description: formatEnvironmentQueryError(result.cause),
       });
       return;
@@ -695,8 +695,8 @@ export function IssueAutomationPage() {
     if (!chosenProjectId || !chosenModel) {
       toastManager.add({
         type: "error",
-        title: gt("Missing repository or model"),
-        description: gt("Add at least one local project and an active model provider first."),
+        title: gt`Missing repository or model`,
+        description: gt`Add at least one local project and an active model provider first.`,
       });
       return;
     }
@@ -745,8 +745,8 @@ export function IssueAutomationPage() {
       const err = squashAtomCommandFailure(res);
       toastManager.add({
         type: "error",
-        title: gt("Failed to start analysis"),
-        description: err instanceof Error ? err.message : gt("Dispatch failed."),
+        title: gt`Failed to start analysis`,
+        description: err instanceof Error ? err.message : gt`Dispatch failed.`,
       });
       return;
     }
@@ -785,8 +785,8 @@ export function IssueAutomationPage() {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: kind === "repair" ? gt("Failed to start repair") : gt("Failed to start analysis"),
-        description: error instanceof Error ? error.message : gt("Dispatch failed."),
+        title: kind === "repair" ? gt`Failed to start repair` : gt`Failed to start analysis`,
+        description: error instanceof Error ? error.message : gt`Dispatch failed.`,
       });
       return;
     }
@@ -803,7 +803,7 @@ export function IssueAutomationPage() {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not confirm repair"),
+        title: gt`Could not confirm repair`,
         ...(error instanceof Error ? { description: error.message } : {}),
       });
     }
@@ -816,7 +816,7 @@ export function IssueAutomationPage() {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not cancel diagnosis"),
+        title: gt`Could not cancel diagnosis`,
         ...(error instanceof Error ? { description: error.message } : {}),
       });
     }
@@ -837,8 +837,8 @@ export function IssueAutomationPage() {
       const err = squashAtomCommandFailure(res);
       toastManager.add({
         type: "error",
-        title: gt("ZenTao write-back failed"),
-        description: err instanceof Error ? err.message : gt("The platform rejected the write."),
+        title: gt`ZenTao write-back failed`,
+        description: err instanceof Error ? err.message : gt`The platform rejected the write.`,
       });
       return false;
     }
@@ -846,7 +846,7 @@ export function IssueAutomationPage() {
     remoteIssuesQuery.refresh();
     toastManager.add({
       type: "success",
-      title: gt("Synced to ZenTao"),
+      title: gt`Synced to ZenTao`,
     });
     return true;
   };
@@ -854,15 +854,15 @@ export function IssueAutomationPage() {
   const browseFilterLabel = (filter: IssueAutomationBrowseFilter): string => {
     switch (filter) {
       case "unresolved":
-        return gt("Unresolved");
+        return gt`Unresolved`;
       case "unclosed":
-        return gt("Unclosed");
+        return gt`Unclosed`;
       case "assigntome":
-        return gt("Assigned to me");
+        return gt`Assigned to me`;
       case "openedbyme":
-        return gt("Opened by me");
+        return gt`Opened by me`;
       case "all":
-        return gt("All issues");
+        return gt`All issues`;
     }
   };
 
@@ -990,7 +990,7 @@ export function IssueAutomationPage() {
                       <Button
                         size="sm"
                         variant="ghost"
-                        aria-label={gt("Edit connection settings")}
+                        aria-label={gt`Edit connection settings`}
                         onClick={() => {
                           setEditingConnector(activeConnector);
                           setConnectorModalOpen(true);
@@ -1008,7 +1008,7 @@ export function IssueAutomationPage() {
                     <span className="max-w-24 truncate sm:max-w-40">{activeConnector.name}</span>
                     <PencilIcon className="size-3 shrink-0 opacity-70" />
                   </TooltipTrigger>
-                  <TooltipPopup side="bottom">{gt("Edit connection settings")}</TooltipPopup>
+                  <TooltipPopup side="bottom">{gt`Edit connection settings`}</TooltipPopup>
                 </Tooltip>
               ) : null}
 
@@ -1020,7 +1020,7 @@ export function IssueAutomationPage() {
                         size="icon-sm"
                         variant={inspectorActive ? "secondary" : "ghost"}
                         disabled={!hasSelection}
-                        aria-label={gt("Toggle detail inspector")}
+                        aria-label={gt`Toggle detail inspector`}
                         onClick={() => setInspectorOpen((open) => !open)}
                       />
                     }
@@ -1028,7 +1028,7 @@ export function IssueAutomationPage() {
                     <PanelRightIcon className="size-4" />
                   </TooltipTrigger>
                   <TooltipPopup side="bottom">
-                    {hasSelection ? gt("Toggle detail panel") : gt("Select an issue or run first")}
+                    {hasSelection ? gt`Toggle detail panel` : gt`Select an issue or run first`}
                   </TooltipPopup>
                 </Tooltip>
               ) : null}
@@ -1119,8 +1119,8 @@ export function IssueAutomationPage() {
                       <PullRequestSearchInput
                         value={keyword}
                         busy={remoteIssuesQuery.isPending && keyword.trim().length > 0}
-                        label={gt("Search issues")}
-                        placeholder={gt("Search bug ID, title, or module…")}
+                        label={gt`Search issues`}
+                        placeholder={gt`Search bug ID, title, or module…`}
                         onChange={(next) => {
                           setKeyword(next);
                           setPage(1);
@@ -1136,7 +1136,7 @@ export function IssueAutomationPage() {
                   {snapshot.connectors.length > 1 ? (
                     <Menu>
                       <MenuTrigger
-                        aria-label={gt("Select platform connection")}
+                        aria-label={gt`Select platform connection`}
                         render={<Button variant="outline" />}
                       >
                         <Plug2Icon className="size-3.5" />
@@ -1172,14 +1172,14 @@ export function IssueAutomationPage() {
                     scopes={sortedConnectorScopes}
                     value={effectiveScopeId}
                     onChange={handleSelectScope}
-                    ariaLabel={gt("Select ZenTao product")}
+                    ariaLabel={gt`Select ZenTao product`}
                     className="max-w-60"
                   />
 
                   {scannedProfile === null && (
                     <Menu>
                       <MenuTrigger
-                        aria-label={gt("Filter issues")}
+                        aria-label={gt`Filter issues`}
                         render={<Button variant="outline" />}
                       >
                         {browseType === "assigntome" || browseType === "openedbyme" ? (
@@ -1219,7 +1219,7 @@ export function IssueAutomationPage() {
                       projects={envProjects}
                       value={resolvedProjectId}
                       onChange={handleSelectProject}
-                      ariaLabel={gt("Default target repository")}
+                      ariaLabel={gt`Default target repository`}
                       size="default"
                       triggerVariant="outline"
                       leadingIcon={
@@ -1242,7 +1242,7 @@ export function IssueAutomationPage() {
                       onChange={(next) => {
                         if (next) handleSelectModel(next);
                       }}
-                      ariaLabel={gt("Default AI model")}
+                      ariaLabel={gt`Default AI model`}
                       size="sm"
                       popupSide="bottom"
                       popupAlign="end"
@@ -1258,7 +1258,7 @@ export function IssueAutomationPage() {
                   <Button
                     size="icon"
                     variant="outline"
-                    aria-label={gt("Refresh issues")}
+                    aria-label={gt`Refresh issues`}
                     disabled={remoteIssuesQuery.isPending}
                     onClick={remoteIssuesQuery.refresh}
                   >
@@ -1272,7 +1272,7 @@ export function IssueAutomationPage() {
                       checked={allVisibleChecked}
                       indeterminate={visibleCheckedCount > 0 && !allVisibleChecked}
                       disabled={issues.length === 0}
-                      aria-label={gt("Select all issues on this page")}
+                      aria-label={gt`Select all issues on this page`}
                       onCheckedChange={(checked) => {
                         if (checked) {
                           setCheckedIssueKeys(issues.map((i) => i.key));
@@ -1284,7 +1284,7 @@ export function IssueAutomationPage() {
                     <span className="tabular-nums">
                       {scannedProfile ? (
                         <>
-                          {gt("Matches on this page")} {issues.length}
+                          {gt`Matches on this page`} {issues.length}
                         </>
                       ) : issuePage && "total" in issuePage ? (
                         <>
@@ -1317,7 +1317,7 @@ export function IssueAutomationPage() {
                     <Button
                       size="icon-xs"
                       variant="ghost"
-                      aria-label={gt("Previous page")}
+                      aria-label={gt`Previous page`}
                       disabled={page <= 1 || remoteIssuesQuery.isPending}
                       onClick={() => changeIssuePage(page - 1)}
                     >
@@ -1329,7 +1329,7 @@ export function IssueAutomationPage() {
                     <Button
                       size="icon-xs"
                       variant="ghost"
-                      aria-label={gt("Next page")}
+                      aria-label={gt`Next page`}
                       disabled={!hasNextIssuesPage || remoteIssuesQuery.isPending}
                       onClick={() => changeIssuePage(page + 1)}
                     >
@@ -1345,7 +1345,7 @@ export function IssueAutomationPage() {
                 ) : remoteIssuesQuery.error !== null && issues.length === 0 ? (
                   <div className="pt-3">
                     <Alert variant="error">
-                      <AlertTitle>{gt("Could not load issues from ZenTao")}</AlertTitle>
+                      <AlertTitle>{gt`Could not load issues from ZenTao`}</AlertTitle>
                       <AlertDescription>{remoteIssuesQuery.error}</AlertDescription>
                       {activeConnector ? (
                         <AlertAction>
@@ -1401,7 +1401,7 @@ export function IssueAutomationPage() {
                         >
                           <Checkbox
                             checked={checked}
-                            aria-label={gt("Select {issue}", { issue: issue.displayKey })}
+                            aria-label={gt`Select ${{ issue: issue.displayKey }}`}
                             onCheckedChange={(next) =>
                               setCheckedIssueKeys((prev) =>
                                 next ? [...prev, issue.key] : prev.filter((k) => k !== issue.key),
@@ -1489,12 +1489,12 @@ export function IssueAutomationPage() {
                       role="status"
                       className="inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary tabular-nums"
                     >
-                      {gt("{count} selected", { count: checkedIssueKeys.length })}
+                      {gt`${{ count: checkedIssueKeys.length }} selected`}
                     </span>
                     <Button
                       size="xs"
                       variant="ghost-muted"
-                      aria-label={gt("Clear selection")}
+                      aria-label={gt`Clear selection`}
                       onClick={() => setCheckedIssueKeys([])}
                     >
                       <XIcon className="size-3" />
@@ -1507,7 +1507,7 @@ export function IssueAutomationPage() {
                       projects={envProjects}
                       value={resolvedProjectId}
                       onChange={handleSelectProject}
-                      ariaLabel={gt("Batch target repository")}
+                      ariaLabel={gt`Batch target repository`}
                       size="compact"
                       className="w-36 min-w-0"
                     />
@@ -1520,7 +1520,7 @@ export function IssueAutomationPage() {
                         onChange={(next) => {
                           if (next) handleSelectModel(next);
                         }}
-                        ariaLabel={gt("Batch AI model")}
+                        ariaLabel={gt`Batch AI model`}
                         size="xs"
                         popupSide="top"
                         triggerClassName="w-40 min-w-0"
@@ -1536,7 +1536,7 @@ export function IssueAutomationPage() {
                       <SelectTrigger
                         size="compact"
                         className="w-40 min-w-0"
-                        aria-label={gt("Batch execution mode")}
+                        aria-label={gt`Batch execution mode`}
                       >
                         <SelectValue>{actionModeLabel(resolvedActionMode)}</SelectValue>
                       </SelectTrigger>
@@ -1649,8 +1649,8 @@ export function IssueAutomationPage() {
                   <div className="min-w-36 flex-1 sm:max-w-sm">
                     <PullRequestSearchInput
                       value={runQuery}
-                      label={gt("Search automation runs")}
-                      placeholder={gt("Filter runs by bug, title, or model…")}
+                      label={gt`Search automation runs`}
+                      placeholder={gt`Filter runs by bug, title, or model…`}
                       onChange={setRunQuery}
                       onSubmit={setRunQuery}
                     />
@@ -1685,7 +1685,7 @@ export function IssueAutomationPage() {
                         envProjects.find((p) => p.id === task.targetProjectId)?.title ?? null;
                       const hasHistory = attempts.length > 1;
                       const historyLabel = hasHistory
-                        ? gt("Execution history · {count} runs", { count: attempts.length })
+                        ? gt`Execution history · ${{ count: attempts.length }} runs`
                         : undefined;
                       const canCancel = isTaskCancellable(task);
                       return (
@@ -1836,7 +1836,7 @@ export function IssueAutomationPage() {
                                     className="flex flex-wrap items-center gap-2 py-1 pe-3 text-xs"
                                   >
                                     <span className="text-muted-foreground">
-                                      {gt("Run {number}", { number: attempts.length - index })}
+                                      {gt`Run ${{ number: attempts.length - index }}`}
                                     </span>
                                     <StageBadge stage={attempt.stage} task={attempt} />
                                     <RelativeTime timestamp={attempt.createdAt} />
@@ -1894,7 +1894,7 @@ export function IssueAutomationPage() {
                       scopes={sortedConnectorScopes}
                       value={effectiveScopeId}
                       onChange={handleSelectScope}
-                      ariaLabel={gt("Switch product for analytics")}
+                      ariaLabel={gt`Switch product for analytics`}
                       className="max-w-56"
                     />
                   ) : null}
@@ -2005,7 +2005,7 @@ export function IssueAutomationPage() {
           scopeKey={environmentId}
           width={inspectorWidth}
           isResizing={isDraggingInspector}
-          resizeLabel={gt("Resize detail inspector")}
+          resizeLabel={gt`Resize detail inspector`}
           onResizePointerDown={startResizeInspector}
           onResizeKeyDown={handleInspectorSplitterKeyDown}
           onResizeDoubleClick={() =>

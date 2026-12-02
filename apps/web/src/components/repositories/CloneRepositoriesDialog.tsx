@@ -167,8 +167,8 @@ export function CloneRepositoriesDialog({
     if (submitting) return;
     void folderPicker.openFolderPicker({
       initialPath: rootPath.trim() || defaultRootPath,
-      title: gt("Choose target root directory"),
-      description: gt("Select the folder where cloned repositories should be placed."),
+      title: gt`Choose target root directory`,
+      description: gt`Select the folder where cloned repositories should be placed.`,
       onSelect: (picked) => {
         setRootPath(picked);
         setEditingRootManually(false);
@@ -181,8 +181,8 @@ export function CloneRepositoriesDialog({
     const parentInitial = getBrowseParentPath(currentPath) ?? (rootPath.trim() || defaultRootPath);
     void folderPicker.openFolderPicker({
       initialPath: parentInitial,
-      title: gt("Choose parent folder for {name}", { name: repo.name }),
-      description: gt("The repository will be cloned into a subfolder inside the folder you pick."),
+      title: gt`Choose parent folder for ${{ name: repo.name }}`,
+      description: gt`The repository will be cloned into a subfolder inside the folder you pick.`,
       onSelect: (picked) => {
         const leafName = getCloneDirectoryName(repo.pathWithNamespace) || repo.name;
         const destination = getCloneDestinationForPickedFolder({
@@ -255,7 +255,7 @@ export function CloneRepositoriesDialog({
         const detail =
           err instanceof Error && err.message.trim().length > 0
             ? err.message
-            : gt("Clone could not be started.");
+            : gt`Clone could not be started.`;
         batchItems.push({
           key: `error:${entry.repo.id}:${projectId}`,
           repo: entry.repo,
@@ -330,14 +330,10 @@ export function CloneRepositoriesDialog({
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {protocol === "auto"
-                    ? gt(
-                        "Tries SSH first and automatically falls back to HTTPS using your saved GitLab token if SSH fails.",
-                      )
+                    ? gt`Tries SSH first and automatically falls back to HTTPS using your saved GitLab token if SSH fails.`
                     : protocol === "ssh"
-                      ? gt("Clones over SSH using your local SSH keys without HTTPS fallback.")
-                      : gt(
-                          "Clones over HTTPS using your saved GitLab token (requires read_repository scope; token is never written to .git/config).",
-                        )}
+                      ? gt`Clones over SSH using your local SSH keys without HTTPS fallback.`
+                      : gt`Clones over HTTPS using your saved GitLab token (requires read_repository scope; token is never written to .git/config).`}
                 </p>
               </div>
 
@@ -378,7 +374,7 @@ export function CloneRepositoriesDialog({
                         size="icon-sm"
                         variant="outline"
                         disabled={submitting}
-                        aria-label={gt("Finish editing path")}
+                        aria-label={gt`Finish editing path`}
                         onClick={() => setEditingRootManually(false)}
                       >
                         <CheckIcon className="size-3.5" />
@@ -433,7 +429,7 @@ export function CloneRepositoriesDialog({
                               size="icon-sm"
                               variant="ghost"
                               disabled={submitting}
-                              aria-label={gt("Edit path manually")}
+                              aria-label={gt`Edit path manually`}
                               onClick={() => setEditingRootManually(true)}
                             >
                               <PencilIcon className="size-3.5" />
@@ -454,7 +450,7 @@ export function CloneRepositoriesDialog({
                                 size="icon-sm"
                                 variant="ghost"
                                 disabled={submitting}
-                                aria-label={gt("Reset root directory")}
+                                aria-label={gt`Reset root directory`}
                                 onClick={() => setRootPath(defaultRootPath)}
                               >
                                 <RotateCcwIcon className="size-3.5" />
@@ -513,14 +509,10 @@ export function CloneRepositoriesDialog({
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {layout === "flat"
-                    ? gt("Places each repository directly inside the target folder (root/repo).")
+                    ? gt`Places each repository directly inside the target folder (root/repo).`
                     : layout === "group"
-                      ? gt(
-                          "Creates nested subfolders matching the remote GitLab group path (root/group/repo).",
-                        )
-                      : gt(
-                          "Organizes repositories under host and group subfolders (root/host/group/repo).",
-                        )}
+                      ? gt`Creates nested subfolders matching the remote GitLab group path (root/group/repo).`
+                      : gt`Organizes repositories under host and group subfolders (root/host/group/repo).`}
                 </p>
               </div>
 
@@ -606,7 +598,7 @@ export function CloneRepositoriesDialog({
                                   size="icon-sm"
                                   variant="outline"
                                   disabled={submitting}
-                                  aria-label={gt("Finish editing path")}
+                                  aria-label={gt`Finish editing path`}
                                   onClick={() => setEditingRepoId(null)}
                                 >
                                   <CheckIcon className="size-3.5" />
@@ -655,9 +647,7 @@ export function CloneRepositoriesDialog({
                                         size="icon-xs"
                                         variant="ghost"
                                         disabled={submitting}
-                                        aria-label={gt("Edit path for {name}", {
-                                          name: entry.repo.name,
-                                        })}
+                                        aria-label={gt`Edit path for ${{ name: entry.repo.name }}`}
                                         onClick={() => setEditingRepoId(entry.repo.id)}
                                       >
                                         <PencilIcon className="size-3.5" />
@@ -678,9 +668,7 @@ export function CloneRepositoriesDialog({
                                           size="icon-xs"
                                           variant="ghost"
                                           disabled={submitting}
-                                          aria-label={gt("Reset path for {name}", {
-                                            name: entry.repo.name,
-                                          })}
+                                          aria-label={gt`Reset path for ${{ name: entry.repo.name }}`}
                                           onClick={() =>
                                             setCustomPaths((prev) => {
                                               const next = { ...prev };
@@ -711,14 +699,10 @@ export function CloneRepositoriesDialog({
                     <AlertCircleIcon className="size-4" />
                     <AlertDescription>
                       {hasEmptyPath
-                        ? gt("Every selected repository needs a non-empty destination path.")
+                        ? gt`Every selected repository needs a non-empty destination path.`
                         : duplicateKeys.size > 0
-                          ? gt(
-                              "Two or more selected repositories share the same destination path. Switch to group layout or adjust their paths.",
-                            )
-                          : gt(
-                              "One or more destination folders already exist on disk. Choose a different folder or open the existing local repository directly.",
-                            )}
+                          ? gt`Two or more selected repositories share the same destination path. Switch to group layout or adjust their paths.`
+                          : gt`One or more destination folders already exist on disk. Choose a different folder or open the existing local repository directly.`}
                     </AlertDescription>
                   </Alert>
                 ) : null}

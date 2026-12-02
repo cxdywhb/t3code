@@ -266,10 +266,10 @@ export function FolderPickerDialog({
     >
       <DialogPopup className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>{request.title ?? gt("Choose folder")}</DialogTitle>
+          <DialogTitle>{request.title ?? gt`Choose folder`}</DialogTitle>
           <DialogDescription>
             {request.description ??
-              gt("Click a subfolder to open it, then confirm the current directory below.")}
+              gt`Click a subfolder to open it, then confirm the current directory below.`}
           </DialogDescription>
         </DialogHeader>
 
@@ -284,7 +284,7 @@ export function FolderPickerDialog({
                       type="button"
                       size="icon-sm"
                       variant="outline"
-                      aria-label={gt("Go to home folder")}
+                      aria-label={gt`Go to home folder`}
                       onClick={() => navigateTo("~/")}
                     >
                       <HomeIcon className="size-3.5" />
@@ -304,7 +304,7 @@ export function FolderPickerDialog({
                       size="icon-sm"
                       variant="outline"
                       disabled={parentPath === null}
-                      aria-label={gt("Go to parent folder")}
+                      aria-label={gt`Go to parent folder`}
                       onClick={() => {
                         if (parentPath) navigateTo(parentPath);
                       }}
@@ -348,7 +348,7 @@ export function FolderPickerDialog({
                       type="button"
                       size="icon-sm"
                       variant={showHidden ? "secondary" : "outline"}
-                      aria-label={showHidden ? gt("Hide dot folders") : gt("Show hidden folders")}
+                      aria-label={showHidden ? gt`Hide dot folders` : gt`Show hidden folders`}
                       onClick={() => setShowHidden((prev) => !prev)}
                     >
                       {showHidden ? (
@@ -375,7 +375,7 @@ export function FolderPickerDialog({
                   size="sm"
                   value={filterText}
                   onChange={(event) => setFilterText(event.target.value)}
-                  placeholder={gt("Filter folders in this directory…")}
+                  placeholder={gt`Filter folders in this directory…`}
                 />
               </InputGroup>
             </div>

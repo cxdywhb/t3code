@@ -48,7 +48,7 @@ export function PrReviewDetailTab({
             value={chosenTask?.id ?? ""}
             onValueChange={(value) => setChoice(value ? { id: value, latestId } : null)}
           >
-            <SelectTrigger aria-label={gt("Review runs")}>
+            <SelectTrigger aria-label={gt`Review runs`}>
               <SelectValue />
             </SelectTrigger>
             <SelectPopup>

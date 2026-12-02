@@ -306,7 +306,7 @@ function PrReviewWorkstation({
           reserveNativeControls={!desktopInspectorVisible}
           className="relative bg-background"
         >
-          <WorkspacePageTitle ariaLabel={gt("PR Cross Review")}>
+          <WorkspacePageTitle ariaLabel={gt`PR Cross Review`}>
             <T>PR Cross Review</T>
           </WorkspacePageTitle>
           <div className="min-w-0 flex-1" />
@@ -326,7 +326,7 @@ function PrReviewWorkstation({
                   });
               }}
             >
-              <SelectTrigger aria-label={gt("Environment")}>
+              <SelectTrigger aria-label={gt`Environment`}>
                 <SelectValue />
               </SelectTrigger>
               <SelectPopup>
@@ -341,7 +341,7 @@ function PrReviewWorkstation({
           <Button
             size="sm"
             variant="ghost"
-            aria-label={gt("Pull requests")}
+            aria-label={gt`Pull requests`}
             render={
               <Link
                 from="/pull-requests"
@@ -405,7 +405,7 @@ function PrReviewWorkstation({
               size="icon-sm"
               variant="ghost"
               onClick={refreshPrReview}
-              aria-label={gt("Refresh")}
+              aria-label={gt`Refresh`}
             >
               <RefreshIcon size="md" refreshing={isPending} />
             </Button>
@@ -523,8 +523,8 @@ function PrReviewWorkstation({
                           <PullRequestSearchInput
                             value={runSearchQuery}
                             busy={false}
-                            label={gt("Filter runs")}
-                            placeholder={gt("Filter runs by repo, title, or model…")}
+                            label={gt`Filter runs`}
+                            placeholder={gt`Filter runs by repo, title, or model…`}
                             onChange={setRunSearchQuery}
                             onSubmit={setRunSearchQuery}
                           />
@@ -746,7 +746,7 @@ function PrReviewWorkstation({
                         }
                       }}
                     >
-                      <SelectTrigger size="sm" aria-label={gt("Human-effort ROI benchmark:")}>
+                      <SelectTrigger size="sm" aria-label={gt`Human-effort ROI benchmark:`}>
                         <SelectValue>
                           {prefs.roiBaseline === "conservative" ? (
                             <T>Conservative</T>
@@ -900,7 +900,7 @@ function PrReviewWorkstation({
                                     const f = squashAtomCommandFailure(r);
                                     toastManager.add({
                                       type: "error",
-                                      title: gt("Could not delete preset"),
+                                      title: gt`Could not delete preset`,
                                       description: f instanceof Error ? f.message : String(f),
                                     });
                                   }
@@ -962,7 +962,7 @@ function PrReviewWorkstation({
                               }
                             />
                           ) : (
-                            <PullRequestListGhost rows={3} caption={gt("Loading skills")} />
+                            <PullRequestListGhost rows={3} caption={gt`Loading skills`} />
                           )}
                         </DialogPanel>
                       </DialogPopup>
@@ -980,7 +980,7 @@ function PrReviewWorkstation({
                             <Button
                               size="icon-sm"
                               variant="ghost"
-                              aria-label={gt("Remove {name}", { name: skill.name })}
+                              aria-label={gt`Remove ${{ name: skill.name }}`}
                               onClick={() =>
                                 setFavorites((previous) =>
                                   previous.filter((s) => s.name !== skill.name),
@@ -1013,7 +1013,7 @@ function PrReviewWorkstation({
             width={clampedInspectorWidth}
             expanded={isInspectorExpanded}
             isResizing={isDraggingSplitter}
-            resizeLabel={gt("Drag to resize inspector width (double-click to reset)")}
+            resizeLabel={gt`Drag to resize inspector width (double-click to reset)`}
             resizeTooltip={<T>Drag to resize panel · Double-click to reset</T>}
             onResizePointerDown={startResizeInspector}
             onResizeKeyDown={handleSplitterKeyDown}

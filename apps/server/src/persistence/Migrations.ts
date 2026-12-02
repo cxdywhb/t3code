@@ -140,6 +140,10 @@ import Migration0126 from "./Migrations/126_PeerLinkReachabilityErrors.ts";
 import Migration0127, {
   hasAgentFeedbackErrorCode,
 } from "./Migrations/127_AgentFeedbackErrorCode.ts";
+import Migration0128 from "./Migrations/128_WorkflowOpenedRunReceipts.ts";
+import Migration0129 from "./Migrations/129_WorkflowRunTagIndex.ts";
+import Migration0130 from "./Migrations/130_PullRequestThreadIndex.ts";
+import Migration0131 from "./Migrations/131_WorkflowRunReferenceLookup.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -270,6 +274,10 @@ const migrationEntries = [
   [125, "WorkflowRunSubject", Migration0125],
   [126, "PeerLinkReachabilityErrors", Migration0126],
   [127, "AgentFeedbackErrorCode", Migration0127],
+  [128, "WorkflowOpenedRunReceipts", Migration0128],
+  [129, "WorkflowRunTagIndex", Migration0129],
+  [130, "PullRequestThreadIndex", Migration0130],
+  [131, "WorkflowRunReferenceLookup", Migration0131],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -400,6 +408,10 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
            OR (migration_id = 119 AND name = 'WorkflowRunSubject')
            OR (migration_id = 120 AND name = 'PeerLinkReachabilityErrors')
            OR (migration_id = 121 AND name = 'AgentFeedbackErrorCode')
+           OR (migration_id = 122 AND name = 'WorkflowOpenedRunReceipts')
+           OR (migration_id = 123 AND name = 'WorkflowRunTagIndex')
+           OR (migration_id = 124 AND name = 'PullRequestThreadIndex')
+           OR (migration_id = 125 AND name = 'WorkflowRunReferenceLookup')
       `;
     }
     const preview = includesV2 ? yield* reconcileV2PreviewMigration() : [];

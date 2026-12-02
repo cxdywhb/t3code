@@ -19,7 +19,7 @@ import { imageMimeType } from "@t3tools/shared/image";
 import { readLegacyIssueAutomationSummary } from "@t3tools/shared/legacyIssueAutomationSummary";
 import { videoMimeType } from "@t3tools/shared/video";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 /** The working row while T3 Code's own compaction runs. */
 export const IDLE_COMPACTING_LABELS = {
@@ -68,10 +68,7 @@ const issueAutomationModeLabels = {
   review: msg("Review the fix"),
 } satisfies Record<IssueAutomationMessageSummary["mode"], string>;
 
-function issueAutomationSummaryText(
-  summary: IssueAutomationMessageSummary,
-  resolve: MFunctionType,
-) {
+function issueAutomationSummaryText(summary: IssueAutomationMessageSummary, resolve: M) {
   const escapeText = (text: string) =>
     text
       .trim()
@@ -83,8 +80,8 @@ function issueAutomationSummaryText(
     .join(" / ");
   const label = resolve(
     summary.platform === "zentao"
-      ? msg("View ZenTao {issueKey}", { issueKey: summary.issueKey })
-      : msg("View issue {issueKey}", { issueKey: summary.issueKey }),
+      ? msg`View ZenTao ${{ issueKey: summary.issueKey }}`
+      : msg`View issue ${{ issueKey: summary.issueKey }}`,
   );
   let link = escapeText(label);
   try {
@@ -116,7 +113,7 @@ export function resolveUserMessagePresentation(
         }
       | undefined;
   },
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): {
   readonly text: string;
   readonly attribution: "automation" | "agent" | "t3code" | "guest" | null;

@@ -73,7 +73,7 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
 import { projectTurnItemForDetail } from "./WireProjection.ts";
-import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
+import { cancelledBeforeStart, latestRestartContinuation } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -219,6 +219,8 @@ export interface ThreadManagementInterruptInput {
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
   readonly runId?: RunId;
+  /** Target the current restart continuation of the named run. */
+  readonly followRestart?: boolean;
   readonly reason?: string;
 }
 
@@ -603,19 +605,7 @@ function latestRun(
   return projection.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
 }
 
-export function latestRestartContinuation(
-  runs: ReadonlyArray<OrchestrationV2Run>,
-  run: OrchestrationV2Run,
-): OrchestrationV2Run {
-  let current = run;
-  for (let hops = 0; hops < runs.length; hops++) {
-    const next = runs.find((candidate) => candidate.restartContinuationOfRunId === current.id);
-    if (next === undefined) break;
-    current = next;
-  }
-  return current;
-}
-
+export { latestRestartContinuation } from "./RestartBackgroundNote.ts";
 export function latestActiveRun(
   projection: Pick<OrchestrationV2ThreadProjection, "runs">,
 ): OrchestrationV2Run | undefined {
@@ -924,11 +914,9 @@ const make = Effect.gen(function* () {
     }
     const steerableRun = latestSteerableRun(target);
     // A fresh send, or one that asks for a result, never joins a running turn.
+    const startsNewTurn = input.freshContext === true || input.outputSchema !== undefined;
     const mode =
-      (input.freshContext || input.outputSchema !== undefined) &&
-      (input.mode === "steer" || input.mode === "restart")
-        ? "queue"
-        : input.mode;
+      startsNewTurn && (input.mode === "steer" || input.mode === "restart") ? "queue" : input.mode;
     const explicitSteer = mode === "steer" || mode === "restart";
     const missingSteeringTarget = explicitSteer && steerableRun === undefined;
     // A command receipt outlives its target turn. Dispatch validates and replays it.
@@ -943,14 +931,17 @@ const make = Effect.gen(function* () {
       OrchestrationV2Command,
       { readonly type: "message.dispatch" }
     >["dispatchMode"];
-    if ((explicitSteer || mode === "auto") && steerableRun !== undefined) {
+    if (!startsNewTurn && (explicitSteer || mode === "auto") && steerableRun !== undefined) {
       dispatchMode = {
         type: mode === "restart" ? "restart_active" : "steer_active",
         targetRunId: steerableRun.id,
       };
     } else {
       dispatchMode = {
-        type: mode === "queue" ? "queue_after_active" : "start_immediately",
+        type:
+          mode === "queue" || (startsNewTurn && steerableRun !== undefined)
+            ? "queue_after_active"
+            : "start_immediately",
       };
     }
 
@@ -1416,6 +1407,28 @@ const make = Effect.gen(function* () {
         runId: input.runId,
       });
     }
+    if (input.followRestart === true && explicitRun !== undefined) {
+      const result = yield* orchestrator.interruptRunFollowingRestart({
+        type: "run.interrupt",
+        threadId: input.threadId,
+        commandId: input.commandId,
+        runId: explicitRun.id,
+        ...(input.reason === undefined ? {} : { reason: input.reason }),
+      });
+      if (result.dispatch !== undefined) {
+        return { type: "interrupt_requested", run: result.run, dispatch: result.dispatch } as const;
+      }
+      if (!isTerminalRunStatus(result.run.status)) {
+        return yield* new ThreadManagementThreadNotInterruptibleError({
+          threadId: input.threadId,
+          runId: result.run.id,
+        });
+      }
+      return {
+        type: "already_terminal",
+        run: { ...result.run, status: result.run.status },
+      } as const;
+    }
     if (explicitRun !== undefined && isTerminalRunStatus(explicitRun.status)) {
       return {
         type: "already_terminal",
@@ -1443,10 +1456,10 @@ const make = Effect.gen(function* () {
         runId: input.runId,
       });
     }
-    if (input.runId !== undefined && interruptibleRun.id !== input.runId) {
+    if (explicitRun !== undefined && interruptibleRun.id !== explicitRun.id) {
       return yield* new ThreadManagementThreadNotInterruptibleError({
         threadId: input.threadId,
-        runId: input.runId,
+        runId: explicitRun.id,
       });
     }
     const dispatch = yield* orchestrator.dispatch({

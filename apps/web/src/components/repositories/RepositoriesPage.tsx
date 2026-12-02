@@ -202,8 +202,8 @@ function NamespaceTreeBranch({
                   )}
                   aria-label={
                     isExpanded
-                      ? gt("Collapse {name}", { name: namespace.name })
-                      : gt("Expand {name}", { name: namespace.name })
+                      ? gt`Collapse ${{ name: namespace.name }}`
+                      : gt`Expand ${{ name: namespace.name }}`
                   }
                 >
                   <ChevronRightIcon
@@ -332,15 +332,15 @@ function CloneRootPopover({
       toastManager.add({
         type: "success",
         title: normalized
-          ? gt("Updated default clone root")
-          : gt("Switched to auto-managed clone root"),
+          ? gt`Updated default clone root`
+          : gt`Switched to auto-managed clone root`,
       });
     } else {
       const err = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Failed to save root directory"),
-        description: err instanceof Error ? err.message : gt("An unexpected error occurred."),
+        title: gt`Failed to save root directory`,
+        description: err instanceof Error ? err.message : gt`An unexpected error occurred.`,
       });
     }
   };
@@ -353,10 +353,8 @@ function CloneRootPopover({
     }
     void folderPicker.openFolderPicker({
       initialPath: draftRoot.trim() || effective.path,
-      title: gt("Choose default clone root directory"),
-      description: gt(
-        "Repositories cloned without a custom path will be saved inside this folder.",
-      ),
+      title: gt`Choose default clone root directory`,
+      description: gt`Repositories cloned without a custom path will be saved inside this folder.`,
       onSelect: (picked) => {
         setDraftRoot(picked);
         setEditingManually(false);
@@ -373,7 +371,7 @@ function CloneRootPopover({
             <Button size="sm" variant="outline" className="max-w-56">
               <FolderTreeIcon className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="truncate font-mono text-xs">
-                {effective.isAutoManaged ? gt("Auto-managed root") : effective.path}
+                {effective.isAutoManaged ? gt`Auto-managed root` : effective.path}
               </span>
             </Button>
           }
@@ -417,7 +415,7 @@ function CloneRootPopover({
                       type="button"
                       size="icon-sm"
                       variant="outline"
-                      aria-label={gt("Finish editing path")}
+                      aria-label={gt`Finish editing path`}
                       onClick={() => setEditingManually(false)}
                     >
                       <CheckIcon className="size-3.5" />
@@ -436,8 +434,7 @@ function CloneRootPopover({
                       <MiddleTruncate
                         showTitle={false}
                         value={
-                          draftRoot.trim() ||
-                          gt("Auto: {path}", { path: newProjectsRoot ?? "~/projects" })
+                          draftRoot.trim() || gt`Auto: ${{ path: newProjectsRoot ?? "~/projects" }}`
                         }
                       />
                     </span>
@@ -454,7 +451,7 @@ function CloneRootPopover({
                             type="button"
                             size="icon-xs"
                             variant="ghost"
-                            aria-label={gt("Edit path manually")}
+                            aria-label={gt`Edit path manually`}
                             onClick={() => setEditingManually(true)}
                           >
                             <PencilIcon className="size-3.5" />
@@ -474,7 +471,7 @@ function CloneRootPopover({
                   value={
                     draftRoot.trim()
                       ? draftRoot.trim()
-                      : gt("Auto: {path}", { path: newProjectsRoot ?? "~/projects" })
+                      : gt`Auto: ${{ path: newProjectsRoot ?? "~/projects" }}`
                   }
                 />
               </div>
@@ -904,7 +901,7 @@ export function RepositoriesPage() {
       const err = squashAtomCommandFailure(created);
       toastManager.add({
         type: "error",
-        title: gt("Failed to open repository"),
+        title: gt`Failed to open repository`,
         description: err instanceof Error ? err.message : folderPath,
       });
       return;
@@ -927,7 +924,7 @@ export function RepositoriesPage() {
       const err = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not open local folder"),
+        title: gt`Could not open local folder`,
         description: err instanceof Error ? err.message : folderPath,
       });
     }
@@ -936,7 +933,7 @@ export function RepositoriesPage() {
   return (
     <SidebarInset className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <WorkspacePageHeader electron={isElectron} className="relative bg-background">
-        <WorkspacePageTitle ariaLabel={gt("Repositories")}>{gt("Repositories")}</WorkspacePageTitle>
+        <WorkspacePageTitle ariaLabel={gt`Repositories`}>{gt`Repositories`}</WorkspacePageTitle>
         <div className="min-w-0 flex-1" />
         <div
           className="flex shrink-0 items-center gap-2 [-webkit-app-region:no-drag]"
@@ -990,7 +987,7 @@ export function RepositoriesPage() {
                 <Button
                   size="icon-sm"
                   variant="ghost"
-                  aria-label={gt("Refresh repositories")}
+                  aria-label={gt`Refresh repositories`}
                   onClick={handleRefreshAll}
                   disabled={namespacesQuery.isPending || repositoriesQuery.isPending}
                 >
@@ -1182,7 +1179,7 @@ export function RepositoriesPage() {
                   size="sm"
                   value={groupFilter}
                   onChange={(event) => setGroupFilter(event.target.value)}
-                  placeholder={gt("Filter groups…")}
+                  placeholder={gt`Filter groups…`}
                 />
               </InputGroup>
             </div>
@@ -1279,7 +1276,7 @@ export function RepositoriesPage() {
                           size="icon-xs"
                           variant="ghost"
                           aria-label={
-                            allGroupsExpanded ? gt("Collapse all groups") : gt("Expand all groups")
+                            allGroupsExpanded ? gt`Collapse all groups` : gt`Expand all groups`
                           }
                           onClick={toggleExpandAllGroups}
                         >
@@ -1345,7 +1342,7 @@ export function RepositoriesPage() {
             {desktopGroupsResizable ? (
               <div
                 role="separator"
-                aria-label={gt("Resize group list")}
+                aria-label={gt`Resize group list`}
                 aria-orientation="vertical"
                 aria-valuenow={groupsWidth}
                 aria-valuemin={220}
@@ -1398,11 +1395,11 @@ export function RepositoriesPage() {
                       searchInput.trim() !== debouncedSearch ||
                       (debouncedSearch.length > 0 && repositoriesQuery.isPending)
                     }
-                    label={gt("Search all accessible repositories…")}
+                    label={gt`Search all accessible repositories…`}
                     placeholder={
                       selectedNamespace.mode === "namespace"
-                        ? gt("Search in {group}…", { group: selectedNamespace.path })
-                        : gt("Search all accessible repositories…")
+                        ? gt`Search in ${{ group: selectedNamespace.path }}…`
+                        : gt`Search all accessible repositories…`
                     }
                     onChange={(next) => {
                       setSearchInput(next);
@@ -1475,7 +1472,7 @@ export function RepositoriesPage() {
                   checked={allVisibleSelected}
                   indeterminate={!allVisibleSelected && someVisibleSelected}
                   disabled={selectableVisible.length === 0}
-                  aria-label={gt("Select all uncloned repositories on this page")}
+                  aria-label={gt`Select all uncloned repositories on this page`}
                   onCheckedChange={(checked) => toggleSelectAllVisible(Boolean(checked))}
                 />
                 <div className="min-w-0">
@@ -1517,8 +1514,8 @@ export function RepositoriesPage() {
               ) : (
                 <span className="truncate font-mono text-2xs text-muted-foreground">
                   {effectiveRoot.isAutoManaged
-                    ? gt("Auto target root: {path}", { path: effectiveRoot.path })
-                    : gt("Target root: {path}", { path: effectiveRoot.path })}
+                    ? gt`Auto target root: ${{ path: effectiveRoot.path }}`
+                    : gt`Target root: ${{ path: effectiveRoot.path }}`}
                 </span>
               )}
             </div>
@@ -1586,7 +1583,7 @@ export function RepositoriesPage() {
                               <Checkbox
                                 checked={isSelected}
                                 disabled={existsLocally || isCloning}
-                                aria-label={gt("Select {name}", { name: repo.pathWithNamespace })}
+                                aria-label={gt`Select ${{ name: repo.pathWithNamespace }}`}
                                 onCheckedChange={(checked) =>
                                   toggleSelectRepo(repo, Boolean(checked))
                                 }
@@ -1665,7 +1662,7 @@ export function RepositoriesPage() {
                               !existsLocally &&
                               (clone.phase === "failed" || clone.phase === "cancelled") ? (
                                 <p className="text-xs wrap-anywhere text-destructive">
-                                  {clone.error ?? gt("Clone stopped before completion.")}
+                                  {clone.error ?? gt`Clone stopped before completion.`}
                                 </p>
                               ) : null}
                             </div>
@@ -1711,9 +1708,7 @@ export function RepositoriesPage() {
                                         <Button
                                           size="xs"
                                           variant="outline"
-                                          aria-label={gt("Open local folder for {name}", {
-                                            name: repo.name,
-                                          })}
+                                          aria-label={gt`Open local folder for ${{ name: repo.name }}`}
                                           onClick={() =>
                                             void handleOpenLocalFolder(localFolderPath)
                                           }
@@ -1761,7 +1756,7 @@ export function RepositoriesPage() {
                                   <Button
                                     size="icon-xs"
                                     variant="ghost"
-                                    aria-label={gt("Open {name} in browser", { name: repo.name })}
+                                    aria-label={gt`Open ${{ name: repo.name }} in browser`}
                                     render={
                                       <a
                                         href={repo.webUrl}
@@ -1815,7 +1810,7 @@ export function RepositoriesPage() {
                       setPage((current) => repositoriesQuery.data?.nextPage ?? current + 1)
                     }
                   >
-                    {gt("Next page")}
+                    {gt`Next page`}
                     <ChevronRightIcon className="size-3.5" />
                   </Button>
                 </div>

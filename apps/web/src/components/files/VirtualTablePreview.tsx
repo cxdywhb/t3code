@@ -309,14 +309,14 @@ function ColumnResizeHandle(props: {
     }));
   return (
     <SharedTooltipTrigger
-      label={gt("Drag to resize. Double-click to restore automatic width.")}
+      label={gt`Drag to resize. Double-click to restore automatic width.`}
       render={
         <div
           ref={ref}
           role="separator"
           tabIndex={props.editingCell ? -1 : 0}
           aria-orientation="vertical"
-          aria-label={gt("Resize column {column}", { column: columnLabel(props.column) })}
+          aria-label={gt`Resize column ${{ column: columnLabel(props.column) }}`}
           aria-valuemin={MIN_COLUMN_WIDTH}
           aria-valuemax={MAX_MANUAL_COLUMN_WIDTH}
           aria-valuenow={Math.round(props.width)}
@@ -823,7 +823,12 @@ function ScaledRows(
                 ? node.clientHeight
                 : event.key === "PageUp"
                   ? -node.clientHeight
-                  : null;
+                  : event.key === " " &&
+                      event.target === node &&
+                      !event.defaultPrevented &&
+                      !(event.altKey || event.ctrlKey || event.metaKey)
+                    ? (event.shiftKey ? -1 : 1) * node.clientHeight
+                    : null;
         if (delta !== null) {
           pendingEnd.current = null;
           if (pendingReveal.current?.expectedTop !== undefined) pendingReveal.current = null;

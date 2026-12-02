@@ -164,7 +164,7 @@ export function CloneProgressDialog({
                     status === "running"
                       ? clone
                         ? projectCloneProgressSummary(clone, m)
-                        : gt("Starting clone…")
+                        : gt`Starting clone…`
                       : null;
                   const folderPath = project?.workspaceRoot ?? item.destinationPath;
 
@@ -289,7 +289,7 @@ export function CloneProgressDialog({
                         </p>
                       ) : (
                         <p className="pl-6 text-xs wrap-anywhere text-destructive">
-                          {error ?? gt("Clone failed.")}
+                          {error ?? gt`Clone failed.`}
                         </p>
                       )}
                     </div>

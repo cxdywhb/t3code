@@ -128,8 +128,8 @@ function ResolveBuildSubmenu({
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.currentTarget.value)}
-            placeholder={gt("Search builds…")}
-            aria-label={gt("Search builds")}
+            placeholder={gt`Search builds…`}
+            aria-label={gt`Search builds`}
           />
         ) : null}
         <div className="overflow-y-auto overscroll-contain" style={SELECTOR_SCROLL_LIST_STYLE}>
@@ -275,7 +275,7 @@ export function IssueAutomationInspectorContent({
     externalUrl ? (
       <InlineButton
         className="shrink-0 font-mono text-xs font-medium text-foreground hover:text-primary"
-        aria-label={gt("Open {issue} in ZenTao", { issue: formattedBugKey })}
+        aria-label={gt`Open ${{ issue: formattedBugKey }} in ZenTao`}
         render={<a href={externalUrl} target="_blank" rel="noopener noreferrer" />}
       >
         {formattedBugKey}
@@ -322,7 +322,7 @@ export function IssueAutomationInspectorContent({
                   variant="outline"
                   className="shrink-0"
                   disabled={writingBack}
-                  aria-label={gt("Update ZenTao issue status")}
+                  aria-label={gt`Update ZenTao issue status`}
                 />
               }
             >
@@ -431,7 +431,7 @@ export function IssueAutomationInspectorContent({
             size="icon-xs"
             variant="ghost"
             className="shrink-0"
-            aria-label={gt("Refresh issue detail")}
+            aria-label={gt`Refresh issue detail`}
             disabled={detailLoading}
             onClick={onRefreshDetail}
           >
@@ -443,7 +443,7 @@ export function IssueAutomationInspectorContent({
           size="icon-xs"
           variant="ghost"
           className="shrink-0"
-          aria-label={gt("Close inspector")}
+          aria-label={gt`Close inspector`}
           onClick={onClose}
         >
           <XIcon className="size-3.5" />
@@ -493,7 +493,7 @@ export function IssueAutomationInspectorContent({
               ) : detailError !== null && issueDetail === null ? (
                 <div className="px-5 py-5">
                   <Alert variant="error">
-                    <AlertTitle>{gt("Could not load issue details")}</AlertTitle>
+                    <AlertTitle>{gt`Could not load issue details`}</AlertTitle>
                     <AlertDescription>{detailError}</AlertDescription>
                     {onEditConnector ? (
                       <AlertAction>
@@ -533,21 +533,21 @@ export function IssueAutomationInspectorContent({
                     <div className="mt-4 space-y-1.5">
                       <PullRequestMetaRow
                         icon={<UsersIcon className="size-3.5" />}
-                        label={gt("Assignee")}
+                        label={gt`Assignee`}
                       >
-                        <span>{issueDetail.assignee ?? gt("Unassigned")}</span>
+                        <span>{issueDetail.assignee ?? gt`Unassigned`}</span>
                       </PullRequestMetaRow>
 
                       <PullRequestMetaRow
                         icon={<LayersIcon className="size-3.5" />}
-                        label={gt("Module")}
+                        label={gt`Module`}
                       >
-                        <span>{issueDetail.moduleName ?? gt("Root module")}</span>
+                        <span>{issueDetail.moduleName ?? gt`Root module`}</span>
                       </PullRequestMetaRow>
 
                       <PullRequestMetaRow
                         icon={<ShieldAlertIcon className="size-3.5" />}
-                        label={gt("Severity")}
+                        label={gt`Severity`}
                       >
                         <span className="inline-flex items-center gap-2">
                           <SeverityIndicator severity={issueDetail.severity} />
@@ -591,7 +591,7 @@ export function IssueAutomationInspectorContent({
                           projects={projects}
                           value={resolvedProjectId}
                           onChange={onAdhocProjectIdChange}
-                          ariaLabel={gt("Target local repository")}
+                          ariaLabel={gt`Target local repository`}
                           className="min-w-0"
                         />
 
@@ -602,7 +602,7 @@ export function IssueAutomationInspectorContent({
                           onChange={(next) => {
                             if (next) onAdhocModelSelectionChange(next);
                           }}
-                          ariaLabel={gt("Primary AI model")}
+                          ariaLabel={gt`Primary AI model`}
                           popupSide="bottom"
                           popupAlign="end"
                           workspaceCwd={cwd || null}
@@ -618,7 +618,7 @@ export function IssueAutomationInspectorContent({
                           <SelectTrigger
                             size="sm"
                             className="min-w-0"
-                            aria-label={gt("Execution mode")}
+                            aria-label={gt`Execution mode`}
                           >
                             <SelectValue>{actionModeLabel(adhocMode)}</SelectValue>
                           </SelectTrigger>
@@ -640,7 +640,7 @@ export function IssueAutomationInspectorContent({
 
                   <PullRequestSection
                     key={`steps:${issueDetail.key}`}
-                    title={gt("Reproduction steps & description")}
+                    title={gt`Reproduction steps & description`}
                     keepMounted
                     actions={
                       issueDetail.imageUrls.length > 0 ? (
@@ -654,7 +654,7 @@ export function IssueAutomationInspectorContent({
                       text={
                         issueDetail.stepsMarkdown.trim().length > 0
                           ? issueDetail.stepsMarkdown
-                          : gt("_No reproduction steps provided._")
+                          : gt`_No reproduction steps provided._`
                       }
                       cwd={cwd}
                       environmentId={environmentId}
@@ -670,7 +670,7 @@ export function IssueAutomationInspectorContent({
                               rel="noopener noreferrer"
                               className="text-primary underline"
                             >
-                              {gt("Download attachment {number}", { number: index + 1 })}
+                              {gt`Download attachment ${{ number: index + 1 }}`}
                             </a>
                           </li>
                         ))}
@@ -680,7 +680,7 @@ export function IssueAutomationInspectorContent({
 
                   <PullRequestSection
                     key={`comments:${issueDetail.key}`}
-                    title={`${gt("ZenTao history & comments")} (${String(issueDetail.comments.length)})`}
+                    title={`${gt`ZenTao history & comments`} (${String(issueDetail.comments.length)})`}
                     keepMounted
                   >
                     {issueDetail.comments.length === 0 ? (
@@ -740,10 +740,8 @@ export function IssueAutomationInspectorContent({
                       ref={commentRef}
                       rows={2}
                       className="field-sizing-content max-h-56 min-h-14 w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-base text-foreground outline-none wrap-anywhere placeholder:text-muted-foreground/70 disabled:opacity-64 sm:text-sm"
-                      aria-label={gt("Write a comment to ZenTao")}
-                      placeholder={gt(
-                        "Leave a comment or analysis note on ZenTao (Markdown supported)…",
-                      )}
+                      aria-label={gt`Write a comment to ZenTao`}
+                      placeholder={gt`Leave a comment or analysis note on ZenTao (Markdown supported)…`}
                       value={commentDraft}
                       disabled={writingBack}
                       onChange={(event) => setCommentDraft(event.target.value)}
@@ -767,7 +765,7 @@ export function IssueAutomationInspectorContent({
                         type="submit"
                         className="flex size-8 items-center justify-center rounded-full bg-message-action text-message-action-foreground shadow-xs transition-all duration-150 enabled:cursor-pointer enabled:shadow-message-action/24 enabled:inset-shadow-control-highlight hover:scale-105 hover:bg-message-action-hover active:shadow-none active:inset-shadow-control-pressed disabled:pointer-events-none disabled:bg-foreground/12 disabled:text-muted-foreground disabled:shadow-none"
                         disabled={writingBack || commentDraft.trim().length === 0}
-                        aria-label={gt("Post comment to ZenTao")}
+                        aria-label={gt`Post comment to ZenTao`}
                       >
                         {writingBack ? (
                           <Spinner size="sm" aria-hidden />
@@ -853,12 +851,12 @@ export function IssueAutomationInspectorContent({
 
               <div className="mt-4 rounded-xl border border-border/70 bg-card/40 p-3 grid grid-cols-2 gap-x-2 gap-y-2.5 @min-[23rem]/issue-inspector:grid-cols-3 @min-[43rem]/issue-inspector:grid-cols-6">
                 {[
-                  { idx: 1, label: gt("Fetch") },
-                  { idx: 2, label: gt("Route") },
-                  { idx: 3, label: gt("Diagnose & fix") },
-                  { idx: 4, label: gt("Cross-review") },
-                  { idx: 5, label: gt("Write-back") },
-                  { idx: 6, label: gt("Done") },
+                  { idx: 1, label: gt`Fetch` },
+                  { idx: 2, label: gt`Route` },
+                  { idx: 3, label: gt`Diagnose & fix` },
+                  { idx: 4, label: gt`Cross-review` },
+                  { idx: 5, label: gt`Write-back` },
+                  { idx: 6, label: gt`Done` },
                 ].map((step) => {
                   const currentIdx = stageStepIndex(activeTask.stage);
                   const done =
@@ -898,7 +896,7 @@ export function IssueAutomationInspectorContent({
                 <div className="mt-3">
                   <Alert variant="error">
                     <CircleAlertIcon className="size-4" />
-                    <AlertTitle>{gt("Execution error")}</AlertTitle>
+                    <AlertTitle>{gt`Execution error`}</AlertTitle>
                     <AlertDescription>{activeTask.lastError}</AlertDescription>
                   </Alert>
                 </div>
@@ -910,10 +908,10 @@ export function IssueAutomationInspectorContent({
                 key={`report:${activeTask.id}`}
                 title={
                   activeTask.repairOfTaskId !== undefined
-                    ? gt("Repair report")
+                    ? gt`Repair report`
                     : activeTask.actionMode === "diagnose_only"
-                      ? gt("Diagnosis report")
-                      : gt("Root-cause analysis & solution report")
+                      ? gt`Diagnosis report`
+                      : gt`Root-cause analysis & solution report`
                 }
                 keepMounted
                 actions={
@@ -1017,7 +1015,7 @@ export function IssueAutomationInspectorContent({
             {activeTask.reviewReport ? (
               <PullRequestSection
                 key={`review:${activeTask.id}`}
-                title={gt("Heterogeneous model cross-review")}
+                title={gt`Heterogeneous model cross-review`}
               >
                 <div className="rounded-xl border border-border/60 bg-card/30 p-4">
                   <PullRequestMarkdown
@@ -1034,7 +1032,7 @@ export function IssueAutomationInspectorContent({
 
             <PullRequestSection
               key={`timeline:${activeTask.id}`}
-              title={gt("Execution timeline")}
+              title={gt`Execution timeline`}
               defaultOpen={isStageActive(activeTask.stage) || !activeTask.diagnosisReport}
               keepMounted
             >

@@ -27,7 +27,7 @@ export function useRemoveProjectMembers() {
   ) => {
     const groupMembers = allMembers ?? group.memberProjects;
     const hasOtherMembers = groupMembers.length > group.memberProjects.length;
-    if (checkProjectAccess(members, gt("Failed to remove project"))) return false;
+    if (checkProjectAccess(members, gt`Failed to remove project`)) return false;
     const api = readLocalApi();
     if (!api) return false;
 
@@ -52,13 +52,13 @@ export function useRemoveProjectMembers() {
     const confirmed = await settlePromise(() =>
       api.dialogs.confirm(
         willDeleteDraft
-          ? `${confirmationMessage}\n${gt("Unsent drafts and their attachments will also be deleted.")}`
+          ? `${confirmationMessage}\n${gt`Unsent drafts and their attachments will also be deleted.`}`
           : confirmationMessage,
         { variant: "destructive" },
       ),
     );
     if (confirmed._tag === "Failure" || !confirmed.value) return false;
-    if (checkProjectAccess(members, gt("Failed to remove project"))) return false;
+    if (checkProjectAccess(members, gt`Failed to remove project`)) return false;
 
     const remainingMember = groupMembers.find(
       (candidate) =>
@@ -68,7 +68,7 @@ export function useRemoveProjectMembers() {
         ),
     );
     for (const member of members) {
-      if (checkProjectAccess([member], gt("Failed to remove project"))) return false;
+      if (checkProjectAccess([member], gt`Failed to remove project`)) return false;
       const memberThreads = projectThreads.filter(
         (thread) => thread.environmentId === member.environmentId && thread.projectId === member.id,
       );
@@ -83,7 +83,7 @@ export function useRemoveProjectMembers() {
         () => undefined,
       );
       if (result._tag === "Failure") {
-        reportProjectFailure(gt('Failed to remove "{title}"', { title: member.title }), result);
+        reportProjectFailure(gt`Failed to remove "${{ title: member.title }}"`, result);
         return false;
       }
       const projectRef = scopeProjectRef(member.environmentId, member.id);

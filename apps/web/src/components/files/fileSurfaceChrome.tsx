@@ -108,7 +108,7 @@ export function FilePreviewExpandAction({ mode }: { mode: "table" | "markdown" }
   return (
     <span className="inline-flex shrink-0" data-file-preview-expanded={expanded ? mode : undefined}>
       <FileSurfaceAction
-        label={expanded ? gt("Restore preview width") : gt("Expand preview")}
+        label={expanded ? gt`Restore preview width` : gt`Expand preview`}
         pressed={expanded}
         onPress={() => setExpanded(!expanded)}
       >
@@ -138,7 +138,7 @@ export function FileSurfaceLoading(props: { readonly className?: string }) {
   return (
     <div
       role="status"
-      aria-label={gt("Loading file")}
+      aria-label={gt`Loading file`}
       className={cn(
         "flex min-h-0 flex-1 items-center justify-center text-muted-foreground",
         props.className,

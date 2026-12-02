@@ -146,7 +146,7 @@ export function OfficialModelPicker({
           triggerClassName,
         )}
       >
-        <span className="truncate">{emptyOptionLabel ?? gt("No providers available")}</span>
+        <span className="truncate">{emptyOptionLabel ?? gt`No providers available`}</span>
       </button>
     );
   }

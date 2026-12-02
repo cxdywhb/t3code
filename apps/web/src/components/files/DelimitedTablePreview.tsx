@@ -87,10 +87,7 @@ export function DelimitedTablePreview(props: {
     delimiter: Draft["delimiter"],
   ) => {
     const active = draft?.row === row && draft.column === column;
-    const label = gt("Edit cell ({row}, {column})", {
-      row: currentIndex(row, current?.deletedRows ?? []) + 1,
-      column: currentIndex(column, current?.deletedColumns ?? []) + 1,
-    });
+    const label = gt`Edit cell (${{ row: currentIndex(row, current?.deletedRows ?? []) + 1 }}, ${{ column: currentIndex(column, current?.deletedColumns ?? []) + 1 }})`;
     const start = () => {
       if (active || (failed && draft)) return;
       draftValue.current = value;
@@ -195,7 +192,7 @@ export function DelimitedTablePreview(props: {
       />
       {failed ? (
         <p role="alert" className="px-3 py-1 text-xs text-destructive">
-          {gt("This cell could not be updated. Reopen it and try again.")}
+          {gt`This cell could not be updated. Reopen it and try again.`}
         </p>
       ) : null}
     </Suspense>

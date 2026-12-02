@@ -56,13 +56,13 @@ export function GlobalTerminalPanel({
   return (
     <section
       className="flex h-full min-h-0 flex-col bg-background"
-      aria-label={gt("Global terminal")}
+      aria-label={gt`Global terminal`}
     >
       <header className="flex shrink-0 items-center gap-1 border-b p-1">
         <div
           className="flex min-w-0 flex-1 gap-1 overflow-x-auto"
           role="tablist"
-          aria-label={gt("Global terminal tabs")}
+          aria-label={gt`Global terminal tabs`}
         >
           {tabs.map((tab, index) => (
             <div key={tab.target.terminalId} className="flex shrink-0 items-center">
@@ -96,7 +96,7 @@ export function GlobalTerminalPanel({
                 <Button
                   variant="ghost"
                   size="icon-xs"
-                  aria-label={gt("Close terminal {name}", { name: tab.target.terminalId })}
+                  aria-label={gt`Close terminal ${{ name: tab.target.terminalId }}`}
                   onClick={() => {
                     void closeTab(tab.target.terminalId);
                   }}
@@ -111,7 +111,7 @@ export function GlobalTerminalPanel({
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label={gt("New terminal")}
+            aria-label={gt`New terminal`}
             onClick={() => {
               void newTab();
             }}
@@ -123,7 +123,7 @@ export function GlobalTerminalPanel({
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label={pinned ? gt("Unpin terminal window") : gt("Keep terminal above other apps")}
+            aria-label={pinned ? gt`Unpin terminal window` : gt`Keep terminal above other apps`}
             aria-pressed={pinned}
             onClick={() => {
               void window.desktopBridge!.setGlobalTerminalPinned!(!pinned)
@@ -131,7 +131,7 @@ export function GlobalTerminalPanel({
                 .catch(() =>
                   toastManager.add({
                     type: "error",
-                    title: gt("Could not change terminal window pin"),
+                    title: gt`Could not change terminal window pin`,
                   }),
                 );
             }}

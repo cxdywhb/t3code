@@ -7,8 +7,8 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export function PrReviewActionButtons({ onLaunch }: { onLaunch: (mode: PrReviewMode) => void }) {
   const gt = useGT();
-  const agent = gt("Agent Review");
-  const fusion = gt("Fusion Review");
+  const agent = gt`Agent Review`;
+  const fusion = gt`Fusion Review`;
   return (
     <div className="flex shrink-0 items-center gap-1">
       <SharedTooltipTrigger

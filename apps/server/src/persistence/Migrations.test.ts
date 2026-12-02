@@ -21,6 +21,10 @@ import IssueAutomation from "./Migrations/119_IssueAutomation.ts";
 import PrReviewWorkstation from "./Migrations/120_PrReviewWorkstation.ts";
 import WorkflowSubject from "./Migrations/125_WorkflowRunSubject.ts";
 import PeerReachability from "./Migrations/126_PeerLinkReachabilityErrors.ts";
+import WorkflowOpenedRunReceipts from "./Migrations/128_WorkflowOpenedRunReceipts.ts";
+import WorkflowRunTagIndex from "./Migrations/129_WorkflowRunTagIndex.ts";
+import PullRequestThreadIndex from "./Migrations/130_PullRequestThreadIndex.ts";
+import WorkflowRunReferenceLookup from "./Migrations/131_WorkflowRunReferenceLookup.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
@@ -43,7 +47,7 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
-  it.effect.each(["valid", "wrong-index", "unknown-id"] as const)(
+  it.effect.each(["valid", "upstream-125", "wrong-index", "unknown-id"] as const)(
     "reconciles upstream 121 atomically (%s)",
     (scenario) =>
       Effect.gen(function* () {
@@ -63,10 +67,25 @@ describe("runMigrations", () => {
         (119, 'WorkflowRunSubject'), (120, 'PeerLinkReachabilityErrors'), (121, 'AgentFeedbackErrorCode')`;
         if (scenario === "unknown-id")
           yield* sql`INSERT INTO effect_sql_migrations (migration_id,name) VALUES (122,'UnknownMigration')`;
+        if (scenario === "upstream-125") {
+          yield* WorkflowOpenedRunReceipts;
+          yield* WorkflowRunTagIndex;
+          yield* PullRequestThreadIndex;
+          yield* WorkflowRunReferenceLookup;
+          yield* sql`INSERT INTO workflow_opened_run_receipts VALUES ('demo', 'original')`;
+          yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES
+            (122,'WorkflowOpenedRunReceipts'), (123,'WorkflowRunTagIndex'),
+            (124,'PullRequestThreadIndex'), (125,'WorkflowRunReferenceLookup')`;
+        }
         const before = yield* history;
-        if (scenario === "valid") {
+        if (scenario === "valid" || scenario === "upstream-125") {
           yield* runMigrations();
           assert.deepStrictEqual(yield* history, migrationManifest);
+          if (scenario === "upstream-125") {
+            assert.deepStrictEqual(yield* sql`SELECT * FROM workflow_opened_run_receipts`, [
+              { workflow: "demo", idempotency_key: "original" },
+            ]);
+          }
           assert.lengthOf(
             yield* sql`SELECT name FROM sqlite_master WHERE type='table' AND
           name IN ('issue_automation_tasks','pr_review_presets')`,
@@ -86,7 +105,10 @@ describe("runMigrations", () => {
   it.effect("upgrades fork 126 exactly once", () =>
     Effect.gen(function* () {
       yield* runMigrations({ toMigrationInclusive: 126 });
-      assert.deepStrictEqual(yield* runMigrations(), [[127, "AgentFeedbackErrorCode"]]);
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([id]) => id > 126),
+      );
       assert.deepStrictEqual(yield* runMigrations(), []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

@@ -63,7 +63,7 @@ export function IssueAutomationRulesView({
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 pb-16">
       <SettingsSection
-        title={gt("Platform connections")}
+        title={gt`Platform connections`}
         headerAction={
           <Button
             size="xs"
@@ -138,7 +138,7 @@ export function IssueAutomationRulesView({
                           <Button
                             size="icon-xs"
                             variant="ghost-muted"
-                            aria-label={gt("More connector actions")}
+                            aria-label={gt`More connector actions`}
                           />
                         }
                       >
@@ -160,7 +160,7 @@ export function IssueAutomationRulesView({
       </SettingsSection>
 
       <SettingsSection
-        title={gt("Unattended automation rules")}
+        title={gt`Unattended automation rules`}
         headerAction={
           <Button size="xs" onClick={onAddProfile}>
             <PlusIcon className="size-3.5" />
@@ -262,9 +262,7 @@ export function IssueAutomationRulesView({
                       <Switch
                         size="sm"
                         checked={prof.enabled}
-                        aria-label={gt("Toggle unattended polling for {name}", {
-                          name: prof.name,
-                        })}
+                        aria-label={gt`Toggle unattended polling for ${{ name: prof.name }}`}
                         onCheckedChange={(checked) => onToggleProfile(prof.id, checked)}
                       />
                     ) : null}
@@ -275,7 +273,7 @@ export function IssueAutomationRulesView({
                             <Button
                               size="icon-xs"
                               variant="ghost-muted"
-                              aria-label={gt("More rule actions")}
+                              aria-label={gt`More rule actions`}
                             />
                           }
                         >

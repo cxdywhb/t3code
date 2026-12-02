@@ -64,15 +64,15 @@ export function usePrReviewRoleLabel() {
   return (role: PrReviewRole): string => {
     switch (role) {
       case "comprehensive":
-        return gt("Comprehensive review");
+        return gt`Comprehensive review`;
       case "correctness":
-        return gt("Logic & concurrency");
+        return gt`Logic & concurrency`;
       case "security":
-        return gt("Security & permissions");
+        return gt`Security & permissions`;
       case "performance":
-        return gt("Performance & memory");
+        return gt`Performance & memory`;
       case "architecture":
-        return gt("Architecture & contracts");
+        return gt`Architecture & contracts`;
     }
   };
 }
@@ -82,11 +82,11 @@ export function usePrReviewWriteBackLabel() {
   return (mode: PrReviewWriteBackMode): string => {
     switch (mode) {
       case "manual":
-        return gt("Manual review before write-back");
+        return gt`Manual review before write-back`;
       case "auto_comment":
-        return gt("Auto-post fusion summary comment");
+        return gt`Auto-post fusion summary comment`;
       case "auto_review":
-        return gt("Auto-submit formal review & inline notes");
+        return gt`Auto-submit formal review & inline notes`;
     }
   };
 }
@@ -207,7 +207,7 @@ export function SkillMultiPicker({
             setSearch(e.currentTarget.value);
             setLimit(30);
           }}
-          placeholder={gt("Filter skills by name or description…")}
+          placeholder={gt`Filter skills by name or description…`}
         />
       ) : null}
       <div
@@ -331,7 +331,7 @@ function ModelSlotsEditor({
               onChange={(next) => {
                 if (next) updateSlot(index, { modelSelection: next });
               }}
-              ariaLabel={gt("Select reviewer model")}
+              ariaLabel={gt`Select reviewer model`}
               popupSide="bottom"
             />
           </div>
@@ -358,7 +358,7 @@ function ModelSlotsEditor({
             <Button
               size="icon-xs"
               variant="ghost-muted"
-              aria-label={gt("Remove reviewer model")}
+              aria-label={gt`Remove reviewer model`}
               onClick={() => removeSlot(index)}
             >
               <Trash2Icon className="size-3.5" />
@@ -598,7 +598,7 @@ export function LaunchPrReviewDialog({
       const failure = squashAtomCommandFailure(outcome);
       toastManager.add({
         type: "error",
-        title: gt("Could not start PR review"),
+        title: gt`Could not start PR review`,
         description: failure instanceof Error ? failure.message : String(failure),
       });
       return;
@@ -766,9 +766,9 @@ export function LaunchPrReviewDialog({
                 <OfficialModelPicker
                   environmentId={environmentId}
                   value={synthesizer}
-                  emptyOptionLabel={gt("Auto (use Reviewer #1 as synthesizer)")}
+                  emptyOptionLabel={gt`Auto (use Reviewer #1 as synthesizer)`}
                   onChange={handleSynthesizerChange}
-                  ariaLabel={gt("Select synthesizer model")}
+                  ariaLabel={gt`Select synthesizer model`}
                 />
               </div>
             ) : null}
@@ -827,9 +827,7 @@ export function LaunchPrReviewDialog({
                 rows={2}
                 value={customInstructions}
                 onChange={(e) => handleCustomInstructionsChange(e.currentTarget.value)}
-                placeholder={gt(
-                  "e.g. Focus on backward compatibility, SQL performance, and mobile surface parity…",
-                )}
+                placeholder={gt`e.g. Focus on backward compatibility, SQL performance, and mobile surface parity…`}
               />
             </div>
           </div>
@@ -927,14 +925,14 @@ export function PresetEditorDialog({
       const failure = squashAtomCommandFailure(res);
       toastManager.add({
         type: "error",
-        title: gt("Failed to save preset"),
+        title: gt`Failed to save preset`,
         description: failure instanceof Error ? failure.message : String(failure),
       });
       return;
     }
     toastManager.add({
       type: "success",
-      title: gt("Review preset saved"),
+      title: gt`Review preset saved`,
     });
     onOpenChange(false);
   };
@@ -964,7 +962,7 @@ export function PresetEditorDialog({
                 <Input
                   value={name}
                   onChange={(e) => setName(e.currentTarget.value)}
-                  placeholder={gt("e.g. Core Backend Dual-Model + Security Skill")}
+                  placeholder={gt`e.g. Core Backend Dual-Model + Security Skill`}
                 />
               </div>
               <div className="flex flex-col gap-1.5">
@@ -974,7 +972,7 @@ export function PresetEditorDialog({
                 <Input
                   value={description}
                   onChange={(e) => setDescription(e.currentTarget.value)}
-                  placeholder={gt("Short description of when to use this preset")}
+                  placeholder={gt`Short description of when to use this preset`}
                 />
               </div>
             </div>
@@ -1010,9 +1008,9 @@ export function PresetEditorDialog({
               <OfficialModelPicker
                 environmentId={environmentId}
                 value={synthesizer}
-                emptyOptionLabel={gt("Auto (use Reviewer #1 as synthesizer)")}
+                emptyOptionLabel={gt`Auto (use Reviewer #1 as synthesizer)`}
                 onChange={setSynthesizer}
-                ariaLabel={gt("Select synthesizer model")}
+                ariaLabel={gt`Select synthesizer model`}
               />
             </div>
 
@@ -1058,7 +1056,7 @@ export function PresetEditorDialog({
                 rows={3}
                 value={customInstructions}
                 onChange={(e) => setCustomInstructions(e.currentTarget.value)}
-                placeholder={gt("Custom team guidelines injected into every reviewer prompt…")}
+                placeholder={gt`Custom team guidelines injected into every reviewer prompt…`}
               />
             </div>
           </div>

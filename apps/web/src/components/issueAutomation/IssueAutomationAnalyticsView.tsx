@@ -62,13 +62,13 @@ export function IssueAutomationAnalyticsView({
   const stageLabel = (id: StageLatencyMetric["id"]): string => {
     switch (id) {
       case "context_route":
-        return gt("Context fetch & multi-repo routing");
+        return gt`Context fetch & multi-repo routing`;
       case "primary_diagnosis":
-        return gt("Primary model diagnosis & code fix");
+        return gt`Primary model diagnosis & code fix`;
       case "cross_review":
-        return gt("Heterogeneous cross-model audit");
+        return gt`Heterogeneous cross-model audit`;
       case "write_back":
-        return gt("ZenTao report & state sync");
+        return gt`ZenTao report & state sync`;
     }
   };
 
@@ -201,7 +201,7 @@ export function IssueAutomationAnalyticsView({
                 render={
                   <button
                     type="button"
-                    aria-label={gt("ROI calculation formula")}
+                    aria-label={gt`ROI calculation formula`}
                     className="inline-flex text-muted-foreground hover:text-foreground"
                   />
                 }

@@ -109,7 +109,7 @@ export function PullRequestListGroups({
               <h2 className="px-3 pt-2 pb-1 text-sm font-semibold">
                 {resolve(
                   group.section === "open"
-                    ? msg("Open", { $context: "pull request state" })
+                    ? msg({ context: "pull request state" })`Open`
                     : msg("Completed"),
                 )}
               </h2>

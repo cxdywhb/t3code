@@ -114,8 +114,8 @@ export function PreviewSearch(props: {
       >
         <PopoverTrigger
           ref={triggerRef}
-          aria-label={gt("Find in preview")}
-          title={gt("Find in preview")}
+          aria-label={gt`Find in preview`}
+          title={gt`Find in preview`}
           render={<Button variant="ghost" size="icon-sm" />}
         >
           <SearchIcon className="size-3.5" />
@@ -127,7 +127,7 @@ export function PreviewSearch(props: {
           width="md"
           align="end"
           padding="compact"
-          aria-label={gt("Find in preview")}
+          aria-label={gt`Find in preview`}
         >
           <div className="text-xs">
             <label className="flex items-center gap-2 text-muted-foreground">
@@ -141,8 +141,8 @@ export function PreviewSearch(props: {
                 aria-expanded={open && hits.length > 0}
                 aria-activedescendant={open && activeHit ? optionId(selected) : undefined}
                 value={query}
-                aria-label={gt("Find in preview")}
-                placeholder={gt("Find in preview")}
+                aria-label={gt`Find in preview`}
+                placeholder={gt`Find in preview`}
                 className="h-7 min-w-0 flex-1 px-2.5 bg-transparent rounded-sm text-foreground no-underline outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/40"
                 onChange={(e) => change(e.target.value)}
                 onKeyDown={(event) => {
@@ -164,16 +164,16 @@ export function PreviewSearch(props: {
                 <div className="flex items-center gap-2 text-muted-foreground">
                   <span role="status">
                     {page === "error"
-                      ? gt("Search failed")
+                      ? gt`Search failed`
                       : !page
-                        ? gt("Searching…")
-                        : gt("{count} results", { count: page.total })}
+                        ? gt`Searching…`
+                        : gt`${{ count: page.total }} results`}
                   </span>
                   {page && page !== "error" && (offset > 0 || page.total > SEARCH_PAGE_SIZE) && (
                     <>
                       <button
                         type="button"
-                        aria-label={gt("Previous page")}
+                        aria-label={gt`Previous page`}
                         disabled={!offset}
                         onClick={() => move(Math.max(0, offset - SEARCH_PAGE_SIZE))}
                       >
@@ -184,7 +184,7 @@ export function PreviewSearch(props: {
                       </span>
                       <button
                         type="button"
-                        aria-label={gt("Next page")}
+                        aria-label={gt`Next page`}
                         disabled={offset + SEARCH_PAGE_SIZE >= page.total}
                         onClick={() => move(offset + SEARCH_PAGE_SIZE)}
                       >
@@ -196,7 +196,7 @@ export function PreviewSearch(props: {
                 <ul
                   id={listId}
                   role="listbox"
-                  aria-label={gt("Find in preview")}
+                  aria-label={gt`Find in preview`}
                   hidden={!hits.length}
                   className="file-preview-scroll max-h-24 overflow-y-auto"
                 >
@@ -217,12 +217,10 @@ export function PreviewSearch(props: {
                         >
                           <span className="shrink-0 font-medium tabular-nums">
                             {location.column === undefined
-                              ? gt("Line {line}", { line: location.row + 1 })
+                              ? gt`Line ${{ line: location.row + 1 }}`
                               : props.csv && location.row === 0
-                                ? gt("Header") + " · " + columnName(location.column)
-                                : gt("Row {row}", {
-                                    row: props.csv ? location.row : location.row + 1,
-                                  }) +
+                                ? gt`Header` + " · " + columnName(location.column)
+                                : gt`Row ${{ row: props.csv ? location.row : location.row + 1 }}` +
                                   " · " +
                                   columnName(location.column)}
                           </span>

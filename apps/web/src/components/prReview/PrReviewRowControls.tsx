@@ -26,7 +26,7 @@ export function PrReviewRowControls({
   const canStart = useAtomValue(
     prReviewEnvironment.startReview.permissionAtom(entry.environmentId),
   );
-  const reportLabel = gt("Report");
+  const reportLabel = gt`Report`;
   if (!canStart && !task) return null;
   return (
     <div className="flex shrink-0 items-center gap-1 pr-2">

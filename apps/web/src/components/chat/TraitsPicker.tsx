@@ -24,7 +24,7 @@ import {
   withMediumReasoningDefault,
   resolveSelectableModel,
 } from "@t3tools/shared/model";
-import { msg, T, useMessages } from "gt-react";
+import { msg, T, useMessages, type Msg } from "gt-react";
 import { memo } from "react";
 import { GaugeIcon } from "lucide-react";
 import {
@@ -58,34 +58,34 @@ export function readPromptUltrathink(prompt: string): PromptUltrathink {
   return isClaudeUltrathinkPrompt(prompt.replace(/^Ultrathink:\s*/i, "")) ? "body" : "prefix";
 }
 
-const SAVED_OPTION_LABELS: Readonly<Record<string, string>> = {
-  agent: msg("Agent", { $context: "model option name" }),
-  effort: msg("Effort", { $context: "model option name" }),
+const SAVED_OPTION_LABELS: Readonly<Record<string, string | Msg>> = {
+  agent: msg({ context: "model option name" })`Agent`,
+  effort: msg({ context: "model option name" })`Effort`,
   reasoningEffort: msg("Reasoning effort"),
-  variant: msg("Reasoning", { $context: "model option name" }),
+  variant: msg({ context: "model option name" })`Reasoning`,
 };
 
 const reasoningLabels = new Map([
-  ["Reasoning", msg("Reasoning", { $context: "model option name" })],
+  ["Reasoning", msg({ context: "model option name" })`Reasoning`],
   ["Reasoning effort", msg("Reasoning effort")],
-  ["Thinking", msg("Thinking", { $context: "model option name" })],
-  ["Effort", msg("Effort", { $context: "model option name" })],
-  ["None", msg("None", { $context: "reasoning level" })],
-  ["Off", msg("Off", { $context: "reasoning level" })],
-  ["Minimal", msg("Minimal", { $context: "reasoning level" })],
-  ["Low", msg("Low", { $context: "reasoning level" })],
-  ["Medium", msg("Medium", { $context: "reasoning level" })],
-  ["High", msg("High", { $context: "reasoning level" })],
-  ["Extra High", msg("Extra High", { $context: "reasoning level" })],
-  ["Max", msg("Max", { $context: "reasoning level" })],
-  ["Ultra", msg("Ultra", { $context: "reasoning level" })],
+  ["Thinking", msg({ context: "model option name" })`Thinking`],
+  ["Effort", msg({ context: "model option name" })`Effort`],
+  ["None", msg({ context: "reasoning level" })`None`],
+  ["Off", msg({ context: "reasoning level" })`Off`],
+  ["Minimal", msg({ context: "reasoning level" })`Minimal`],
+  ["Low", msg({ context: "reasoning level" })`Low`],
+  ["Medium", msg({ context: "reasoning level" })`Medium`],
+  ["High", msg({ context: "reasoning level" })`High`],
+  ["Extra High", msg({ context: "reasoning level" })`Extra High`],
+  ["Max", msg({ context: "reasoning level" })`Max`],
+  ["Ultra", msg({ context: "reasoning level" })`Ultra`],
 ]);
 
 const accessLabels = new Map([
-  ["Cyber Access", msg("Cyber Access", { $context: "Codex access program" })],
-  ["Standard", msg("Standard", { $context: "Codex access program" })],
-  ["Daybreak Blue", msg("Daybreak Blue", { $context: "Codex access program" })],
-  ["Daybreak Red", msg("Daybreak Red", { $context: "Codex access program" })],
+  ["Cyber Access", msg({ context: "Codex access program" })`Cyber Access`],
+  ["Standard", msg({ context: "Codex access program" })`Standard`],
+  ["Daybreak Blue", msg({ context: "Codex access program" })`Daybreak Blue`],
+  ["Daybreak Red", msg({ context: "Codex access program" })`Daybreak Red`],
 ]);
 
 function localizeTrait(descriptor: ProviderOptionDescriptor, resolve: MessageResolver) {

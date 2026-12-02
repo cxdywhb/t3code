@@ -136,6 +136,10 @@ describe("V2 preview upgrade", () => {
         [125, "WorkflowRunSubject"],
         [126, "PeerLinkReachabilityErrors"],
         [127, "AgentFeedbackErrorCode"],
+        [128, "WorkflowOpenedRunReceipts"],
+        [129, "WorkflowRunTagIndex"],
+        [130, "PullRequestThreadIndex"],
+        [131, "WorkflowRunReferenceLookup"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -286,6 +290,10 @@ describe("V2 preview upgrade", () => {
         [125, "WorkflowRunSubject"],
         [126, "PeerLinkReachabilityErrors"],
         [127, "AgentFeedbackErrorCode"],
+        [128, "WorkflowOpenedRunReceipts"],
+        [129, "WorkflowRunTagIndex"],
+        [130, "PullRequestThreadIndex"],
+        [131, "WorkflowRunReferenceLookup"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
