@@ -1178,6 +1178,7 @@ describe("CodexAdapterV2 session initialize", () => {
     transcript: CodexReplay.CodexAppServerReplayTranscript,
     beforeEmitInbound?: CodexReplay.CodexAppServerReplayDriver["beforeEmitInbound"],
     compatibility?: CodexAdapterV2.CodexAdapterV2Options["compatibility"],
+    resolveRuntime?: CodexAdapterV2.CodexAdapterV2Options["resolveRuntime"],
   ) =>
     Effect.gen(function* () {
       const driver = yield* CodexReplay.makeReplayDriver(
@@ -1190,6 +1191,7 @@ describe("CodexAdapterV2 session initialize", () => {
         settings: DEFAULT_CODEX_SETTINGS,
         environment: Effect.succeed({}),
         ...(compatibility === undefined ? {} : { compatibility }),
+        ...(resolveRuntime === undefined ? {} : { resolveRuntime }),
         clientFactory: {
           open: (openInput) =>
             Layer.build(CodexReplay.layerReplayWithDriver(driver)).pipe(
@@ -1244,6 +1246,58 @@ describe("CodexAdapterV2 session initialize", () => {
 
   const replayPreamble = (nativeThreadId: string) =>
     codexReplayPreamble({ nativeThreadId, nativeTurnId: "unused", prompt: "unused" });
+
+  it.effect("resumes managed Codex threads with the token-sharing model provider", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "codex-managed-resume";
+      const session = yield* openReplaySession(
+        makeCodexReplayTranscript({
+          scenario: nativeThreadId,
+          entries: [
+            ...replayPreamble(nativeThreadId).slice(0, 5),
+            {
+              type: "expect_outbound",
+              label: "thread/resume",
+              frame: {
+                id: 3,
+                method: "thread/resume",
+                params: {
+                  threadId: nativeThreadId,
+                  excludeTurns: true,
+                  config: {
+                    ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+                    "shell_environment_policy.set.T3CODE_THREAD_ID": nativeThreadId,
+                  },
+                  modelProvider: "openai_token_sharing",
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "thread/resume",
+              frame: { id: 3, result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } } },
+            },
+          ],
+        }),
+        undefined,
+        undefined,
+        Effect.succeed({ config: DEFAULT_CODEX_SETTINGS, environment: {}, revision: "managed" }),
+      );
+      const providerThread = yield* session.ensureThread(nativeThreadId);
+      const resumed = yield* session.runtime.resumeThread({ providerThread });
+      assert.equal(resumed.nativeThreadRef?.nativeId, nativeThreadId);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
 
   it.effect(
     "starts a diagnosis thread in the read-only sandbox with configured MCP servers disabled",
