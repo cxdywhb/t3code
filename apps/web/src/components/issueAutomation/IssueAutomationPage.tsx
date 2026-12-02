@@ -279,6 +279,33 @@ export function IssueAutomationPage() {
   const [keyword, setKeyword] = useState("");
   const [page, setPage] = useState(1);
   const [runQuery, setRunQuery] = useState("");
+  const [runProjectKey, setRunProjectKey] = useState("all");
+  const runProjects = new Map<
+    string,
+    { key: string; name: string; updatedAt: string; groups: typeof taskGroups }
+  >();
+  for (const group of taskGroups) {
+    const { latest } = group;
+    const key = makeScopePrefKey(latest.connectorId, latest.scopeId);
+    let project = runProjects.get(key);
+    if (!project) {
+      const connector = snapshot.connectors.find((item) => item.id === latest.connectorId);
+      const scopeName = latest.scopeName || latest.scopeId;
+      const name =
+        snapshot.connectors.length > 1
+          ? `${scopeName} · ${connector?.name ?? latest.connectorId} #${latest.scopeId}`
+          : scopeName;
+      project = { key, name, updatedAt: latest.updatedAt, groups: [] };
+      runProjects.set(key, project);
+    }
+    project.groups.push(group);
+    for (const attempt of group.attempts) {
+      if (attempt.updatedAt > project.updatedAt) project.updatedAt = attempt.updatedAt;
+    }
+  }
+  const selectedProject = runProjects.get(runProjectKey);
+  const selectedRunProject = selectedProject?.key ?? "all";
+  const projectGroups = selectedProject?.groups ?? taskGroups;
   const [scanningProfileId, setScanningProfileId] = useState<IssueAutomationProfile["id"] | null>(
     null,
   );
@@ -583,8 +610,11 @@ export function IssueAutomationPage() {
     projectTitleById,
   });
 
-  const allRunsQuickSummary = computeIssueAutomationAnalytics({
-    tasks: snapshot.tasks,
+  const runsQuickSummary = computeIssueAutomationAnalytics({
+    tasks:
+      selectedRunProject === "all"
+        ? snapshot.tasks
+        : projectGroups.flatMap((group) => group.attempts),
     range: "all",
     scopeMode: "all",
     currentConnectorId: activeConnector?.id ?? null,
@@ -865,7 +895,7 @@ export function IssueAutomationPage() {
   };
 
   const groupCounts = {
-    all: taskGroups.length,
+    all: projectGroups.length,
     active: 0,
     paused: 0,
     needs_human: 0,
@@ -873,28 +903,38 @@ export function IssueAutomationPage() {
     failed: 0,
   };
   const query = runQuery.trim().toLowerCase();
-  const filteredGroups = taskGroups.filter(({ latest, attempts }) => {
-    const stage = latest.stage;
-    const filter =
-      stage === "cancelled"
-        ? "all"
-        : isStageActive(stage)
-          ? "active"
-          : stage === "needs_human" || stage === "completed" || stage === "paused"
-            ? stage
-            : "failed";
-    if (filter !== "all") groupCounts[filter] += 1;
-    return (
-      (runFilter === "all" || runFilter === filter) &&
-      (!query ||
-        attempts.some(
-          (task) =>
-            task.displayKey.toLowerCase().includes(query) ||
-            task.issueTitle.toLowerCase().includes(query) ||
-            task.assignedModelLabel.toLowerCase().includes(query),
-        ))
-    );
-  });
+  const visibleProjects = selectedProject
+    ? [selectedProject]
+    : [...runProjects.values()].toSorted(
+        (a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.name.localeCompare(b.name),
+      );
+  const sections = visibleProjects
+    .map((project) => ({
+      ...project,
+      groups: project.groups.filter(({ latest, attempts }) => {
+        const stage = latest.stage;
+        const filter =
+          stage === "cancelled"
+            ? "all"
+            : isStageActive(stage)
+              ? "active"
+              : stage === "needs_human" || stage === "completed" || stage === "paused"
+                ? stage
+                : "failed";
+        if (filter !== "all") groupCounts[filter] += 1;
+        return (
+          (runFilter === "all" || runFilter === filter) &&
+          (!query ||
+            attempts.some(
+              (task) =>
+                task.displayKey.toLowerCase().includes(query) ||
+                task.issueTitle.toLowerCase().includes(query) ||
+                task.assignedModelLabel.toLowerCase().includes(query),
+            ))
+        );
+      }),
+    }))
+    .filter((project) => project.groups.length > 0);
 
   const allVisibleChecked =
     issues.length > 0 && issues.every((issue) => checkedIssueKeys.includes(issue.key));
@@ -1590,52 +1630,81 @@ export function IssueAutomationPage() {
                     </Toggle>
                   </ToggleGroup>
 
-                  <div className="min-w-52 flex-1 sm:max-w-sm">
-                    <PullRequestSearchInput
-                      value={runQuery}
-                      label={gt("Search automation runs")}
-                      placeholder={gt("Filter runs by bug, title, or model…")}
-                      onChange={setRunQuery}
-                      onSubmit={setRunQuery}
-                    />
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+                    <Select
+                      value={selectedRunProject}
+                      onValueChange={(next) => {
+                        if (next) {
+                          setRunProjectKey(next);
+                          setInspectorOpen(false);
+                        }
+                      }}
+                    >
+                      <SelectTrigger
+                        size="sm"
+                        className="max-w-48"
+                        aria-label={gt("Project scope")}
+                      >
+                        <SelectValue>{selectedProject?.name ?? gt("All projects")}</SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup>
+                        <SelectItem value="all">{gt("All projects")}</SelectItem>
+                        {[...runProjects.values()]
+                          .toSorted((a, b) => a.name.localeCompare(b.name))
+                          .map(({ key, name }) => (
+                            <SelectItem key={key} value={key}>
+                              {name}
+                            </SelectItem>
+                          ))}
+                      </SelectPopup>
+                    </Select>
+                    <div className="min-w-48 flex-1 sm:max-w-sm">
+                      <PullRequestSearchInput
+                        value={runQuery}
+                        label={gt("Search automation runs")}
+                        placeholder={gt("Filter runs by bug, title, or model…")}
+                        onChange={setRunQuery}
+                        onSubmit={setRunQuery}
+                      />
+                    </div>
                   </div>
                 </div>
 
-                {allRunsQuickSummary.totalRunsCount > 0 ? (
+                {runsQuickSummary.totalRunsCount > 0 ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-xs text-muted-foreground">
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">
                       <span>
                         <T>Covered</T>:{" "}
                         <strong className="font-mono text-foreground">
-                          {allRunsQuickSummary.uniqueIssuesCount}
+                          {runsQuickSummary.uniqueIssuesCount}
                         </strong>
                       </span>
                       <span>
                         <T>Success rate</T>:{" "}
                         <strong className="font-mono text-success">
-                          {allRunsQuickSummary.successRate !== null
-                            ? `${allRunsQuickSummary.successRate.toFixed(1)}%`
+                          {runsQuickSummary.successRate !== null
+                            ? `${runsQuickSummary.successRate.toFixed(1)}%`
                             : "-"}
                         </strong>
                       </span>
                       <span>
                         <T>Completion</T>:{" "}
                         <strong className="font-mono text-foreground">
-                          {allRunsQuickSummary.completionRate !== null
-                            ? `${allRunsQuickSummary.completionRate.toFixed(1)}%`
+                          {runsQuickSummary.completionRate !== null
+                            ? `${runsQuickSummary.completionRate.toFixed(1)}%`
                             : "-"}
                         </strong>
                       </span>
                       <span>
                         <T>Avg time</T>:{" "}
                         <strong className="font-mono text-foreground">
-                          {formatCompactDuration(allRunsQuickSummary.avgDurationMs)}
+                          {formatCompactDuration(runsQuickSummary.avgDurationMs)}
                         </strong>
                       </span>
                       <span>
                         <T>Saved</T>:{" "}
                         <strong className="font-mono text-primary">
-                          ≈ {allRunsQuickSummary.estimatedHoursSaved.toFixed(1)}h
+                          ≈ {runsQuickSummary.estimatedHoursSaved.toFixed(1)}h
                         </strong>
                       </span>
                     </div>
@@ -1650,202 +1719,233 @@ export function IssueAutomationPage() {
 
               {/* Independent Scrollable Run Rows */}
               <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-16 sm:px-7">
-                {filteredGroups.length === 0 ? (
+                {sections.length === 0 ? (
                   <Empty size="compact" className="my-12">
                     <EmptyHeader>
                       <EmptyMedia variant="icon">
                         <BotIcon />
                       </EmptyMedia>
                       <EmptyTitle>
-                        <T>No automation runs</T>
+                        {taskGroups.length ? gt("No results found.") : <T>No automation runs</T>}
                       </EmptyTitle>
-                      <EmptyDescription>
-                        <T>
-                          Select any issue in the Issues view to start diagnosis, or enable an
-                          unattended polling rule.
-                        </T>
-                      </EmptyDescription>
+                      {taskGroups.length === 0 && (
+                        <EmptyDescription>
+                          <T>
+                            Select any issue in the Issues view to start diagnosis, or enable an
+                            unattended polling rule.
+                          </T>
+                        </EmptyDescription>
+                      )}
                     </EmptyHeader>
                   </Empty>
                 ) : (
-                  <div className="flex flex-col gap-0.5">
-                    {filteredGroups.map(({ key, latest: task, attempts }) => {
-                      const selected = inspectorActive && activeTask?.id === task.id;
-                      const repoTitle =
-                        envProjects.find((p) => p.id === task.targetProjectId)?.title ?? null;
-                      const hasHistory = attempts.length > 1;
-                      const canCancel = isTaskCancellable(task);
-                      return (
-                        <Collapsible key={key}>
-                          <div
-                            className={cn(
-                              "flex items-center gap-2 rounded-md px-3 py-1 transition-colors",
-                              selected ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
-                            )}
-                          >
-                            <button
-                              type="button"
-                              aria-current={selected ? "true" : undefined}
-                              onClick={() => selectRun(task)}
-                              className={cn(PULL_REQUEST_ROW_CLASS, "min-w-0 flex-1 py-2")}
-                            >
-                              <TaskStageGlyph stage={task.stage} />
-                              <PullRequestRowLines
-                                number={
-                                  <span className={PULL_REQUEST_ROW_NUMBER_CLASS}>
-                                    {formatIssueNumber(task.displayKey, task.issueKey)}
-                                  </span>
-                                }
-                                title={cleanIssueText(task.issueTitle)}
-                                signals={
-                                  <>
-                                    <SeverityIndicator severity={task.severity} />
-                                    <StageBadge stage={task.stage} task={task} />
-                                    {task.commentSyncedAt ? (
-                                      <Badge variant="outline" size="sm">
-                                        <T>Synced</T>
-                                      </Badge>
-                                    ) : null}
-                                  </>
-                                }
-                                meta={
-                                  <PullRequestMetaLine className="min-w-0 truncate">
-                                    <span className="truncate">{task.scopeName}</span>
-                                    {repoTitle ? (
-                                      <span className="inline-flex shrink-0 items-center gap-1">
-                                        <FolderGit2Icon className="size-3" />
-                                        {repoTitle}
-                                      </span>
-                                    ) : null}
-                                    <span className="truncate font-mono">
-                                      {task.assignedModelLabel}
-                                    </span>
-                                    {task.worktreeBranch ? (
-                                      <span className="inline-flex shrink-0 items-center gap-1 font-mono">
-                                        <GitBranchIcon className="size-3" />
-                                        {task.worktreeBranch}
-                                      </span>
-                                    ) : null}
-                                  </PullRequestMetaLine>
-                                }
-                              />
-                            </button>
-
-                            <div className="flex shrink-0 items-center gap-3 pl-2">
-                              {hasHistory ? (
-                                <CollapsibleTrigger
-                                  render={<Button variant="ghost-muted" size="xs" />}
-                                >
-                                  <ChevronDownIcon className="size-3.5" />
-                                  {gt("Execution history · {count} runs", {
-                                    count: attempts.length,
-                                  })}
-                                </CollapsibleTrigger>
-                              ) : null}
-                              <div className="flex min-w-16 items-center justify-end">
-                                <TaskDurationBadge task={task} environmentId={environmentId} />
-                              </div>
-                              <span className="hidden w-16 shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground tabular-nums sm:inline-block">
-                                <RelativeTime timestamp={task.updatedAt} />
-                              </span>
-                              <div className="flex w-22 shrink-0 items-center justify-end">
-                                {task.repairOfTaskId !== undefined ? (
-                                  <Button
-                                    size="xs"
-                                    variant="outline"
-                                    onClick={() => selectRun(task)}
-                                  >
-                                    {task.stage === "needs_human" ? (
-                                      <T>Review repair</T>
-                                    ) : isStageActive(task.stage) ? (
-                                      <T>View progress</T>
-                                    ) : (
-                                      <T>View repair</T>
-                                    )}
-                                  </Button>
-                                ) : canCancel && environmentId ? (
-                                  <Button
-                                    size="xs"
-                                    variant="ghost-destructive"
-                                    className="shrink-0"
-                                    onClick={() => void handleCancelTask(task.id)}
-                                  >
-                                    <XIcon className="size-3.5" />
-                                    {task.stage === "cancelling" ? (
-                                      <T>Retry cancellation</T>
-                                    ) : (
-                                      <T>Cancel</T>
-                                    )}
-                                  </Button>
-                                ) : supportsRetry &&
-                                  task.stage === "cancelled" &&
-                                  task.actionMode === "diagnose_only" ? (
-                                  <Button
-                                    size="xs"
-                                    variant="outline"
-                                    className="shrink-0"
-                                    disabled={dispatching}
-                                    onClick={() => void handleRunFromTask(task, "retry")}
-                                  >
-                                    <PlayIcon className="size-3.5" />
-                                    <T>Run diagnosis again</T>
-                                  </Button>
-                                ) : task.stage === "completed" &&
-                                  task.actionMode === "diagnose_only" &&
-                                  task.diagnosisReport ? (
-                                  <Button
-                                    size="xs"
-                                    variant="outline"
-                                    onClick={() => selectRun(task)}
-                                  >
-                                    <T>View diagnosis</T>
-                                  </Button>
-                                ) : task.primaryThreadId ? (
-                                  <Button
-                                    size="xs"
-                                    variant="outline"
-                                    className="shrink-0"
-                                    onClick={() => openThread(task.primaryThreadId!)}
-                                  >
-                                    <MessageSquareIcon className="size-3.5" />
-                                    <T>Open Thread</T>
-                                  </Button>
-                                ) : null}
-                              </div>
-                            </div>
-                          </div>
-                          {hasHistory ? (
-                            <CollapsiblePanel animate={false}>
-                              <div className="my-1 ms-5 flex flex-col gap-1 border-s border-border/60 ps-3">
-                                {attempts.map((attempt, index) => (
+                  <div className="flex flex-col gap-2">
+                    {sections.map((section) => (
+                      <Collapsible key={section.key} defaultOpen>
+                        <h2>
+                          <CollapsibleTrigger className="flex w-full items-center gap-2 border-b border-border/50 px-1 py-2 text-left text-sm font-medium hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-panel-open:[&_svg]:rotate-90">
+                            <ChevronRightIcon
+                              aria-hidden
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                            />
+                            <span className="truncate">{section.name}</span>
+                            <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
+                              {gt("{count, plural, one {{count} item} other {{count} items}}", {
+                                count: section.groups.length,
+                              })}
+                            </span>
+                          </CollapsibleTrigger>
+                        </h2>
+                        <CollapsiblePanel animate={false}>
+                          <div className="flex flex-col gap-0.5">
+                            {section.groups.map(({ key, latest: task, attempts }) => {
+                              const selected = inspectorActive && activeTask?.id === task.id;
+                              const repoTitle =
+                                envProjects.find((p) => p.id === task.targetProjectId)?.title ??
+                                null;
+                              const hasHistory = attempts.length > 1;
+                              const canCancel = isTaskCancellable(task);
+                              return (
+                                <Collapsible key={key}>
                                   <div
-                                    key={attempt.id}
-                                    className="flex flex-wrap items-center gap-2 py-1 pe-3 text-xs"
+                                    className={cn(
+                                      "flex items-center gap-2 rounded-md px-3 py-1 transition-colors",
+                                      selected
+                                        ? "bg-accent text-accent-foreground"
+                                        : "hover:bg-accent/60",
+                                    )}
                                   >
-                                    <span className="text-muted-foreground">
-                                      {gt("Run {number}", { number: attempts.length - index })}
-                                    </span>
-                                    <StageBadge stage={attempt.stage} task={attempt} />
-                                    <RelativeTime timestamp={attempt.createdAt} />
-                                    <Button
-                                      size="xs"
-                                      variant="ghost-muted"
-                                      onClick={() => selectRun(attempt)}
+                                    <button
+                                      type="button"
+                                      aria-current={selected ? "true" : undefined}
+                                      onClick={() => selectRun(task)}
+                                      className={cn(PULL_REQUEST_ROW_CLASS, "min-w-0 flex-1 py-2")}
                                     >
-                                      {attempt.diagnosisReport !== null ? (
-                                        <T>View result</T>
-                                      ) : (
-                                        <T>View logs</T>
-                                      )}
-                                    </Button>
+                                      <TaskStageGlyph stage={task.stage} />
+                                      <PullRequestRowLines
+                                        number={
+                                          <span className={PULL_REQUEST_ROW_NUMBER_CLASS}>
+                                            {formatIssueNumber(task.displayKey, task.issueKey)}
+                                          </span>
+                                        }
+                                        title={cleanIssueText(task.issueTitle)}
+                                        signals={
+                                          <>
+                                            <SeverityIndicator severity={task.severity} />
+                                            <StageBadge stage={task.stage} task={task} />
+                                            {task.commentSyncedAt ? (
+                                              <Badge variant="outline" size="sm">
+                                                <T>Synced</T>
+                                              </Badge>
+                                            ) : null}
+                                          </>
+                                        }
+                                        meta={
+                                          <PullRequestMetaLine className="min-w-0 truncate">
+                                            {repoTitle ? (
+                                              <span className="inline-flex shrink-0 items-center gap-1">
+                                                <FolderGit2Icon className="size-3" />
+                                                {repoTitle}
+                                              </span>
+                                            ) : null}
+                                            <span className="truncate font-mono">
+                                              {task.assignedModelLabel}
+                                            </span>
+                                            {task.worktreeBranch ? (
+                                              <span className="inline-flex shrink-0 items-center gap-1 font-mono">
+                                                <GitBranchIcon className="size-3" />
+                                                {task.worktreeBranch}
+                                              </span>
+                                            ) : null}
+                                          </PullRequestMetaLine>
+                                        }
+                                      />
+                                    </button>
+
+                                    <div className="flex shrink-0 items-center gap-3 pl-2">
+                                      {hasHistory ? (
+                                        <CollapsibleTrigger
+                                          render={<Button variant="ghost-muted" size="xs" />}
+                                        >
+                                          <ChevronDownIcon className="size-3.5" />
+                                          {gt("Execution history · {count} runs", {
+                                            count: attempts.length,
+                                          })}
+                                        </CollapsibleTrigger>
+                                      ) : null}
+                                      <div className="flex min-w-16 items-center justify-end">
+                                        <TaskDurationBadge
+                                          task={task}
+                                          environmentId={environmentId}
+                                        />
+                                      </div>
+                                      <span className="hidden w-16 shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground tabular-nums sm:inline-block">
+                                        <RelativeTime timestamp={task.updatedAt} />
+                                      </span>
+                                      <div className="flex w-22 shrink-0 items-center justify-end">
+                                        {task.repairOfTaskId !== undefined ? (
+                                          <Button
+                                            size="xs"
+                                            variant="outline"
+                                            onClick={() => selectRun(task)}
+                                          >
+                                            {task.stage === "needs_human" ? (
+                                              <T>Review repair</T>
+                                            ) : isStageActive(task.stage) ? (
+                                              <T>View progress</T>
+                                            ) : (
+                                              <T>View repair</T>
+                                            )}
+                                          </Button>
+                                        ) : canCancel && environmentId ? (
+                                          <Button
+                                            size="xs"
+                                            variant="ghost-destructive"
+                                            className="shrink-0"
+                                            onClick={() => void handleCancelTask(task.id)}
+                                          >
+                                            <XIcon className="size-3.5" />
+                                            {task.stage === "cancelling" ? (
+                                              <T>Retry cancellation</T>
+                                            ) : (
+                                              <T>Cancel</T>
+                                            )}
+                                          </Button>
+                                        ) : supportsRetry &&
+                                          task.stage === "cancelled" &&
+                                          task.actionMode === "diagnose_only" ? (
+                                          <Button
+                                            size="xs"
+                                            variant="outline"
+                                            className="shrink-0"
+                                            disabled={dispatching}
+                                            onClick={() => void handleRunFromTask(task, "retry")}
+                                          >
+                                            <PlayIcon className="size-3.5" />
+                                            <T>Run diagnosis again</T>
+                                          </Button>
+                                        ) : task.stage === "completed" &&
+                                          task.actionMode === "diagnose_only" &&
+                                          task.diagnosisReport ? (
+                                          <Button
+                                            size="xs"
+                                            variant="outline"
+                                            onClick={() => selectRun(task)}
+                                          >
+                                            <T>View diagnosis</T>
+                                          </Button>
+                                        ) : task.primaryThreadId ? (
+                                          <Button
+                                            size="xs"
+                                            variant="outline"
+                                            className="shrink-0"
+                                            onClick={() => openThread(task.primaryThreadId!)}
+                                          >
+                                            <MessageSquareIcon className="size-3.5" />
+                                            <T>Open Thread</T>
+                                          </Button>
+                                        ) : null}
+                                      </div>
+                                    </div>
                                   </div>
-                                ))}
-                              </div>
-                            </CollapsiblePanel>
-                          ) : null}
-                        </Collapsible>
-                      );
-                    })}
+                                  {hasHistory ? (
+                                    <CollapsiblePanel animate={false}>
+                                      <div className="my-1 ms-5 flex flex-col gap-1 border-s border-border/60 ps-3">
+                                        {attempts.map((attempt, index) => (
+                                          <div
+                                            key={attempt.id}
+                                            className="flex flex-wrap items-center gap-2 py-1 pe-3 text-xs"
+                                          >
+                                            <span className="text-muted-foreground">
+                                              {gt("Run {number}", {
+                                                number: attempts.length - index,
+                                              })}
+                                            </span>
+                                            <StageBadge stage={attempt.stage} task={attempt} />
+                                            <RelativeTime timestamp={attempt.createdAt} />
+                                            <Button
+                                              size="xs"
+                                              variant="ghost-muted"
+                                              onClick={() => selectRun(attempt)}
+                                            >
+                                              {attempt.diagnosisReport !== null ? (
+                                                <T>View result</T>
+                                              ) : (
+                                                <T>View logs</T>
+                                              )}
+                                            </Button>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </CollapsiblePanel>
+                                  ) : null}
+                                </Collapsible>
+                              );
+                            })}
+                          </div>
+                        </CollapsiblePanel>
+                      </Collapsible>
+                    ))}
                   </div>
                 )}
               </div>

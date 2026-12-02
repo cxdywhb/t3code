@@ -168,6 +168,27 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
         createdAt: updatedAt,
         diagnosisReport: "Diagnosis result",
       },
+      {
+        ...previous,
+        id: IssueAutomationTaskId.make("web-diagnosis"),
+        scopeId: "7",
+        scopeName: "Storefront",
+        issueKey: "313",
+        displayKey: "#313",
+        updatedAt: "2026-11-25T00:00:00.000Z",
+        issueTitle: "Checkout diagnosis",
+        stage: "failed",
+      },
+      {
+        ...previous,
+        id: IssueAutomationTaskId.make("store-search"),
+        scopeId: "7",
+        scopeName: "Storefront",
+        issueKey: "314",
+        displayKey: "#314",
+        issueTitle: "Catalog search",
+        stage: "paused",
+      },
     ],
     activeRunCount: 0,
   };
@@ -341,6 +362,37 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   expect(dispatch).not.toHaveBeenCalled();
 
   await page.getByRole("button", { name: /^Runs/ }).click();
+  const projectFilter = page.getByRole("combobox", { name: "Project scope" });
+  const storefront = page.getByRole("button", { name: "Storefront 2 items" });
+  const mobile = page.getByRole("button", { name: "Mobile app 1 item" });
+  await expect.element(storefront).toBeVisible();
+  expect(storefront.element().compareDocumentPosition(mobile.element())).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  await expect.element(mobile).toHaveAttribute("aria-expanded", "true");
+  await mobile.click();
+  await expect.element(page.getByText("Pairing diagnosis")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Checkout diagnosis")).toBeVisible();
+  await mobile.click();
+  const runSearch = page.getByRole("searchbox", { name: "Search automation runs" });
+  await runSearch.fill("Checkout");
+  await expect.element(page.getByRole("button", { name: "Storefront 1 item" })).toBeVisible();
+  await expect.element(mobile).not.toBeInTheDocument();
+  await runSearch.fill("");
+  await expect.element(storefront).toBeVisible();
+  await page.getByRole("button", { name: /^Failed/ }).click();
+  await expect.element(page.getByRole("button", { name: "Storefront 1 item" })).toBeVisible();
+  await expect.element(mobile).not.toBeInTheDocument();
+  await page.getByRole("button", { name: /^All 3$/ }).click();
+  await expect.element(page.getByText("Checkout diagnosis")).toBeVisible();
+  await projectFilter.click();
+  await page.getByRole("option", { name: "Mobile app" }).click();
+  await expect.element(page.getByText("Checkout diagnosis")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Pairing diagnosis")).toBeVisible();
+  await projectFilter.click();
+  await page.getByRole("option", { name: "All projects" }).click();
+  await expect.element(page.getByText("Checkout diagnosis")).toBeVisible();
+
   await expect.element(page.getByText("Pairing diagnosis")).toBeVisible();
   expect(page.getByText("Pairing diagnosis").all()).toHaveLength(1);
   const history = page.getByRole("button", { name: "Execution history · 2 runs" });
