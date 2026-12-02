@@ -57,6 +57,7 @@ import {
   useServerConfigs,
 } from "../state/entities";
 import {
+  readEnvironment,
   useConnectedEnvironmentIds,
   useEnvironmentIdentities,
   usePrimaryEnvironmentId,
@@ -66,7 +67,8 @@ import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
-import { readLocalApi } from "../localApi";
+import { createLocalApi, readLocalApi } from "../localApi";
+import { dismissContextMenu } from "../contextMenuFallback";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
@@ -1497,5 +1499,179 @@ describe("sidebar thread card layout", () => {
       await userEvent.hover(card);
       expect(overflowingParts(card), `${state} hovered`).toEqual([]);
     }
+  });
+});
+
+describe("sidebar project rename", () => {
+  function setupProjectRenameMocks(
+    stack: DisposableStack,
+    projects: Project[],
+    options: { readonly boringSidebar?: boolean } = {},
+  ) {
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      boringSidebarEnabled: options.boringSidebar ?? false,
+    });
+    const updateProject = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    vi.mocked(useProjects).mockReturnValue(projects);
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: null,
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    vi.mocked(readEnvironmentScope).mockReturnValue(true);
+    vi.mocked(readLocalApi).mockReturnValue(createLocalApi());
+    vi.mocked(useOrchestrationCommand).mockReturnValue(updateProject as never);
+    vi.mocked(readEnvironment).mockImplementation((environmentId) =>
+      projects.some((entry) => entry.environmentId === environmentId)
+        ? ({
+            connection: { phase: "connected" },
+            serverConfig: { environment: { capabilities: {} }, availableEditors: [] },
+          } as never)
+        : null,
+    );
+    stack.defer(() => {
+      dismissContextMenu(false);
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useThreadRouteTarget).mockReset();
+      vi.mocked(useHandleNewThread).mockReset();
+      vi.mocked(readEnvironmentScope).mockReset();
+      vi.mocked(readLocalApi).mockReset();
+      vi.mocked(useOrchestrationCommand).mockReset();
+      vi.mocked(readEnvironment).mockReset();
+    });
+    return { updateProject };
+  }
+
+  it("renames a project from the project scope dropdown context menu", async () => {
+    using stack = new DisposableStack();
+    const targetProject = project("my-project");
+    const { updateProject } = setupProjectRenameMocks(stack, [targetProject]);
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    await userEvent.click(screen.getByLabelText("Projects"));
+    const projectOption = page.getByRole("option", { name: "my-project" });
+    await expect.element(projectOption).toBeVisible();
+    await userEvent.click(projectOption, { button: "right" });
+
+    const renameMenuItem = page.getByRole("menuitem", { name: "Rename project" });
+    await expect.element(renameMenuItem).toBeVisible();
+    await userEvent.click(renameMenuItem);
+
+    const dialog = page.getByRole("dialog", { name: "Rename project" });
+    await expect.element(dialog).toBeVisible();
+    const input = dialog.getByRole("textbox", { name: "Name" });
+    await expect.element(input).toHaveValue("my-project");
+
+    await userEvent.fill(input, "   ");
+    await expect.element(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(updateProject).not.toHaveBeenCalled();
+
+    await userEvent.fill(input, "  Renamed Project  ");
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+
+    await vi.waitFor(() =>
+      expect(updateProject).toHaveBeenCalledWith({
+        environmentId: targetProject.environmentId,
+        input: {
+          projectId: targetProject.id,
+          title: "Renamed Project",
+        },
+      }),
+    );
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+
+  it("keeps the project scope dropdown open when keyboard-opened context menu is dismissed", async () => {
+    using stack = new DisposableStack();
+    const targetProject = project("keyboard-project");
+    setupProjectRenameMocks(stack, [targetProject]);
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    await userEvent.click(screen.getByLabelText("Projects"));
+    const searchInput = page.getByRole("combobox", { name: "Search projects" });
+    await expect.element(searchInput).toBeVisible();
+    await expect.element(searchInput).toHaveFocus();
+    const projectOption = page.getByRole("option", { name: "keyboard-project" });
+    for (let i = 0; i < 3; i += 1) {
+      if (projectOption.element().hasAttribute("data-highlighted")) break;
+      await userEvent.keyboard("{ArrowDown}");
+    }
+    await expect.element(projectOption).toHaveAttribute("data-highlighted", "");
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+
+    const contextMenu = page.getByRole("menu");
+    await expect.element(contextMenu).toBeVisible();
+    await expect
+      .element(contextMenu.getByRole("menuitem", { name: "Rename project" }))
+      .toBeVisible();
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(contextMenu).not.toBeInTheDocument();
+    await expect.element(page.getByRole("option", { name: "keyboard-project" })).toBeVisible();
+  });
+
+  it("renames a project from the sidebar folder header context menu", async () => {
+    using stack = new DisposableStack();
+    const targetProject = project("folder-project");
+    const { updateProject } = setupProjectRenameMocks(stack, [targetProject], {
+      boringSidebar: true,
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    const folder = screen.getByTestId("sidebar-project-folder");
+    await expect.element(folder).toBeVisible();
+    await userEvent.click(folder.getByRole("button", { name: "folder-project", exact: true }), {
+      button: "right",
+    });
+
+    const renameMenuItem = page.getByRole("menuitem", { name: "Rename project" });
+    await expect.element(renameMenuItem).toBeVisible();
+    await userEvent.click(renameMenuItem);
+
+    const dialog = page.getByRole("dialog", { name: "Rename project" });
+    await expect.element(dialog).toBeVisible();
+    const input = dialog.getByRole("textbox", { name: "Name" });
+    await userEvent.fill(input, "Folder Renamed");
+    await userEvent.keyboard("{Enter}");
+
+    await vi.waitFor(() =>
+      expect(updateProject).toHaveBeenCalledWith({
+        environmentId: targetProject.environmentId,
+        input: {
+          projectId: targetProject.id,
+          title: "Folder Renamed",
+        },
+      }),
+    );
+    await expect.element(dialog).not.toBeInTheDocument();
   });
 });

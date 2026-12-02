@@ -111,6 +111,9 @@ import {
 import { isModelPickerOpen } from "../modelPickerVisibility";
 import { isMacPlatform } from "~/lib/utils";
 import { readLocalApi } from "../localApi";
+import { isContextMenuOpen } from "../contextMenuFallback";
+import { contextMenuSourceOf } from "../contextMenuSource";
+import { RenameProjectDialog } from "./RenameProjectDialog";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
@@ -1126,6 +1129,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : null;
   const [renamingTitle, setRenamingTitle] = useState("");
   const renamingOriginalTitleRef = useRef("");
+  const [renamingProject, setRenamingProject] = useState<{
+    readonly projectKey: string;
+    readonly session: number;
+  } | null>(null);
+  const renamingProjectGroup =
+    renamingProject !== null
+      ? (projectGroups.find((group) => group.projectKey === renamingProject.projectKey) ?? null)
+      : null;
+  if (renamingProject !== null && renamingProjectGroup === null) {
+    setRenamingProject(null);
+  }
   const settlingThreadKeysRef = useRef(new Set<string>());
   const threadListRef = useRef<HTMLUListElement | null>(null);
   const searchResultsListRef = useRef<HTMLUListElement | null>(null);
@@ -1358,7 +1372,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     reportFailure: false,
   });
   const removeProjectMembers = useRemoveProjectMembers();
-  const handleProjectFolderContextMenu = useStableCallback(
+  const handleProjectContextMenu = useStableCallback(
     (
       group: SidebarProjectSnapshot,
       position: { x: number; y: number },
@@ -1375,7 +1389,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         readEnvironmentScope(localProject.environmentId, AuthOrchestrationOperateScope)
           ? localProject
           : null;
-      const canRemoveProject = group.memberProjects.every((member) =>
+      const canOperateProject = group.memberProjects.every((member) =>
         readEnvironmentScope(member.environmentId, AuthOrchestrationOperateScope),
       );
       void (async () => {
@@ -1383,6 +1397,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           api.contextMenu.show(
             [
               { id: "new-thread", label: gt`New thread` },
+              ...(canOperateProject
+                ? [{ id: "rename", label: gt`Rename project`, icon: "pencil" } as const]
+                : []),
               { id: "copy-path", label: gt`Copy path` },
               ...(folderTarget
                 ? [{ id: "open-folder", label: gt`Show in folder`, icon: "folder" } as const]
@@ -1395,7 +1412,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   ]
                 : []),
               { id: "project-settings", label: gt`Project settings`, icon: "settings" },
-              ...(canRemoveProject
+              ...(canOperateProject
                 ? [
                     {
                       id: "remove-project",
@@ -1411,12 +1428,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         if (clicked._tag === "Failure") return;
         switch (clicked.value) {
           case "new-thread":
+            dispatchProjectScopeMenu({ type: "open-changed", open: false });
             startThreadInProjectFolder(group);
             return;
+          case "rename":
+            if (canOperateProject) {
+              dispatchProjectScopeMenu({ type: "open-changed", open: false });
+              setRenamingProject((current) => ({
+                projectKey: group.projectKey,
+                session: (current?.session ?? 0) + 1,
+              }));
+            }
+            return;
           case "copy-path":
+            dispatchProjectScopeMenu({ type: "open-changed", open: false });
             copyPathToClipboard(group.workspaceRoot, { path: group.workspaceRoot });
             return;
           case "open-folder":
+            dispatchProjectScopeMenu({ type: "open-changed", open: false });
             if (folderTarget) {
               const result = await openLocalProjectFolder({
                 environmentId: folderTarget.environmentId,
@@ -1437,7 +1466,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             setProjectGroupPinned(group, clicked.value === "pin");
             return;
           case "remove-project":
-            if (canRemoveProject) {
+            dispatchProjectScopeMenu({ type: "open-changed", open: false });
+            if (canOperateProject) {
               const allMembers = projectGroups.find(
                 (projectGroup) => projectGroup.projectKey === group.projectKey,
               )?.memberProjects;
@@ -1445,6 +1475,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             }
             return;
           case "project-settings":
+            dispatchProjectScopeMenu({ type: "project-settings-opened" });
             openProjectSettings(group);
             return;
         }
@@ -3276,6 +3307,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   open={projectScopeMenuState.open}
                   onOpenChange={(open, eventDetails) => {
                     if (eventDetails.isCanceled) return;
+                    if (!open && isContextMenuOpen()) {
+                      eventDetails.cancel();
+                      return;
+                    }
                     if (open) suppressNextScopeChangeRef.current = false;
                     dispatchProjectScopeMenu({ type: "open-changed", open });
                   }}
@@ -3360,7 +3395,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     align="start"
                     collisionAvoidance={{ side: "flip", align: "shift" }}
                     className="w-[min(18rem,var(--available-width))] overflow-hidden"
-                    finalFocus={(closeType) => closeType === "keyboard"}
+                    finalFocus={(closeType) => closeType === "keyboard" && renamingProject === null}
                     render={<TooltipScrollDismissArea holdPositionOnExit />}
                   >
                     <ComboboxSearchInput
@@ -3401,7 +3436,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         ) {
                           return;
                         }
-                        if (project) handleProjectSettings(event, project);
+                        if (!project) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        suppressNextScopeChangeRef.current = true;
+                        const highlighted = event.currentTarget
+                          .closest('[data-slot="combobox-popup"]')
+                          ?.querySelector<HTMLElement>(
+                            '[data-slot="combobox-item"][data-highlighted]',
+                          );
+                        const rect = (highlighted ?? event.currentTarget).getBoundingClientRect();
+                        handleProjectContextMenu(
+                          project,
+                          { x: rect.left + Math.min(rect.width / 2, 24), y: rect.bottom },
+                          "keyboard",
+                        );
                       }}
                       onChange={(event) =>
                         dispatchProjectScopeMenu({
@@ -3438,7 +3487,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             // The icon badge marks selection; Base UI's single value would shade one row.
                             data-selected={undefined}
                             onContextMenu={(event) => {
-                              if (project) handleProjectSettings(event, project);
+                              if (!project) return;
+                              event.preventDefault();
+                              event.stopPropagation();
+                              suppressNextScopeChangeRef.current = true;
+                              handleProjectContextMenu(
+                                project,
+                                { x: event.clientX, y: event.clientY },
+                                contextMenuSourceOf(event),
+                              );
                             }}
                           >
                             <ProjectScopeRowIcon isSelected={isSelected}>
@@ -3829,7 +3886,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               hiddenThreads={folder.hiddenThreads}
                               onToggle={toggleProjectFolder}
                               onNewThread={startThreadInProjectFolder}
-                              onContextMenu={handleProjectFolderContextMenu}
+                              onContextMenu={handleProjectContextMenu}
                             />,
                           );
                           for (const thread of folder.threads) {
@@ -4019,6 +4076,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         </SidebarGroup>
       </SidebarContent>
       <SidebarChromeFooter />
+      <RenameProjectDialog
+        group={renamingProjectGroup}
+        session={renamingProject?.session ?? 0}
+        onOpenChange={(open) => {
+          if (!open) setRenamingProject(null);
+        }}
+      />
     </SidebarFolderDrop>
   );
 }
