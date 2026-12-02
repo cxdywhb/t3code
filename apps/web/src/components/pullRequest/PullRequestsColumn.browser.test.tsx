@@ -1,3 +1,4 @@
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { createRef, type RefObject, useState } from "react";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -13,6 +14,9 @@ const prPageState = vi.hoisted(() => ({
         label: "Local",
         connection: { phase: "connected" },
         serverConfig: {
+          get settings() {
+            return DEFAULT_SERVER_SETTINGS;
+          },
           environment: { capabilities: { pullRequests: true }, platform: { machine: "linux" } },
         },
       },
@@ -388,7 +392,7 @@ describe("PullRequestFiltersMenu keyboard focus", () => {
       { router: false },
     );
 
-    const filtersButton = screen.getByRole("button", { name: "Filters" });
+    const filtersButton = screen.getByRole("button", { name: /^Filters(?: \d+)?$/ });
     filtersButton.element().focus();
     await expect.element(filtersButton).toHaveFocus();
     await userEvent.keyboard("{Enter}");

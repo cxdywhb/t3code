@@ -5976,7 +5976,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           },
         });
         yield* Effect.addFinalizer(() => mcpSessions.clear(threadId));
-        const server = "t3-code-thread_opencode2-adapter";
+        const server = "t3-code-c26f2f1fb6fbbcc2";
         const stalled = yield* Deferred.make<void>();
         const prompts: unknown[] = [];
         const warnings: unknown[] = [];
@@ -6068,7 +6068,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           },
         });
         yield* Effect.addFinalizer(() => mcpSessions.clear(threadId));
-        const server = "t3-code-thread_opencode2-adapter";
+        const server = "t3-code-c26f2f1fb6fbbcc2";
         const add = (name: string) => [
           out("mcp.add", { server: name, "location[directory]": WORK, config: "<any>" }),
           reply("mcp.add", null),

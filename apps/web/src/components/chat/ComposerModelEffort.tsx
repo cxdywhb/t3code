@@ -30,7 +30,7 @@ import {
 } from "./ComposerControl";
 import { ComposerEffortSlider } from "./ComposerEffortSlider";
 import { ComposerPermissionsSection, type RuntimeModeOption } from "./ComposerFooterControls";
-import { composerFloatingLayerProps, focusRequestedPermission } from "./composerEventScope";
+import { composerFloatingLayerProps, focusCheckedPermission } from "./composerEventScope";
 import { resolveRuntimeModeOption } from "./runtimeModeConfig";
 import { EffortGlyph, FastBolt, resolveEffortGlyph } from "./EffortGlyph";
 import {
@@ -769,6 +769,7 @@ export function ComposerPickerFooter(props: {
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const [menuOpen, setMenuOpen] = useState(false);
   const permissionTriggerRef = useRef<HTMLButtonElement>(null);
   const current =
     props.runtimeModeOptions.find((option) => option.mode === props.runtimeMode) ??
@@ -786,9 +787,11 @@ export function ComposerPickerFooter(props: {
         {props.traits ? <CyberAccessControl traits={props.traits} /> : null}
         <Menu
           modal={false}
-          onOpenChangeComplete={(open) =>
-            focusRequestedPermission(open, permissionTriggerRef.current)
-          }
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          onOpenChangeComplete={(open) => {
+            if (open) focusCheckedPermission(permissionTriggerRef.current);
+          }}
         >
           <MenuTrigger
             render={
@@ -808,7 +811,30 @@ export function ComposerPickerFooter(props: {
             {current.label}
             <ChevronUpIcon aria-hidden="true" className="size-3 group-aria-expanded:rotate-180" />
           </MenuTrigger>
-          <MenuPopup side="top" align="end" width="content" {...composerFloatingLayerProps}>
+          <MenuPopup
+            side="top"
+            align="end"
+            width="content"
+            {...composerFloatingLayerProps}
+            onBlur={(event) => {
+              // Base UI skips focus-out dismissal when focus returns to the pre-open trigger.
+              if (
+                event.relatedTarget instanceof Node &&
+                !event.currentTarget.contains(event.relatedTarget) &&
+                !permissionTriggerRef.current?.contains(event.relatedTarget)
+              ) {
+                setMenuOpen(false);
+              }
+            }}
+            onKeyDown={(event) => {
+              const modified = event.shiftKey || event.altKey || event.ctrlKey || event.metaKey;
+              if (event.key !== "Tab" || modified) return;
+              // Tab past the last footer item hits the popover's guard and focuses its trigger.
+              event.preventDefault();
+              setMenuOpen(false);
+              permissionTriggerRef.current?.focus();
+            }}
+          >
             <ComposerPermissionsSection
               runtimeMode={props.runtimeMode}
               runtimeModeOptions={props.runtimeModeOptions}
