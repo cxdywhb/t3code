@@ -4181,7 +4181,6 @@ it.effect("publishes edits made before the restored settings watch is registered
       const service = yield* ServerSettingsModule.ServerSettingsService;
       yield* fs.symlink(target, config.settingsPath);
       yield* service.start;
-      const changes = yield* service.subscribeChanges;
 
       yield* fs.rename(active, path.join(dotfiles, "previous"));
       yield* fs.rename(restored, active);
@@ -4193,6 +4192,7 @@ it.effect("publishes edits made before the restored settings watch is registered
       yield* TestClock.adjust("1 second");
       yield* Deferred.await(registering);
       yield* service.withSettingsSnapshot(() => Effect.void);
+      const changes = yield* service.subscribeChanges;
       yield* fs.writeFileString(target, `{ "responseStreamingMode": "paragraph" }`);
       yield* Deferred.succeed(allowRegistration, undefined).pipe(
         Effect.delay(1),
@@ -4200,8 +4200,12 @@ it.effect("publishes edits made before the restored settings watch is registered
       );
       yield* TestClock.adjust("1 second");
 
-      const published = yield* changes.pipe(Stream.runHead);
-      assert.equal(Option.getOrThrow(published).responseStreamingMode, "paragraph");
+      // The directory replacement may also publish the previous contents.
+      const edited = yield* changes.pipe(
+        Stream.filter((settings) => settings.responseStreamingMode === "paragraph"),
+        Stream.runHead,
+      );
+      assert.isTrue(Option.isSome(edited));
     }).pipe(Effect.provide(settingsLayer));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
