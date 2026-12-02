@@ -116,6 +116,9 @@ import type {
 import * as PluginRegistry from "./plugin/PluginRegistry.ts";
 
 const THREAD_WAIT_TIMEOUT_MS = 25 * 60 * 1000;
+// Existing task rows store the formatted error as their only timeout marker.
+const MODEL_WAIT_TIMEOUT_DETAIL = "模型执行超时（超过 25 分钟）";
+const MODEL_WAIT_TIMEOUT_MESSAGE = `runModelTurn: ${MODEL_WAIT_TIMEOUT_DETAIL}`;
 const POLL_TICK_INTERVAL = Duration.seconds(30);
 const isIssueAutomationError = Schema.is(IssueAutomationError);
 const encoder = new TextEncoder();
@@ -827,7 +830,7 @@ const make = Effect.gen(function* () {
       if (waited.timedOut) {
         return yield* new IssueAutomationError({
           operation: "runModelTurn",
-          detail: "模型执行超时（超过 25 分钟）",
+          detail: MODEL_WAIT_TIMEOUT_DETAIL,
         });
       }
       if (
@@ -1232,7 +1235,14 @@ const make = Effect.gen(function* () {
           );
 
           // Automatic Failover to Fallback Model if primary model failed
-          if (primaryOutcome._tag === "Failure" && models.fallbackModel !== null) {
+          if (
+            primaryOutcome._tag === "Failure" &&
+            models.fallbackModel !== null &&
+            !(
+              isIssueAutomationError(primaryOutcome.failure) &&
+              primaryOutcome.failure.message === MODEL_WAIT_TIMEOUT_MESSAGE
+            )
+          ) {
             const fallbackLabel = formatModelLabel(models.fallbackModel);
             const fbTick = yield* Clock.currentTimeMillis;
             const fallbackBranch =
@@ -1624,7 +1634,6 @@ const make = Effect.gen(function* () {
 
     yield* repo.recordProfilePoll(profile.id, polledAt, null).pipe(Effect.ignore);
 
-    const existingTasks = yield* repo.listTasks(300).pipe(Effect.orElseSucceed(() => []));
     let enqueuedCount = 0;
     let skippedCount = 0;
 
@@ -1639,17 +1648,20 @@ const make = Effect.gen(function* () {
         continue;
       }
 
-      // Idempotent deduplication: skip if already active OR already processed at this updatedAt
-      const priorForIssue = existingTasks.filter(
-        (t) => t.connectorId === connector.id && t.issueKey === item.key,
-      );
-      const hasActive = priorForIssue.some(blocksNewTask);
-      const alreadyHandledVersion = priorForIssue.some(
-        (t) =>
-          (t.stage === "completed" || t.stage === "needs_human") &&
-          (t.remoteUpdatedMarker === item.updatedAt || t.commentSyncedAt !== null),
-      );
-      if (hasActive || alreadyHandledVersion) {
+      const issueTasks = repo
+        .listIssueTasks(connector.id, item.key)
+        .pipe(Effect.mapError(mapRepoErr("listIssueTasks")));
+      const blocksPoll = (task: IssueAutomationTask) => {
+        if (blocksNewTask(task)) return true;
+        const sameVersion = task.remoteUpdatedMarker === item.updatedAt;
+        if (task.stage === "failed")
+          return sameVersion && task.lastError === MODEL_WAIT_TIMEOUT_MESSAGE;
+        return (
+          (task.stage === "completed" || task.stage === "needs_human") &&
+          (sameVersion || task.commentSyncedAt !== null)
+        );
+      };
+      if ((yield* issueTasks).some(blocksPoll)) {
         skippedCount += 1;
         continue;
       }
@@ -1717,10 +1729,7 @@ const make = Effect.gen(function* () {
       const enqueued = yield* taskStarts.withPermits(1)(
         Effect.gen(function* () {
           if (pollGenerations.get(profile.id) !== generation) return false;
-          const latest = yield* repo
-            .listIssueTasks(connector.id, item.key)
-            .pipe(Effect.mapError(mapRepoErr("listIssueTasks")));
-          if (latest.some(blocksNewTask)) return false;
+          if ((yield* issueTasks).some(blocksPoll)) return false;
           yield* repo.upsertTask(task).pipe(Effect.mapError(mapRepoErr("enqueuePollTask")));
           yield* spawnTaskExecution(
             task,

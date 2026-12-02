@@ -215,6 +215,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     const newRunId = RunId.make("run:issue-2849:2");
     const repairThreadId = ThreadId.make("thread:repair-2849");
     const repairRunId = RunId.make("run:repair-2849");
+    const timeoutRunId = RunId.make("run:issue-2846:timeout");
     let repairMessageId = MessageId.make("repair-message");
     let repairBranch = "";
     const at = DateTime.makeUnsafe("2026-11-24T00:00:00Z");
@@ -347,7 +348,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         },
       ],
     });
-    const detail: PlatformIssueDetail = {
+    let detail: PlatformIssueDetail = {
       key: "2846",
       displayKey: "#2846",
       scopeId: scope.id,
@@ -476,6 +477,14 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({
         launch: (input) => {
           if (input.initialMessage) startedMessages.push(input.initialMessage);
+          if (input.initialMessage?.context?.issueAutomation?.issueKey === "#2846") {
+            const run = makeRun(timeoutRunId, input.initialMessage.messageId!, "running");
+            return Effect.succeed({
+              threadId,
+              projection: { ...projection(), runs: [run] },
+              resumed: false,
+            });
+          }
           if (input.workspaceStrategy?.type === "worktree") {
             expect(input.initialMessage?.text).toContain("New diagnosis");
             expect(input.initialMessage?.context?.issueAutomation?.mode).toBe("repair");
@@ -525,6 +534,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           }),
         waitForThread: (input) =>
           Effect.gen(function* () {
+            if (input.runId === timeoutRunId) return { threadId, run: null, timedOut: true };
             if (input.threadId === repairThreadId) {
               expect(input.runId).toBe(repairRunId);
               return { threadId: repairThreadId, run: repairRun(), timedOut: false };
@@ -697,6 +707,10 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           Effect.map(Option.getOrThrow),
         );
 
+      yield* service.saveProfile({
+        ...enable,
+        models: { ...input.models, fallbackModel: { instanceId, model: "backup" } },
+      });
       const poll = yield* service.triggerPoll({ profileId: rule.id }).pipe(Effect.forkChild);
       yield* Deferred.await(pollStarted);
       yield* service.saveProfile({ ...enable, feishuNotification: { enabled: false } });
@@ -708,6 +722,19 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         hasWebhook: true,
       });
       expect(outbound).toEqual([]);
+
+      expect(afterPoll.tasks[0]).toMatchObject({
+        stage: "failed",
+        lastError: "runModelTurn: 模型执行超时（超过 25 分钟）",
+      });
+      const pollAgain = service.triggerPoll({ profileId: rule.id });
+      expect((yield* pollAgain).enqueuedCount).toBe(0);
+      expect((yield* pollAgain).enqueuedCount).toBe(0);
+      expect(startedMessages).toHaveLength(1);
+      detail = { ...detail, updatedAt: "2026-11-25T00:00:00.000Z" };
+      expect((yield* pollAgain).enqueuedCount).toBe(1);
+      const [updatedTask] = yield* repository.listIssueTasks(connector.id, detail.key);
+      yield* whenSettled(updatedTask!.id);
 
       yield* service.saveProfile(enable);
       const run = (issueKey: string) =>
