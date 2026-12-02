@@ -71,7 +71,6 @@ import {
   WORKSPACE_TAB_PANEL_CLASS,
   WorkspacePageHeader,
   WorkspacePageTitle,
-  WorkspacePageToolbar,
 } from "~/components/WorkspacePageHeader";
 import { isElectron } from "~/env";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
@@ -1067,9 +1066,12 @@ export function IssueAutomationPage() {
           </WorkspacePageHeader>
 
           {snapshot.connectors.length > 0 ? (
-            <WorkspacePageToolbar>
+            <div className="shrink-0 border-b border-border/60 bg-background px-5 py-2 sm:px-7">
               <ToggleGroup
+                variant="segmented"
+                size="segmented"
                 className="max-w-full flex-wrap"
+                aria-label={pageTitle}
                 value={[activeTab]}
                 onValueChange={(next) => {
                   const picked = next[0] as WorkbenchTab | undefined;
@@ -1097,7 +1099,7 @@ export function IssueAutomationPage() {
                   <T>Automation</T>
                 </Toggle>
               </ToggleGroup>
-            </WorkspacePageToolbar>
+            </div>
           ) : null}
 
           {snapshot.connectors.length === 0 ? (
