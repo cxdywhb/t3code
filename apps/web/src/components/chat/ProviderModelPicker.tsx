@@ -6,7 +6,7 @@ import {
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
 import { RegistryContext } from "@effect/atom-react";
-import { T, useGT } from "gt-react";
+import { T, useGT, plural, part } from "gt-react";
 import {
   memo,
   type ReactNode,
@@ -27,7 +27,7 @@ import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ModelEsque, getDisplayModelName, getTriggerDisplayModelName } from "./providerIconUtils";
 import { shouldShowInstanceBadge, type ProviderInstanceEntry } from "../../providerInstances";
 import { ComposerControl, type ComposerControlSize } from "./ComposerControl";
-import { takeOpenTarget, useComposerMenuProps } from "./composerEventScope";
+import { markOpenToPermissions, takeOpenTarget, useComposerMenuProps } from "./composerEventScope";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -52,7 +52,7 @@ function lockBackgroundScroll(popup: HTMLElement | null) {
     return (
       target instanceof Element &&
       target.closest(
-        "[data-model-picker-content], [data-model-picker-scroll], [data-model-picker-option-menu]",
+        "[data-model-picker-content], [data-model-picker-scroll], [data-model-picker-option-menu], [data-composer-permissions]",
       )
     );
   };
@@ -172,10 +172,10 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const triggerTitle = selectedModel
     ? getTriggerDisplayModelName(selectedModel, activeEntry?.driverKind)
     : props.model === ANTIGRAVITY_DEFAULT_MODEL
-      ? gt("Choose model")
-      : props.model || gt("Choose model");
+      ? gt`Choose model`
+      : props.model || gt`Choose model`;
   const withUnavailable = (model: string, isUnavailable: boolean | undefined) =>
-    isUnavailable ? gt("{model} (Unavailable)", { model }) : model;
+    isUnavailable ? gt`${{ model }} (Unavailable)` : model;
   const triggerLabel = selectedModel
     ? withUnavailable(getDisplayModelName(selectedModel), selectedModel.isUnavailable)
     : triggerTitle;
@@ -216,9 +216,13 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       focusEffort("any");
       return;
     }
-    popupRef.current
-      ?.querySelector<HTMLButtonElement>("[data-composer-permissions-trigger]")
-      ?.click();
+    const trigger = popupRef.current?.querySelector<HTMLButtonElement>(
+      "[data-composer-permissions-trigger]",
+    );
+    if (!trigger || trigger.getAttribute("aria-expanded") === "true") return;
+    trigger.scrollIntoView({ block: "nearest" });
+    markOpenToPermissions(trigger);
+    trigger.click();
   };
 
   const handleInstanceModelChange = (instanceId: ProviderInstanceId, model: string) => {
@@ -257,19 +261,29 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   });
   const multipleLabel = selectedEntries
     ? selectedEntries.length === 0
-      ? gt("Choose models")
+      ? gt`Choose models`
       : selectedEntries.length > 2
-        ? gt("{count, plural, one {{models}, {count} more} other {{models}, {count} more}}", {
-            models: selectedEntries
-              .slice(0, 2)
-              .map((selection) => selection.label)
-              .join(", "),
-            count: selectedEntries.length - 2,
-          })
+        ? gt`${plural(
+            { count: selectedEntries.length - 2 },
+            {
+              one: part`${{
+                models: selectedEntries
+                  .slice(0, 2)
+                  .map((selection) => selection.label)
+                  .join(", "),
+              }}, ${{ count: selectedEntries.length - 2 }} more`,
+              other: part`${{
+                models: selectedEntries
+                  .slice(0, 2)
+                  .map((selection) => selection.label)
+                  .join(", "),
+              }}, ${{ count: selectedEntries.length - 2 }} more`,
+            },
+          )}`
         : selectedEntries.map((selection) => selection.label).join(", ")
     : undefined;
   const allModelNames = selectedEntries
-    ? selectedEntries.map((selection) => selection.fullLabel).join(", ") || gt("Choose models")
+    ? selectedEntries.map((selection) => selection.fullLabel).join(", ") || gt`Choose models`
     : undefined;
   const triggerTooltipContent = [
     props.triggerLabel ?? allModelNames ?? triggerLabel,
@@ -314,7 +328,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       {...(props.onOpenProviderSetup ? { onOpenProviderSetup: props.onOpenProviderSetup } : {})}
       getModelDisabledReason={(instanceId, model) =>
         props.disabled
-          ? gt("Model picker is disabled")
+          ? gt`Model picker is disabled`
           : (props.getModelDisabledReason?.(instanceId, model) ?? null)
       }
       onInstanceModelChange={handleInstanceModelChange}
@@ -450,6 +464,13 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       </PopoverTrigger>
       <PopoverPopup
         {...(props.isComposerOwned ? composerFloatingLayerProps : {})}
+        anchor={
+          props.isComposerOwned
+            ? () =>
+                triggerRef.current?.closest("[data-chat-composer-footer-controls]") ??
+                triggerRef.current
+            : undefined
+        }
         ref={(popup) => {
           popupRef.current = popup;
           const unlock = lockBackgroundScroll(popup);
@@ -480,7 +501,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         {props.effortColumn ? (
           <div
             data-model-picker-scroll
-            className="max-h-(--available-height) overflow-x-hidden overflow-y-auto overscroll-contain"
+            className="max-h-(--available-height) overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             {picker}
             <div

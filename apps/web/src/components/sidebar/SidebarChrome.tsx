@@ -5,7 +5,6 @@ import {
   ChartNoAxesColumnIcon,
   FolderGit2Icon,
   SettingsIcon,
-  ShieldCheckIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
@@ -24,7 +23,6 @@ import { primaryServerKeybindingsAtom } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { usePullRequestsSupported } from "../../state/environments";
 import { useIssueAutomationSupported } from "../../state/issueAutomation";
-import { usePrReviewSupported } from "../../state/prReview";
 import { APP_BASE_NAME } from "../../branding";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -33,6 +31,7 @@ import {
   useEnvironmentStageLabel,
 } from "../SidebarStageBackdrop";
 import { Badge } from "../ui/badge";
+import { GlobalTerminalButton } from "../terminal/GlobalTerminal";
 import { Button } from "../ui/button";
 import {
   SidebarFooter,
@@ -40,11 +39,12 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarTrigger,
-  useSidebar,
+  useSidebarMobile,
 } from "../ui/sidebar";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
+import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
@@ -81,7 +81,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
         <SidebarTrigger
           variant="ghost"
           className="relative top-auto translate-y-0"
-          aria-label={gt("Toggle main sidebar")}
+          aria-label={gt`Toggle main sidebar`}
         />
       </div>
       <div
@@ -144,7 +144,7 @@ function HistoryNavigationButton({
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const enabled = useCanNavigateHistory(direction);
   const gt = useGT();
-  const label = direction === "back" ? gt("Go back") : gt("Go forward");
+  const label = direction === "back" ? gt`Go back` : gt`Go forward`;
   const shortcutLabel = shortcutLabelForCommand(
     keybindings,
     direction === "back" ? "navigation.back" : "navigation.forward",
@@ -231,12 +231,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
   const gt = useGT();
-  const { isMobile, setOpenMobile } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebarMobile();
   const isOnUtilityPage = useLocation({
     select: (location) => isSidebarUtilityPage(location.pathname),
   });
   const pullRequestsSupported = usePullRequestsSupported();
-  const prReviewSupported = usePrReviewSupported();
   const issueAutomationSupported = useIssueAutomationSupported();
   const closeMobileSidebar = () => {
     if (isMobile) {
@@ -249,10 +248,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       to: "/pull-requests",
       search: readPullRequestListPreferences(),
     });
-  };
-  const handlePrReviewClick = () => {
-    closeMobileSidebar();
-    void navigate({ to: "/pr-review" });
   };
   const handleIssueAutomationClick = () => {
     closeMobileSidebar();
@@ -280,7 +275,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   };
 
   return (
-    <SidebarMenu className="flex-row items-center">
+    <SidebarMenu className="flex-row flex-wrap items-center">
       {isOnUtilityPage ? (
         <SidebarMenuItem className="min-w-0 flex-1">
           <SidebarMenuButton onClick={handleBackClick}>
@@ -294,42 +289,38 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         <>
           <SidebarUtilityItem
             icon={<SettingsIcon />}
-            label={gt("Settings")}
+            label={gt`Settings`}
             onClick={handleSettingsClick}
           />
           {pullRequestsSupported ? (
             <SidebarUtilityItem
               icon={<PullRequestGlyph.pullRequest />}
-              label={gt("Pull requests")}
+              label={gt`Pull requests`}
               onClick={handlePullRequestsClick}
-            />
-          ) : null}
-          {prReviewSupported ? (
-            <SidebarUtilityItem
-              icon={<ShieldCheckIcon />}
-              label={gt("PR Cross Review")}
-              onClick={handlePrReviewClick}
             />
           ) : null}
           {issueAutomationSupported ? (
             <SidebarUtilityItem
               icon={<BotIcon />}
-              label={gt("ZenTao Issue Auto-Analysis")}
+              label={gt({ context: "sidebar shortcut" })`ZenTao Issue Auto-Analysis`}
               onClick={handleIssueAutomationClick}
             />
           ) : null}
           <SidebarUtilityItem
             icon={<FolderGit2Icon />}
-            label={gt("Repositories")}
+            label={gt({ context: "sidebar shortcut" })`Repositories`}
             onClick={handleRepositoriesClick}
           />
           <SidebarUtilityItem
             icon={<ChartNoAxesColumnIcon />}
-            label={gt("Usage")}
+            label={gt`Usage`}
             onClick={handleUsageClick}
           />
         </>
       )}
+      <SidebarMenuItem className="shrink-0">
+        <GlobalTerminalButton />
+      </SidebarMenuItem>
       <SidebarThreadUndoNotice />
       <SidebarUpdatePill />
     </SidebarMenu>
@@ -339,8 +330,12 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
 export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
   return (
     <SidebarFooter>
-      <SidebarProviderUpdatePill />
-      <SidebarUpdateArchitectureWarning />
+      {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
+      <div className="-mb-1 flex flex-col gap-2 empty:hidden">
+        <SidebarHostPressureWarning />
+        <SidebarProviderUpdatePill />
+        <SidebarUpdateArchitectureWarning />
+      </div>
       <SidebarUtilityMenu />
     </SidebarFooter>
   );

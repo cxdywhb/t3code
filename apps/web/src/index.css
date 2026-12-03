@@ -2,6 +2,13 @@
 @layer theme, base, clerk, components, utilities;
 @import "tailwindcss";
 
+/* Resizing changes this value every frame. Only width consumers opt into inheriting it. */
+@property --resizable-width {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 @custom-variant dark (&:is(.dark, .dark *));
 @custom-variant light (&:not(.dark, .dark *));
 /* Window Controls Overlay: active when Electron exposes native titlebar control geometry. */
@@ -114,7 +121,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --floating-content-inset: 0.75rem;
   /* App layer order: the bottom terminal drawer (45, above the timeline minimap),
      docked sheets, then the floating preview player (47–49, see
-     previewMiniPlayerLayout.ts), then dialogs and popovers (50 and up). */
+     previewMiniPlayerLayout.ts), then dialogs and popovers (50 and up), including the
+     thread details card when it opens as a popover and the composer suggestion menu. */
   --z-sheet: 46;
   --glass-blur: 12px;
   --glass-opacity: 80%;
@@ -252,6 +260,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --color-diff-addition-foreground: var(--diff-addition-foreground);
   --color-diff-deletion-foreground: var(--diff-deletion-foreground);
   --color-info-foreground: var(--info-foreground);
+  --color-sidebar-activity-foreground: light-dark(#743da6, #cba0f6);
   --color-info: var(--info);
   --color-guest: var(--guest);
   --color-guest-foreground: var(--guest-foreground);
@@ -441,7 +450,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 }
 
-::highlight(t3-thread-find-active) {
+::highlight(t3-thread-find-active),
+::highlight(t3-preview-find-active) {
   color: var(--app-theme-search-match-active-foreground, oklch(0.216164 0.028283 77.423));
   background-color: var(
     --app-theme-search-match-active-background,
@@ -491,10 +501,6 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
     background: var(--popover) !important;
   }
-}
-
-@utility pt-empty-composer {
-  padding-top: min(14dvh, --spacing(28));
 }
 
 @utility topbar-scroll-fade {
@@ -1501,17 +1507,25 @@ html[data-theme-id] [data-chat-header] [data-toolbar-control] {
    the panel opens. They only take the themed foreground; hover and pressed
    keep the base ghost accent. The tooltip trigger's data-slot wins over the
    toggle's when the trigger renders the toggle, so match both. */
-html[data-theme-id] [data-panel-layout-controls] [data-slot="toggle"],
+html[data-theme-id]
+  [data-panel-layout-controls]
+  :is([data-slot="toggle"], [data-slot="toolbar-button"]),
 html[data-theme-id] [data-panel-layout-controls] [data-slot="tooltip-trigger"],
-html[data-theme-id] [data-workspace-titlebar-controls] [data-slot="toggle"],
+html[data-theme-id]
+  [data-workspace-titlebar-controls]
+  :is([data-slot="toggle"], [data-slot="toolbar-button"]),
 html[data-theme-id] [data-workspace-titlebar-controls] [data-slot="tooltip-trigger"] {
   --control-icon-color: var(--contrast-toolbar-foreground);
   color: var(--contrast-toolbar-foreground);
 }
 
-html[data-theme-id] [data-panel-layout-controls] [data-slot="toggle"]:disabled,
+html[data-theme-id]
+  [data-panel-layout-controls]
+  :is([data-slot="toggle"], [data-slot="toolbar-button"]):disabled,
 html[data-theme-id] [data-panel-layout-controls] [data-slot="tooltip-trigger"]:disabled,
-html[data-theme-id] [data-workspace-titlebar-controls] [data-slot="toggle"]:disabled,
+html[data-theme-id]
+  [data-workspace-titlebar-controls]
+  :is([data-slot="toggle"], [data-slot="toolbar-button"]):disabled,
 html[data-theme-id] [data-workspace-titlebar-controls] [data-slot="tooltip-trigger"]:disabled {
   --control-icon-color: color-mix(
     in oklab,
@@ -1634,6 +1648,11 @@ html[data-theme-id="t3-chat"] [data-app-sidebar] {
   --contrast-input: color-mix(
     in srgb,
     color-mix(in srgb, var(--input) var(--appearance-contrast-base), transparent),
+    var(--foreground) var(--appearance-contrast-border-boost)
+  );
+  --contrast-accent: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--accent) var(--appearance-contrast-base), transparent),
     var(--foreground) var(--appearance-contrast-border-boost)
   );
   --contrast-border: color-mix(
@@ -1855,6 +1874,17 @@ code {
 .drag-region select,
 .drag-region a {
   -webkit-app-region: no-drag;
+}
+
+/* A no-drag scroll strip already covers its own visible box. Resetting its
+   descendants stops Electron 44 from inheriting or collecting unclipped no-drag
+   rects for scrolled tabs over adjacent drag regions. */
+.drag-region [data-drag-region-clipped-no-drag] {
+  -webkit-app-region: no-drag;
+}
+
+.drag-region [data-drag-region-clipped-no-drag] * {
+  -webkit-app-region: initial;
 }
 
 /* Keep parent scrollbar styles off iframe owners to avoid WebKit resize loops: https://webkit.org/b/324485 */
@@ -2251,6 +2281,20 @@ code {
   & :is(pre, pre *) {
     color: inherit !important;
   }
+}
+
+/* Markdown fences hold sentences, not code: each line takes the direction of its
+   own words. Coding-font ligatures assume left-to-right and would overprint RTL letters.
+   Text and unlabeled fences stay LTR: they often hold trees and tables, whose lines must align. */
+.chat-markdown
+  .chat-markdown-codeblock:is(
+    [data-language="md" i],
+    [data-language="markdown" i],
+    [data-language="mdx" i]
+  )
+  pre {
+  unicode-bidi: plaintext;
+  font-variant-ligatures: none;
 }
 
 /* Sent messages color prose with the message foreground, which is not chosen
@@ -2726,4 +2770,71 @@ code {
       transform: translateX(100%);
     }
   }
+}
+
+/* This override belongs to the mounted preview. Its removal restores the saved panel and sidebar widths. */
+[data-preview-panel-mode="inline"]:not([inert]):has([data-file-preview-expanded]) {
+  --file-preview-width: 100%;
+  --file-preview-inner-width: 100%;
+  transition-duration: 0ms;
+}
+
+[data-preview-panel-mode="inline"]:not([inert]):has([data-file-preview-expanded="markdown"]) {
+  --file-preview-width: min(100%, max(808px, var(--resizable-width)));
+}
+
+[data-preview-panel-mode]:has([data-file-preview-expanded]) > [role="separator"],
+[data-preview-panel-mode]:has([data-file-preview-expanded]) [data-file-explorer-pane],
+[data-slot="sidebar-wrapper"]:has(
+    [data-preview-panel-mode="inline"]:not([inert]) [data-file-preview-expanded="table"]
+  )
+  > :is([data-slot="sidebar"], [data-sidebar-control], [data-slot="sidebar-restore-edge"]),
+[data-chat-column]:has(
+  ~ [data-preview-panel-mode="inline"]:not([inert]) [data-file-preview-expanded="table"]
+) {
+  display: none;
+}
+
+[data-preview-panel-mode]:has([data-file-preview-expanded]) [data-file-explorer-toggle] {
+  visibility: hidden;
+}
+
+[data-preview-panel-mode="inline"]:has([data-file-preview-expanded="table"])
+  [data-right-panel-tabbar] {
+  padding-left: var(--workspace-titlebar-content-left);
+}
+
+[data-slot="sheet-popup"]:has([data-file-preview-expanded]) {
+  width: 100dvw;
+  max-width: 100dvw;
+}
+
+[data-slot="sheet-popup"]:has([data-file-preview-expanded="markdown"]) {
+  width: min(808px, 100dvw);
+}
+
+[data-preview-panel-mode]:has([data-file-preview-expanded="markdown"]) .max-w-4xl {
+  max-width: 808px;
+}
+
+/* Keep enough room for the reading column even when the user's thread list is unusually wide. */
+[data-slot="sidebar-wrapper"]:has(
+    [data-preview-panel-mode="inline"]:not([inert]) [data-file-preview-expanded="markdown"]
+  )
+  > [data-slot="sidebar"][data-state="expanded"]
+  > :is([data-slot="sidebar-gap"], [data-slot="sidebar-container"]) {
+  width: min(var(--sidebar-width), max(0px, calc(100dvw - 808px)));
+}
+
+.file-preview-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.file-preview-scroll::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.file-preview-scroll [data-search-hit="true"] {
+  background-color: color-mix(in srgb, var(--primary) 16%, var(--background));
+  outline: 1px solid var(--ring);
+  outline-offset: -1px;
 }

@@ -229,7 +229,7 @@ export function PrReviewInspector({
   readonly isExpanded?: boolean;
   readonly onToggleExpand?: () => void;
   readonly onJumpToThread: (threadId: ThreadId) => void;
-  readonly onClose: () => void;
+  readonly onClose?: () => void;
 }) {
   const gt = useGT();
   const roleLabel = usePrReviewRoleLabel();
@@ -320,7 +320,7 @@ export function PrReviewInspector({
       const failure = squashAtomCommandFailure(res);
       toastManager.add({
         type: "error",
-        title: gt("Write-back failed"),
+        title: gt`Write-back failed`,
         description: failure instanceof Error ? failure.message : String(failure),
       });
       return;
@@ -329,8 +329,8 @@ export function PrReviewInspector({
       type: "success",
       title:
         wbKind === "review"
-          ? gt("Submitted formal review to remote PR/MR")
-          : gt("Posted fusion review comment to remote PR/MR"),
+          ? gt`Submitted formal review to remote PR/MR`
+          : gt`Posted fusion review comment to remote PR/MR`,
     });
   };
 
@@ -410,7 +410,7 @@ export function PrReviewInspector({
                     size="icon-xs"
                     variant="ghost"
                     onClick={onToggleExpand}
-                    aria-label={isExpanded ? gt("Restore split view") : gt("Expand reading view")}
+                    aria-label={isExpanded ? gt`Restore split view` : gt`Expand reading view`}
                   />
                 }
               >
@@ -425,14 +425,16 @@ export function PrReviewInspector({
               </TooltipPopup>
             </Tooltip>
           ) : null}
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            onClick={onClose}
-            aria-label={gt("Close inspector")}
-          >
-            <XIcon className="size-4" />
-          </Button>
+          {onClose ? (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              onClick={onClose}
+              aria-label={gt`Close inspector`}
+            >
+              <XIcon className="size-4" />
+            </Button>
+          ) : null}
         </div>
       </div>
 
@@ -563,7 +565,7 @@ export function PrReviewInspector({
             {task.findings.length > 0 ? (
               <PullRequestSection
                 key={`findings:${task.id}`}
-                title={`${gt("Consensus Findings")} (${String(visibleFindings.length)}/${String(task.findings.length)})`}
+                title={`${gt`Consensus Findings`} (${String(visibleFindings.length)}/${String(task.findings.length)})`}
                 keepMounted
                 actions={
                   <ToggleGroup
@@ -660,7 +662,7 @@ export function PrReviewInspector({
             {task.summaryMarkdown ? (
               <PullRequestSection
                 key={`summary:${task.id}`}
-                title={gt("Detailed Fusion Report")}
+                title={gt`Detailed Fusion Report`}
                 keepMounted
               >
                 <div className="rounded-xl border border-border/60 bg-card/40 p-4 shadow-xs/5">
@@ -686,7 +688,7 @@ export function PrReviewInspector({
             ) : null}
 
             {task.steps.length > 0 ? (
-              <PullRequestSection key={`steps:${task.id}`} title={gt("Execution Log")} keepMounted>
+              <PullRequestSection key={`steps:${task.id}`} title={gt`Execution Log`} keepMounted>
                 <div className="flex flex-col gap-1.5 rounded-xl border border-border/60 bg-card/30 p-3 text-xs">
                   {task.steps.map((step) => (
                     <div

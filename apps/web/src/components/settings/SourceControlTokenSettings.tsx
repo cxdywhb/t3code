@@ -53,9 +53,9 @@ export function SourceControlTokenSettings({
   // Translates each provider definition's English `tokenAccess`.
   const tokenAccess =
     definition.kind === "github"
-      ? gt("read and write access to pull requests and contents")
+      ? gt`read and write access to pull requests and contents`
       : definition.kind === "gitlab"
-        ? gt("read_api (and read_repository for HTTPS clone)")
+        ? gt`read_api (and read_repository for HTTPS clone)`
         : credentials.tokenAccess;
   const { tokens } = useEnvironmentSettings(environmentId, (settings) =>
     readHostCredentialSettings(settings, definition.kind),
@@ -159,7 +159,7 @@ export function SourceControlTokenSettings({
             <SecretSourceInput
               id={`${definition.kind}-token-${environmentId}`}
               size="sm"
-              aria-label={gt("{host} token", { host: definition.label })}
+              aria-label={gt`${{ host: definition.label }} token`}
               environmentId={environmentId}
               configured={isSaved && !isSecretReference(savedToken)}
               value={draft}
@@ -173,14 +173,11 @@ export function SourceControlTokenSettings({
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             {savedHosts.length === 0 ? (
               <span>
-                {gt("No token saved; the server uses {envVar} or the {cliName} login.", {
-                  envVar: credentials.tokenEnvVar,
-                  cliName: credentials.cliName,
-                })}
+                {gt`No token saved; the server uses ${{ envVar: credentials.tokenEnvVar }} or the ${{ cliName: credentials.cliName }} login.`}
               </span>
             ) : (
               <>
-                <span>{gt("Saved for:")}</span>
+                <span>{gt`Saved for:`}</span>
                 {savedHosts.map((savedHost) => (
                   <button
                     key={savedHost}

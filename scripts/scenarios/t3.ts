@@ -22,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import {
   Cookies,
   FetchHttpClient,
@@ -60,6 +61,8 @@ export interface T3Thread {
 }
 
 export interface T3 extends T3State {
+  /** Registers a project created through the UI for deletion during fixture teardown. */
+  readonly trackProject: (id: string) => void;
   /**
    * Opens the app, signed in, at a path or on a thread `t3.thread` returned. Opening the thread
    * by its link is the reliable way to reach it: a sidebar row covers its own title text.
@@ -214,6 +217,9 @@ export function makeState(home: string, env: NodeJS.ProcessEnv = {}) {
 
   return {
     cli,
+    trackProject: (id: string) => {
+      projects.push(ProjectId.make(id));
+    },
     state: {
       project: (title, files = {}) => runPromise(project(title, files)),
       thread: (input) => runPromise(thread(input)),
@@ -325,9 +331,10 @@ export const rpcClient = Effect.fn("scenario.rpcClient")(function* (home: string
 
 export const test = base.extend<{ t3: T3 }>({
   t3: async ({ app, browser }, use) => {
-    const { state, cleanup } = makeState(T3_HOME);
+    const { state, cleanup, trackProject } = makeState(T3_HOME);
     await use({
       ...state,
+      trackProject,
       open: async (target = "/") => {
         const baseUrl = app.baseUrl ?? "";
         await browser.setCookies(await runPromise(signIn(baseUrl)));
@@ -344,3 +351,28 @@ export const test = base.extend<{ t3: T3 }>({
 
 /** Test option for a web scenario: the iOS target skips it. */
 export const WEB = { platforms: ["web"] } as const;
+
+/** The server can accept requests before the replay provider lists its models. */
+export function waitForReplayModel(baseUrl: string) {
+  return runPromise(
+    Effect.gen(function* () {
+      const client = yield* rpcClient(T3_HOME, baseUrl);
+      yield* client.subscribeServerConfig({}).pipe(
+        Stream.filter((event) => {
+          const providers =
+            event.type === "snapshot"
+              ? event.config.providers
+              : event.type === "providerStatuses"
+                ? event.payload.providers
+                : [];
+          return providers.some(
+            (provider) =>
+              provider.instanceId === "devReplay" &&
+              provider.models?.some((model) => model.slug === "multi-turn"),
+          );
+        }),
+        Stream.runHead,
+      );
+    }).pipe(Effect.scoped, Effect.timeout("30 seconds")),
+  );
+}

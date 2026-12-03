@@ -150,7 +150,7 @@ export function SearchableScopeMenu({
         render={<Button variant="outline" className={cn("justify-between", className)} />}
       >
         <span className="min-w-0 flex-1 truncate text-left">
-          {current ? `#${current.id} · ${current.name}` : gt("Select product")}
+          {current ? `#${current.id} · ${current.name}` : gt`Select product`}
         </span>
         <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 opacity-70" />
       </MenuTrigger>
@@ -160,8 +160,8 @@ export function SearchableScopeMenu({
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.currentTarget.value)}
-            placeholder={gt("Search products…")}
-            aria-label={gt("Search products")}
+            placeholder={gt`Search products…`}
+            aria-label={gt`Search products`}
           />
         ) : null}
         <div className="overflow-y-auto overscroll-contain" style={SELECTOR_SCROLL_LIST_STYLE}>
@@ -205,7 +205,7 @@ function useProjectFolderGroups(projects: ReadonlyArray<SelectableProjectOption>
   const needle = query.trim();
   const groups = groupProjectsByParentFolder(projects, {
     search: needle,
-    ungroupedLabel: gt("Other"),
+    ungroupedLabel: gt`Other`,
   });
   const collapsedSet = new Set(collapsedKeys);
   const isSearching = needle.length > 0;
@@ -319,7 +319,7 @@ export function SearchableProjectMenu({
 }) {
   const gt = useGT();
   const [query, setQuery] = useState("");
-  const title = projects.find((p) => p.id === value)?.title ?? (value || gt("Select repository"));
+  const title = projects.find((p) => p.id === value)?.title ?? (value || gt`Select repository`);
   const {
     groups,
     collapsedSet,
@@ -360,8 +360,8 @@ export function SearchableProjectMenu({
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.currentTarget.value)}
-            placeholder={gt("Search repositories…")}
-            aria-label={gt("Search repositories")}
+            placeholder={gt`Search repositories…`}
+            aria-label={gt`Search repositories`}
           />
         ) : null}
         {hasMultipleGroups && !isSearching ? (
@@ -466,7 +466,7 @@ function SearchableMultiProjectMenu({
   const selectedSet = new Set(selectedIds);
   const summary =
     projects.length === 0 || selectedIds.length === 0
-      ? gt("Not linked")
+      ? gt`Not linked`
       : selectedIds.map((id) => projects.find((p) => p.id === id)?.title ?? id).join(", ");
 
   return (
@@ -484,8 +484,8 @@ function SearchableMultiProjectMenu({
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.currentTarget.value)}
-            placeholder={gt("Search repositories…")}
-            aria-label={gt("Search repositories")}
+            placeholder={gt`Search repositories…`}
+            aria-label={gt`Search repositories`}
           />
         ) : null}
         {hasMultipleGroups && !isSearching ? (
@@ -659,9 +659,7 @@ export function ConnectorModal({
         handleAuthorized(result.value);
       } else {
         const error = squashAtomCommandFailure(result);
-        setErrorText(
-          error instanceof Error ? error.message : gt("Connection verification failed."),
-        );
+        setErrorText(error instanceof Error ? error.message : gt`Connection verification failed.`);
       }
       return;
     }
@@ -680,7 +678,7 @@ export function ConnectorModal({
     setBusy(false);
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);
-      setErrorText(error instanceof Error ? error.message : gt("Connection verification failed."));
+      setErrorText(error instanceof Error ? error.message : gt`Connection verification failed.`);
       return;
     }
     setAuthorization(result.value);
@@ -700,7 +698,7 @@ export function ConnectorModal({
     } else {
       setAuthorization(null);
       const error = squashAtomCommandFailure(completed);
-      setErrorText(error instanceof Error ? error.message : gt("Connection verification failed."));
+      setErrorText(error instanceof Error ? error.message : gt`Connection verification failed.`);
     }
   };
 
@@ -744,11 +742,9 @@ export function ConnectorModal({
           >
             {confirmation ? (
               <Alert variant="warning">
-                <AlertTitle>{gt("No bound products are accessible")}</AlertTitle>
+                <AlertTitle>{gt`No bound products are accessible`}</AlertTitle>
                 <AlertDescription>
-                  {gt("Rules that will be paused if you continue: {count}.", {
-                    count: confirmation.affectedRuleCount,
-                  })}
+                  {gt`Rules that will be paused if you continue: ${{ count: confirmation.affectedRuleCount }}.`}
                 </AlertDescription>
               </Alert>
             ) : authorization ? (
@@ -756,15 +752,16 @@ export function ConnectorModal({
                 <Button
                   type="button"
                   variant="outline"
+                  className="w-full"
                   onClick={() =>
                     void ensureLocalApi().shell.openExternal(authorization.authorizationUrl)
                   }
                 >
-                  <ExternalLinkIcon aria-hidden />
+                  <ExternalLinkIcon aria-hidden className="size-3.5" />
                   <T>Open sign-in page</T>
                 </Button>
                 {!authorization.automatic ? (
-                  <label className="grid gap-1.5 text-sm">
+                  <label className="grid gap-1.5 text-xs font-medium text-foreground">
                     <T>Address of the page your browser opened</T>
                     <Input
                       value={callbackUrl}
@@ -780,7 +777,10 @@ export function ConnectorModal({
                 ) : null}
               </div>
             ) : (
-              <fieldset disabled={busy} className="grid min-w-0 gap-4">
+              <fieldset
+                disabled={busy}
+                className="rounded-xl border border-border/70 bg-card/40 p-4 space-y-3.5 min-w-0"
+              >
                 <div className="space-y-1.5">
                   <Label>
                     <T>Platform adapter</T>
@@ -791,7 +791,7 @@ export function ConnectorModal({
                       if (next) setPlatform(next);
                     }}
                   >
-                    <SelectTrigger aria-label={gt("Platform adapter")}>
+                    <SelectTrigger aria-label={gt`Platform adapter`}>
                       <SelectValue>{selectedPlatformDesc?.displayName ?? platform}</SelectValue>
                     </SelectTrigger>
                     <SelectPopup style={SELECTOR_SCROLL_LIST_STYLE}>
@@ -823,7 +823,7 @@ export function ConnectorModal({
                     id="connector-name"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder={gt("e.g. Internal ZenTao")}
+                    placeholder={gt`e.g. Internal ZenTao`}
                     required
                   />
                 </div>
@@ -847,7 +847,7 @@ export function ConnectorModal({
 
             {errorText ? (
               <Alert variant="error">
-                <AlertTitle>{gt("Verification failed")}</AlertTitle>
+                <AlertTitle>{gt`Verification failed`}</AlertTitle>
                 <AlertDescription>{errorText}</AlertDescription>
               </Alert>
             ) : null}
@@ -915,20 +915,23 @@ function RuleSection({
   children: ReactNode;
 }) {
   return (
-    <details className="min-w-0 border-t border-border/60" open>
-      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-sm py-3 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+    <details
+      className="group/rule-section min-w-0 rounded-xl border border-border/70 bg-card/40 transition-colors mb-3.5 overflow-hidden"
+      open
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-2.5 px-4 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground hover:bg-muted/30 focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden transition-colors">
         <ChevronRightIcon
           aria-hidden
-          className="size-3.5 shrink-0 text-muted-foreground in-[details[open]>summary]:rotate-90"
+          className="size-3.5 shrink-0 text-muted-foreground in-[details[open]>summary]:rotate-90 transition-transform duration-150"
         />
-        <span className="max-w-[65%] shrink-0">{title}</span>
+        <span className="font-semibold text-foreground tracking-normal text-sm">{title}</span>
         {summary && (
-          <span className="ms-auto min-w-0 truncate text-right text-xs font-normal text-muted-foreground">
+          <span className="ms-auto min-w-0 truncate text-right text-xs font-normal text-muted-foreground/80 font-mono">
             {summary}
           </span>
         )}
       </summary>
-      <div className="min-w-0 space-y-3 pb-4 sm:ps-5">{children}</div>
+      <div className="min-w-0 space-y-3.5 px-4 pb-4 pt-1 border-t border-border/40">{children}</div>
     </details>
   );
 }
@@ -936,7 +939,7 @@ function RuleSection({
 function RuleField({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
-      <span className="text-sm font-medium">{title}</span>
+      <span className="text-xs font-medium text-foreground">{title}</span>
       {children}
     </div>
   );
@@ -1094,13 +1097,13 @@ export function ProfileModal({
       });
       if (result._tag === "Failure") {
         const error = squashAtomCommandFailure(result);
-        setProjectError(error instanceof Error ? error.message : gt("Failed to add project"));
+        setProjectError(error instanceof Error ? error.message : gt`Failed to add project`);
       } else {
         setPrimaryProjectId(projectId);
         await waitForProject(scopeProjectRef(environmentId, projectId));
       }
     } catch (error) {
-      setProjectError(error instanceof Error ? error.message : gt("Failed to add project"));
+      setProjectError(error instanceof Error ? error.message : gt`Failed to add project`);
     }
     setAddingProject(false);
   };
@@ -1109,39 +1112,35 @@ export function ProfileModal({
     switch (actionMode) {
       case "fix_worktree_review":
         return autoWriteComment
-          ? gt("Post the diagnosis and repair report as a bug comment.")
-          : gt("Keep the repair report in X Code.");
+          ? gt`Post the diagnosis and repair report as a bug comment.`
+          : gt`Keep the repair report in X Code.`;
       case "diagnose_only":
         return autoWriteComment
-          ? gt("Post the root cause report as a bug comment.")
-          : gt("The report stays in T3 Code. The ZenTao bug stays unchanged.");
+          ? gt`Post the root cause report as a bug comment.`
+          : gt`The report stays in T3 Code. The ZenTao bug stays unchanged.`;
       case "auto_resolve":
         if (resolveAfterCommit)
           return autoWriteComment
-            ? gt(
-                "After the fix is committed to the current branch, post the repair report and mark the bug as resolved in ZenTao.",
-              )
-            : gt("Keep the repair report in X Code.");
+            ? gt`After the fix is committed to the current branch, post the repair report and mark the bug as resolved in ZenTao.`
+            : gt`Keep the repair report in X Code.`;
         return autoWriteComment
-          ? gt("Post the repair report as a bug comment and try to mark the bug as resolved.")
-          : gt(
-              "The fix still runs in the worktree. No comment is posted and the bug is not marked as resolved.",
-            );
+          ? gt`Post the repair report as a bug comment and try to mark the bug as resolved.`
+          : gt`The fix still runs in the worktree. No comment is posted and the bug is not marked as resolved.`;
     }
   }
 
   const browseFilterLabel = (val: IssueAutomationBrowseFilter): string => {
     switch (val) {
       case "unresolved":
-        return gt("Unresolved bugs");
+        return gt`Unresolved bugs`;
       case "unclosed":
-        return gt("Unclosed bugs");
+        return gt`Unclosed bugs`;
       case "assigntome":
-        return gt("Assigned to me");
+        return gt`Assigned to me`;
       case "openedbyme":
-        return gt("Opened by me");
+        return gt`Opened by me`;
       case "all":
-        return gt("All bugs");
+        return gt`All bugs`;
     }
   };
 
@@ -1150,15 +1149,15 @@ export function ProfileModal({
   const backupField = useRef<HTMLDivElement>(null);
   const feishuWebhookField = useRef<HTMLDivElement>(null);
   const pollingSummary = enabled
-    ? gt("Every {minutes} min", { minutes: pollIntervalMinutes })
-    : gt("Polling off");
+    ? gt`Every ${{ minutes: pollIntervalMinutes }} min`
+    : gt`Polling off`;
   const executionSummary = [
-    actionMode === "diagnose_only" ? gt("Read-only diagnosis") : gt("Worktree fix"),
+    actionMode === "diagnose_only" ? gt`Read-only diagnosis` : gt`Worktree fix`,
     !autoWriteComment
-      ? gt("No write-back")
+      ? gt`No write-back`
       : actionMode === "auto_resolve"
-        ? gt("Comment and try to mark resolved")
-        : gt("Comment only"),
+        ? gt`Comment and try to mark resolved`
+        : gt`Comment only`,
   ].join(" · ");
   const primaryModelName =
     catalog.instanceEntries
@@ -1166,24 +1165,24 @@ export function ProfileModal({
       ?.models.find((model) => model.slug === resolvedPrimaryModel?.model)?.name ??
     resolvedPrimaryModel?.model;
   const modelSummary = [
-    primaryModelName ?? gt("Select a model…"),
-    highSeverityModel && gt("S1/S2"),
-    reviewModel && actionMode !== "diagnose_only" && gt("Cross-review model"),
-    retryWithBackup && gt("Retry once with a backup model"),
+    primaryModelName ?? gt`Select a model…`,
+    highSeverityModel && gt`S1/S2`,
+    reviewModel && actionMode !== "diagnose_only" && gt`Cross-review model`,
+    retryWithBackup && gt`Retry once with a backup model`,
   ]
     .filter(Boolean)
     .join(" · ");
   const repoSummary = [
-    primaryProject?.title ?? gt("Select repository"),
-    linkedProjectIds.length > 0 && gt("Linked: {count}", { count: linkedProjectIds.length }),
-    moduleMappings.length > 0 && gt("Routes: {count}", { count: moduleMappings.length }),
+    primaryProject?.title ?? gt`Select repository`,
+    linkedProjectIds.length > 0 && gt`Linked: ${{ count: linkedProjectIds.length }}`,
+    moduleMappings.length > 0 && gt`Routes: ${{ count: moduleMappings.length }}`,
   ]
     .filter(Boolean)
     .join(" · ");
   const filterSummary = [
     browseFilterLabel(browseType),
     assignedToAccount.trim(),
-    onlyUnconfirmed && gt("Unconfirmed bugs only"),
+    onlyUnconfirmed && gt`Unconfirmed bugs only`,
     pollingSummary,
   ]
     .filter(Boolean)
@@ -1203,7 +1202,7 @@ export function ProfileModal({
     if (!activeConnector || !scopeId || !primaryProject || !resolvedPrimaryModel) {
       if (!primaryProject) focusRuleField(repoField.current);
       else if (!resolvedPrimaryModel) focusRuleField(modelField.current);
-      setErrorText(gt("Please select a product, local repository, and primary model."));
+      setErrorText(gt`Please select a product, local repository, and primary model.`);
       return;
     }
 
@@ -1212,7 +1211,7 @@ export function ProfileModal({
       (!fallbackModel || (diagnosisOnly && !catalog.isSelectionAvailable(fallbackModel)))
     ) {
       focusRuleField(backupField.current);
-      setErrorText(gt("Choose a backup model to retry the task."));
+      setErrorText(gt`Choose a backup model to retry the task.`);
       return;
     }
 
@@ -1282,7 +1281,7 @@ export function ProfileModal({
     setBusy(false);
     if (res._tag === "Failure") {
       const err = squashAtomCommandFailure(res);
-      setErrorText(err instanceof Error ? err.message : gt("Failed to save automation profile."));
+      setErrorText(err instanceof Error ? err.message : gt`Failed to save automation profile.`);
       return;
     }
     const savedNotification = res.value.feishuNotification;
@@ -1291,7 +1290,7 @@ export function ProfileModal({
       (savedNotification?.enabled !== notification.enabled ||
         (notification.enabled && !savedNotification?.hasWebhook))
     ) {
-      setErrorText(gt("The server did not confirm saving the Feishu notification settings."));
+      setErrorText(gt`The server did not confirm saving the Feishu notification settings.`);
       return;
     }
     onOpenChange(false);
@@ -1336,12 +1335,12 @@ export function ProfileModal({
             className="min-w-0"
             onSubmit={(e) => void handleSubmit(e)}
           >
-            <section className="space-y-3 pb-4">
-              <h3 className="text-sm font-semibold">
+            <section className="min-w-0 rounded-xl border border-border/70 bg-card/40 p-4 space-y-3.5 mb-3.5">
+              <h3 className="text-sm font-semibold text-foreground">
                 <T>Monitoring target</T>
               </h3>
               <div className="grid min-w-0 gap-x-4 gap-y-3 sm:grid-cols-2">
-                <RuleField title={gt("Platform connection")}>
+                <RuleField title={gt`Platform connection`}>
                   <Select
                     value={connectorId}
                     onValueChange={(next) => {
@@ -1352,8 +1351,8 @@ export function ProfileModal({
                       selectProduct(nextSorted[0]);
                     }}
                   >
-                    <SelectTrigger size="sm" aria-label={gt("Platform connection")}>
-                      <SelectValue>{activeConnector?.name ?? gt("Select")}</SelectValue>
+                    <SelectTrigger size="sm" aria-label={gt`Platform connection`}>
+                      <SelectValue>{activeConnector?.name ?? gt`Select`}</SelectValue>
                     </SelectTrigger>
                     <SelectPopup style={SELECTOR_SCROLL_LIST_STYLE}>
                       {connectors.map((c) => (
@@ -1364,7 +1363,7 @@ export function ProfileModal({
                     </SelectPopup>
                   </Select>
                 </RuleField>
-                <RuleField title={gt("ZenTao product")}>
+                <RuleField title={gt`ZenTao product`}>
                   <SearchableScopeMenu
                     scopes={activeConnector?.scopes ?? []}
                     value={scopeId}
@@ -1372,32 +1371,32 @@ export function ProfileModal({
                       if (next !== scopeId)
                         selectProduct(activeSortedScopes.find((s) => s.id === next));
                     }}
-                    ariaLabel={gt("Select ZenTao product")}
+                    ariaLabel={gt`Select ZenTao product`}
                     className="w-full min-w-0"
                   />
                 </RuleField>
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="issue-rule-name">{gt("Rule name")}</Label>
+                <Label htmlFor="issue-rule-name">{gt`Rule name`}</Label>
                 <Input
                   size="sm"
                   id="issue-rule-name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder={gt("Auto-diagnosis rule")}
+                  placeholder={gt`Auto-diagnosis rule`}
                 />
               </div>
             </section>
-            <RuleSection title={gt("Filters and schedule")} summary={filterSummary}>
+            <RuleSection title={gt`Filters and schedule`} summary={filterSummary}>
               <div className="grid min-w-0 gap-x-4 gap-y-3 sm:grid-cols-2">
-                <RuleField title={gt("Fetch scope")}>
+                <RuleField title={gt`Fetch scope`}>
                   <Select
                     value={browseType}
                     onValueChange={(next) => {
                       if (next) setBrowseType(next as IssueAutomationBrowseFilter);
                     }}
                   >
-                    <SelectTrigger size="sm" aria-label={gt("Scope")}>
+                    <SelectTrigger size="sm" aria-label={gt`Scope`}>
                       <SelectValue>{browseFilterLabel(browseType)}</SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
@@ -1410,11 +1409,11 @@ export function ProfileModal({
                   </Select>
                 </RuleField>
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="issue-rule-account">{gt("Further filter by assignee")}</Label>
+                  <Label htmlFor="issue-rule-account">{gt`Further filter by assignee`}</Label>
                   <Input
                     id="issue-rule-account"
                     size="sm"
-                    placeholder={gt("Account (optional)")}
+                    placeholder={gt`Account (optional)`}
                     value={assignedToAccount}
                     onChange={(e) => setAssignedToAccount(e.target.value)}
                   />
@@ -1422,21 +1421,21 @@ export function ProfileModal({
               </div>
               <Label>
                 <Checkbox checked={onlyUnconfirmed} onCheckedChange={setOnlyUnconfirmed} />
-                {gt("Unconfirmed bugs only")}
+                {gt`Unconfirmed bugs only`}
               </Label>
               <div className="flex items-center justify-between gap-3">
-                <Label htmlFor="issue-rule-poll">{gt("Enable background polling")}</Label>
+                <Label htmlFor="issue-rule-poll">{gt`Enable background polling`}</Label>
                 <Switch
                   id="issue-rule-poll"
                   size="sm"
                   checked={enabled}
                   onCheckedChange={setEnabled}
-                  aria-label={gt("Enable background polling")}
+                  aria-label={gt`Enable background polling`}
                 />
               </div>
               <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-md bg-muted/50 p-3">
                 <label className="flex items-center gap-2 text-sm has-disabled:text-muted-foreground">
-                  {gt("Check every")}
+                  {gt`Check every`}
                   <Input
                     size="sm"
                     type="number"
@@ -1444,32 +1443,32 @@ export function ProfileModal({
                     min={1}
                     max={1440}
                     disabled={!enabled}
-                    aria-label={gt("Poll interval minutes")}
+                    aria-label={gt`Poll interval minutes`}
                     value={pollIntervalInput}
                     onChange={(e) => setPollIntervalInput(e.target.value)}
                   />
-                  {gt("minutes")}
+                  {gt`minutes`}
                 </label>
                 <label className="flex items-center gap-2 text-sm">
-                  {gt("Run up to")}
+                  {gt`Run up to`}
                   <Input
                     size="sm"
                     type="number"
                     className="w-16"
                     min={1}
                     max={8}
-                    aria-label={gt("Max concurrency")}
+                    aria-label={gt`Max concurrency`}
                     value={maxConcurrencyInput}
                     onChange={(e) => setMaxConcurrencyInput(e.target.value)}
                   />
-                  {gt("bugs at once")}
+                  {gt`bugs at once`}
                 </label>
               </div>
             </RuleSection>
-            <RuleSection title={gt("Code repositories")} summary={repoSummary}>
+            <RuleSection title={gt`Code repositories`} summary={repoSummary}>
               <div className="grid min-w-0 gap-x-4 gap-y-3 sm:grid-cols-2">
                 <div ref={repoField}>
-                  <RuleField title={gt("Primary local codebase")}>
+                  <RuleField title={gt`Primary local codebase`}>
                     {projects.length === 0 || addingProject ? (
                       <Button
                         type="button"
@@ -1484,7 +1483,7 @@ export function ProfileModal({
                         }
                       >
                         <PlusIcon />
-                        {addingProject ? gt("Adding…") : gt("Add project")}
+                        {addingProject ? gt`Adding…` : gt`Add project`}
                       </Button>
                     ) : (
                       <SearchableProjectMenu
@@ -1494,24 +1493,24 @@ export function ProfileModal({
                           setPrimaryProjectId(next);
                           setLinkedProjectIds((ids) => ids.filter((id) => id !== next));
                         }}
-                        ariaLabel={gt("Primary local codebase")}
+                        ariaLabel={gt`Primary local codebase`}
                         leadingIcon={<FolderGit2Icon className="size-3.5 shrink-0 opacity-70" />}
                       />
                     )}
                   </RuleField>
                 </div>
-                <RuleField title={gt("Linked sibling codebases")}>
+                <RuleField title={gt`Linked sibling codebases`}>
                   <SearchableMultiProjectMenu
                     projects={projects.filter((project) => project.id !== primaryProjectId)}
                     selectedIds={linkedProjectIds}
                     onChange={setLinkedProjectIds}
-                    ariaLabel={gt("Linked sibling codebases")}
+                    ariaLabel={gt`Linked sibling codebases`}
                   />
                 </RuleField>
               </div>
               {!projects.length && (
                 <p className="text-xs text-muted-foreground">
-                  {gt("Add a project before saving this rule.")}
+                  {gt`Add a project before saving this rule.`}
                 </p>
               )}
               {projectError && (
@@ -1520,11 +1519,9 @@ export function ProfileModal({
                 </p>
               )}
               <p className="text-xs text-muted-foreground">
-                {gt(
-                  "First match module or keyword rules, then look for a repository name in the issue. If nothing matches, use the default repository.",
-                )}
+                {gt`First match module or keyword rules, then look for a repository name in the issue. If nothing matches, use the default repository.`}
               </p>
-              <RuleSection title={gt("Module & keyword routing")}>
+              <RuleSection title={gt`Module & keyword routing`}>
                 <div className="mt-2 space-y-2 pb-2">
                   {moduleMappings.map((row) => (
                     <div key={row.key} className="flex flex-wrap items-center gap-2">
@@ -1536,21 +1533,21 @@ export function ProfileModal({
                         pattern={String.raw`.*\S.*`}
                         maxLength={200}
                         onChange={(e) => updateMapping(row.key, { pattern: e.target.value })}
-                        aria-label={gt("Keyword, e.g. Android / iOS / API")}
-                        placeholder={gt("Keyword, e.g. Android / iOS / API")}
+                        aria-label={gt`Keyword, e.g. Android / iOS / API`}
+                        placeholder={gt`Keyword, e.g. Android / iOS / API`}
                       />
                       <SearchableProjectMenu
                         projects={projects}
                         value={row.projectId}
                         onChange={(id) => updateMapping(row.key, { projectId: id as ProjectId })}
-                        ariaLabel={gt("Target repo")}
+                        ariaLabel={gt`Target repo`}
                         className="w-44 min-w-0"
                       />
                       <Button
                         type="button"
                         size="icon-sm"
                         variant="ghost"
-                        aria-label={gt("Remove mapping rule")}
+                        aria-label={gt`Remove mapping rule`}
                         onClick={() =>
                           setModuleMappings((prev) => prev.filter((m) => m.key !== row.key))
                         }
@@ -1580,89 +1577,85 @@ export function ProfileModal({
                 </div>
               </RuleSection>
             </RuleSection>
-            <RuleSection title={gt("Models")} summary={modelSummary}>
+            <RuleSection title={gt`Models`} summary={modelSummary}>
               <div className="grid min-w-0 gap-x-4 gap-y-3 sm:grid-cols-2">
                 <div ref={modelField}>
-                  <RuleField title={gt("Primary diagnosis & fix model")}>
+                  <RuleField title={gt`Primary diagnosis & fix model`}>
                     <OfficialModelPicker
                       environmentId={environmentId}
                       value={resolvedPrimaryModel}
                       diagnosisOnly={diagnosisOnly}
                       onChange={setPrimaryModel}
-                      ariaLabel={gt("Primary model")}
+                      ariaLabel={gt`Primary model`}
                     />
                   </RuleField>
                 </div>
-                <RuleField title={gt("S1/S2 high-severity escalation model")}>
+                <RuleField title={gt`S1/S2 high-severity escalation model`}>
                   <OfficialModelPicker
                     environmentId={environmentId}
                     value={highSeverityModel}
                     diagnosisOnly={diagnosisOnly}
                     onChange={setHighSeverityModel}
-                    ariaLabel={gt("High-severity model")}
-                    emptyOptionLabel={gt("Same as primary")}
+                    ariaLabel={gt`High-severity model`}
+                    emptyOptionLabel={gt`Same as primary`}
                   />
                 </RuleField>
-                <RuleField title={gt("Cross-review model")}>
+                <RuleField title={gt`Cross-review model`}>
                   <OfficialModelPicker
                     environmentId={environmentId}
                     value={reviewModel}
                     disabled={actionMode === "diagnose_only"}
                     onChange={setReviewModel}
-                    ariaLabel={gt("Cross-review model")}
-                    emptyOptionLabel={gt("Disabled")}
+                    ariaLabel={gt`Cross-review model`}
+                    emptyOptionLabel={gt`Disabled`}
                   />
                   <p className="text-xs text-muted-foreground">
-                    {gt(
-                      "Only in fix modes. A second model reviews changes and test results before writing back to ZenTao.",
-                    )}
+                    {gt`Only in fix modes. A second model reviews changes and test results before writing back to ZenTao.`}
                   </p>
                 </RuleField>
-                <RuleField title={gt("If the primary model fails")}>
+                <RuleField title={gt`If the primary model fails`}>
                   <Select
                     value={retryWithBackup ? "retry" : "stop"}
                     onValueChange={(next) => {
                       if (next) setRetryWithBackup(next === "retry");
                     }}
                   >
-                    <SelectTrigger size="sm" aria-label={gt("If the primary model fails")}>
+                    <SelectTrigger size="sm" aria-label={gt`If the primary model fails`}>
                       <SelectValue>
-                        {retryWithBackup
-                          ? gt("Retry once with a backup model")
-                          : gt("End the task")}
+                        {retryWithBackup ? gt`Retry once with a backup model` : gt`End the task`}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
-                      <SelectItem value="stop">{gt("End the task")}</SelectItem>
-                      <SelectItem value="retry">{gt("Retry once with a backup model")}</SelectItem>
+                      <SelectItem value="stop">{gt`End the task`}</SelectItem>
+                      <SelectItem value="retry">{gt`Retry once with a backup model`}</SelectItem>
                     </SelectPopup>
                   </Select>
                 </RuleField>
                 {retryWithBackup && (
                   <div ref={backupField}>
-                    <RuleField title={gt("Backup model")}>
+                    <RuleField title={gt`Backup model`}>
                       <OfficialModelPicker
                         environmentId={environmentId}
                         value={fallbackModel}
                         diagnosisOnly={diagnosisOnly}
                         onChange={setFallbackModel}
-                        ariaLabel={gt("Backup model")}
-                        emptyOptionLabel={fallbackModel ? undefined : gt("Select a model…")}
+                        ariaLabel={gt`Backup model`}
+                        emptyOptionLabel={fallbackModel ? undefined : gt`Select a model…`}
                       />
                     </RuleField>
                   </div>
                 )}
               </div>
             </RuleSection>
-            <RuleSection title={gt("Execution and write-back")} summary={executionSummary}>
-              <RuleField title={gt("Execution mode")}>
+            <RuleSection title={gt`Execution and write-back`} summary={executionSummary}>
+              <RuleField title={gt`Execution mode`}>
                 <Select
                   value={actionMode}
                   onValueChange={(next) => {
                     if (next) setActionMode(next as IssueAutomationActionMode);
                   }}
                 >
-                  <SelectTrigger size="sm" aria-label={gt("Execution mode")}>
+                  <SelectTrigger size="sm" aria-label={gt`Execution mode`}>
                     <SelectValue>{actionModeLabel(actionMode)}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
@@ -1677,13 +1670,13 @@ export function ProfileModal({
                 </Select>
               </RuleField>
               <div className="flex items-center justify-between gap-3">
-                <Label htmlFor="issue-rule-write">{gt("Automatically write back to ZenTao")}</Label>
+                <Label htmlFor="issue-rule-write">{gt`Automatically write back to ZenTao`}</Label>
                 <Switch
                   id="issue-rule-write"
                   size="sm"
                   checked={autoWriteComment}
                   onCheckedChange={setAutoWriteComment}
-                  aria-label={gt("Automatically write back to ZenTao")}
+                  aria-label={gt`Automatically write back to ZenTao`}
                   aria-describedby="issue-rule-write-back-description"
                 />
               </div>
@@ -1700,42 +1693,40 @@ export function ProfileModal({
                   </T>
                 </p>
               ) : null}
-              <RuleSection title={gt("More execution settings")}>
-                <RuleField title={gt("Worktree base branch")}>
+              <RuleSection title={gt`More execution settings`}>
+                <RuleField title={gt`Worktree base branch`}>
                   <Input
                     size="sm"
-                    aria-label={gt("Worktree base branch")}
+                    aria-label={gt`Worktree base branch`}
                     value={baseBranch}
                     onChange={(e) => setBaseBranch(e.target.value)}
-                    placeholder={gt("Default HEAD")}
+                    placeholder={gt`Default HEAD`}
                   />
                 </RuleField>
-                <RuleField title={gt("Custom team prompt instructions")}>
+                <RuleField title={gt`Custom team prompt instructions`}>
                   <Textarea
                     rows={2}
-                    aria-label={gt("Custom team prompt instructions")}
+                    aria-label={gt`Custom team prompt instructions`}
                     value={customPromptInstructions}
                     onChange={(e) => setCustomPromptInstructions(e.target.value)}
-                    placeholder={gt(
-                      "e.g. Run unit tests before finishing and list affected API routes.",
-                    )}
+                    placeholder={gt`e.g. Run unit tests before finishing and list affected API routes.`}
                   />
                 </RuleField>
               </RuleSection>
             </RuleSection>
             <RuleSection
-              title={gt("Feishu notifications")}
+              title={gt`Feishu notifications`}
               summary={
                 supportsFeishuNotifications
                   ? notifyFeishu
-                    ? gt("Enabled")
-                    : gt("Disabled")
-                  : gt("Unavailable")
+                    ? gt`Enabled`
+                    : gt`Disabled`
+                  : gt`Unavailable`
               }
             >
               <div className="flex items-center justify-between gap-3">
                 <Label htmlFor="issue-rule-notify-feishu" id="issue-rule-notify-feishu-label">
-                  {gt("Notify Feishu when a task ends")}
+                  {gt`Notify Feishu when a task ends`}
                 </Label>
                 <Switch
                   id="issue-rule-notify-feishu"
@@ -1754,12 +1745,12 @@ export function ProfileModal({
               </div>
               {!supportsFeishuNotifications && (
                 <p id="issue-rule-feishu-unavailable" className="text-xs text-muted-foreground">
-                  {gt("Update the server to configure Feishu notifications.")}
+                  {gt`Update the server to configure Feishu notifications.`}
                 </p>
               )}
               {supportsFeishuNotifications && notifyFeishu && (
                 <div ref={feishuWebhookField} className="space-y-1.5">
-                  <Label htmlFor="issue-rule-feishu-webhook">{gt("Group bot webhook")}</Label>
+                  <Label htmlFor="issue-rule-feishu-webhook">{gt`Group bot webhook`}</Label>
                   <SecretInput
                     id="issue-rule-feishu-webhook"
                     size="sm"
@@ -1769,7 +1760,7 @@ export function ProfileModal({
                       setFeishuWebhook(event.target.value);
                       setFeishuWebhookInvalid(false);
                     }}
-                    placeholder={gt("Paste the Feishu group bot webhook")}
+                    placeholder={gt`Paste the Feishu group bot webhook`}
                     aria-required={!hasFeishuWebhook}
                     aria-invalid={feishuWebhookInvalid}
                     aria-describedby={
@@ -1782,7 +1773,7 @@ export function ProfileModal({
                       id="issue-rule-feishu-webhook-error"
                       className="text-xs text-destructive"
                     >
-                      {gt("Enter a valid Feishu group bot webhook.")}
+                      {gt`Enter a valid Feishu group bot webhook.`}
                     </p>
                   )}
                 </div>
@@ -1795,7 +1786,7 @@ export function ProfileModal({
           <div className="flex w-full flex-col gap-2">
             {errorText ? (
               <Alert variant="error">
-                <AlertTitle>{gt("Could not save rule")}</AlertTitle>
+                <AlertTitle>{gt`Could not save rule`}</AlertTitle>
                 <AlertDescription>{errorText}</AlertDescription>
               </Alert>
             ) : null}

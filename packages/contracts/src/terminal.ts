@@ -3,6 +3,8 @@ import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 export const DEFAULT_TERMINAL_ID = "term-1";
+// Environment-owned terminals never participate in a conversation's cleanup.
+export const GLOBAL_TERMINAL_THREAD_ID = "global-terminals";
 export const DEFAULT_MAX_TERMINAL_BUFFER_BYTES = 512 * 1024;
 
 const historyEncoder = new TextEncoder();
@@ -115,12 +117,16 @@ function scanSnapshotContinuation(state: number, data: string, limit = data.leng
     }
     replacementCount = remainingBytes;
   };
+  // Inside a CSI Ghostty executes 0x00-0x0F as they arrive, so a dropped CSI keeps them.
+  let executed = "";
   let end = 0;
   while (state !== TERMINAL_SEQUENCE_GROUND && end < limit) {
-    state = nextTerminalSequenceState(state, data.charCodeAt(end), replayC1);
+    const unit = data.charCodeAt(end);
+    if ((state & 7) === SEQUENCE_CSI && unit < 0x10) executed += data[end];
+    state = nextTerminalSequenceState(state, unit, replayC1);
     end += 1;
   }
-  return { state, end, control, replacementCount };
+  return { state, end, control: executed + control, replacementCount };
 }
 
 /** Skip the continuation of an omitted snapshot prefix, retaining any new escape sequence. */
@@ -144,10 +150,10 @@ export function skipTerminalSnapshotContinuation(state: number, data: string) {
     return { state: next, data: control + "\ufffd".repeat(replacementCount) + data.slice(end) };
   }
   // Hold a final ESC until we know whether it starts a new sequence or completes ST.
-  if (end + 1 === data.length) return { state: SEQUENCE_ESCAPE, data: "" };
+  if (end + 1 === data.length) return { state: SEQUENCE_ESCAPE, data: control };
   return {
     state: TERMINAL_SEQUENCE_GROUND,
-    data: data.slice(data[end + 1] === "\\" ? end + 2 : end),
+    data: control + data.slice(data[end + 1] === "\\" ? end + 2 : end),
   };
 }
 
@@ -193,17 +199,19 @@ export function retainedTerminalHistory(history: string, maxBytes: number): stri
 /** Keep a whole unfinished prefix when possible, or skip its continuation during replay. */
 export function retainTerminalSnapshotHistory(history: string, maxBytes: number) {
   const retained = retainedTerminalHistory(history, maxBytes);
-  if (retained.length > 0) return { history: retained };
-
-  // The last ESC starts a sequence independently of the discarded prefix.
+  // The last ESC starts a sequence independently of the discarded prefix. Without one in
+  // the retained text, a history ending outside ground was cut inside its final sequence.
   const start = history.lastIndexOf("\u001b");
-  if (start < 0) return { history: retained };
+  if (start < 0 || retained.includes("\u001b")) return { history: retained };
   const state = terminalSequenceStateAfter(TERMINAL_SEQUENCE_GROUND, history, start);
   if (state === TERMINAL_SEQUENCE_GROUND) return { history: retained };
   const pending = history.slice(start);
-  return historyEncoder.encode(pending).byteLength <= maxBytes
-    ? { history: pending }
-    : { history: "", historySequenceState: state };
+  const pendingBytes = historyEncoder.encode(pending).byteLength;
+  if (pendingBytes > maxBytes) return { history: retained, historySequenceState: state };
+  // Keep controls recovered from the clipped prefix that still fit beside the pending sequence.
+  return {
+    history: retainedTerminalHistory(history.slice(0, start), maxBytes - pendingBytes) + pending,
+  };
 }
 
 const TrimmedNonEmptyStringSchema = TrimmedNonEmptyString;
@@ -214,6 +222,18 @@ const TerminalRowsSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).ch
   Schema.isLessThanOrEqualTo(500),
 );
 const TerminalIdSchema = TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(128));
+
+export const GlobalTerminalOpenInput = Schema.Struct({
+  terminalId: Schema.optional(TerminalIdSchema),
+  cwd: Schema.optional(TrimmedNonEmptyStringSchema),
+});
+export type GlobalTerminalOpenInput = typeof GlobalTerminalOpenInput.Type;
+
+export const GlobalTerminalReadInput = Schema.Struct({
+  terminalId: TerminalIdSchema,
+  maxChars: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_536 }))),
+});
+export type GlobalTerminalReadInput = typeof GlobalTerminalReadInput.Type;
 const TerminalEnvKeySchema = Schema.String.check(
   Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/),
 ).check(Schema.isMaxLength(128));
@@ -376,6 +396,13 @@ export const TerminalSummary = Schema.Struct({
 });
 export type TerminalSummary = typeof TerminalSummary.Type;
 
+export const GlobalTerminalReadResult = Schema.Struct({
+  terminal: TerminalSummary,
+  text: Schema.String,
+  truncated: Schema.Boolean,
+});
+export type GlobalTerminalReadResult = typeof GlobalTerminalReadResult.Type;
+
 const TerminalMetadataSnapshotEvent = Schema.Struct({
   type: Schema.Literal("snapshot"),
   terminals: Schema.Array(TerminalSummary),
@@ -385,6 +412,7 @@ const TerminalMetadataSnapshotEvent = Schema.Struct({
 const TerminalMetadataUpsertEvent = Schema.Struct({
   type: Schema.Literal("upsert"),
   terminal: TerminalSummary,
+  revealRequestId: Schema.optional(Schema.String),
 });
 
 const TerminalMetadataRemoveEvent = Schema.Struct({
@@ -453,6 +481,7 @@ const TerminalActivityEvent = Schema.Struct({
   type: Schema.Literal("activity"),
   hasRunningSubprocess: Schema.Boolean,
   label: Schema.String.check(Schema.isMaxLength(128)),
+  revealRequestId: Schema.optional(Schema.String),
   // Shared PTY grid changes ride on activity because older clients reject unknown event types.
   cols: Schema.optional(TerminalColsSchema),
   rows: Schema.optional(TerminalRowsSchema),

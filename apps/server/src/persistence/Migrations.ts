@@ -136,9 +136,18 @@ import Migration0122 from "./Migrations/122_IssueAutomationRunLinks.ts";
 import Migration0123 from "./Migrations/123_IssueAutomationRepair.ts";
 import Migration0124 from "./Migrations/124_IssueAutomationMcp.ts";
 import Migration0125 from "./Migrations/125_WorkflowRunSubject.ts";
-import Migration0126 from "./Migrations/126_IssueAutomationWorkspaceSync.ts";
-import Migration0127 from "./Migrations/127_IssueAutomationThreadTitles.ts";
-import Migration0128 from "./Migrations/128_IssueAutomationOutcomes.ts";
+import Migration0126 from "./Migrations/126_PeerLinkReachabilityErrors.ts";
+import Migration0127, {
+  hasAgentFeedbackErrorCode,
+} from "./Migrations/127_AgentFeedbackErrorCode.ts";
+import Migration0128 from "./Migrations/128_WorkflowOpenedRunReceipts.ts";
+import Migration0129 from "./Migrations/129_WorkflowRunTagIndex.ts";
+import Migration0130 from "./Migrations/130_PullRequestThreadIndex.ts";
+import Migration0131 from "./Migrations/131_WorkflowRunReferenceLookup.ts";
+import Migration0132 from "./Migrations/132_ScheduledTaskPendingOutcome.ts";
+import Migration0133 from "./Migrations/133_IssueAutomationWorkspaceSync.ts";
+import Migration0134 from "./Migrations/134_IssueAutomationThreadTitles.ts";
+import Migration0135 from "./Migrations/135_IssueAutomationOutcomes.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -267,9 +276,16 @@ const migrationEntries = [
   [123, "IssueAutomationRepair", Migration0123],
   [124, "IssueAutomationMcp", Migration0124],
   [125, "WorkflowRunSubject", Migration0125],
-  [126, "IssueAutomationWorkspaceSync", Migration0126],
-  [127, "IssueAutomationThreadTitles", Migration0127],
-  [128, "IssueAutomationOutcomes", Migration0128],
+  [126, "PeerLinkReachabilityErrors", Migration0126],
+  [127, "AgentFeedbackErrorCode", Migration0127],
+  [128, "WorkflowOpenedRunReceipts", Migration0128],
+  [129, "WorkflowRunTagIndex", Migration0129],
+  [130, "PullRequestThreadIndex", Migration0130],
+  [131, "WorkflowRunReferenceLookup", Migration0131],
+  [132, "ScheduledTaskPendingOutcome", Migration0132],
+  [133, "IssueAutomationWorkspaceSync", Migration0133],
+  [134, "IssueAutomationThreadTitles", Migration0134],
+  [135, "IssueAutomationOutcomes", Migration0135],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -289,8 +305,17 @@ export function skippedV2Migrations(
   recorded: ReadonlyArray<{ readonly id: number; readonly name: string }>,
   throughId?: number,
 ): string[] {
-  const latestRecordedId = Math.max(0, ...recorded.map((row) => row.id));
-  const recordedNames = new Map(recorded.map((row) => [row.id, row.name]));
+  // Startup releases these fork ids before applying the canonical migrations from 126 onward.
+  const history = recorded.filter(
+    ({ id, name }) =>
+      !(
+        (id === 126 && name === "IssueAutomationWorkspaceSync") ||
+        (id === 127 && name === "IssueAutomationThreadTitles") ||
+        (id === 128 && name === "IssueAutomationOutcomes")
+      ),
+  );
+  const latestRecordedId = Math.max(0, ...history.map((row) => row.id));
+  const recordedNames = new Map(history.map((row) => [row.id, row.name]));
   return migrationManifest.flatMap(([id, name]) => {
     if (
       id < FIRST_V2_MIGRATION_ID ||
@@ -299,9 +324,6 @@ export function skippedV2Migrations(
     )
       return [];
     const recordedName = recordedNames.get(id);
-    // The released peer-link build used 126. Startup installs the missing task column atomically.
-    if (id === 126 && latestRecordedId === 126 && recordedName === "PeerLinkReachabilityErrors")
-      return [];
     return recordedName === name ? [] : [`${id}_${name} (recorded: ${recordedName ?? "nothing"})`];
   });
 }
@@ -378,11 +400,20 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   const includesV2 =
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
   const sql = yield* SqlClient.SqlClient;
-  if (hasPending) {
+  const reconcile = Effect.gen(function* () {
     const ledgerTables = yield* sql`
       SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
     `;
     if (ledgerTables.length > 0) {
+      const upstreamFeedback = yield* sql`SELECT 1 FROM effect_sql_migrations
+        WHERE migration_id = 121 AND name = 'AgentFeedbackErrorCode'`;
+      if (upstreamFeedback.length && !(yield* hasAgentFeedbackErrorCode)) {
+        return yield* new Migrator.MigrationError({
+          kind: "BadState",
+          message:
+            "Upstream migration 121_AgentFeedbackErrorCode does not match the database schema.",
+        });
+      }
       yield* sql`
         DELETE FROM effect_sql_migrations
         WHERE (migration_id IN (106, 108, 111, 112, 117) AND name = 'IssueAutomation')
@@ -392,31 +423,25 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
            OR (migration_id = 112 AND name = 'IssueAutomationRepair')
            OR (migration_id = 113 AND name = 'IssueAutomationMcp')
            OR (migration_id = 119 AND name = 'WorkflowRunSubject')
+           OR (migration_id = 120 AND name = 'PeerLinkReachabilityErrors')
+           OR (migration_id = 121 AND name = 'AgentFeedbackErrorCode')
+           OR (migration_id = 122 AND name = 'WorkflowOpenedRunReceipts')
+           OR (migration_id = 123 AND name = 'WorkflowRunTagIndex')
+           OR (migration_id = 124 AND name = 'PullRequestThreadIndex')
+           OR (migration_id = 125 AND name = 'WorkflowRunReferenceLookup')
+           OR (migration_id = 126 AND name = 'ScheduledTaskPendingOutcome')
+           OR (migration_id = 126 AND name = 'IssueAutomationWorkspaceSync')
+           OR (migration_id = 127 AND name = 'IssueAutomationThreadTitles')
+           OR (migration_id = 128 AND name = 'IssueAutomationOutcomes')
       `;
     }
-  }
-  // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
-  const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
-  if (includesV2) {
-    yield* assertV2MigrationsCanRun(toMigrationInclusive);
-  }
-  if (hasPending && (toMigrationInclusive ?? latestMigrationId) >= 126) {
-    const tables = yield* sql`SELECT name FROM sqlite_schema WHERE name = 'effect_sql_migrations'`;
-    if (tables.length) {
-      yield* sql.withTransaction(
-        Effect.gen(function* () {
-          const legacy = yield* sql`SELECT 1 FROM effect_sql_migrations
-          WHERE migration_id = 126 AND name = 'PeerLinkReachabilityErrors'
-            AND NOT EXISTS (SELECT 1 FROM effect_sql_migrations WHERE migration_id > 126)`;
-          if (!legacy.length) return;
-          const column =
-            yield* sql`SELECT 1 FROM pragma_table_info('issue_automation_tasks') WHERE name = 'workspace_sync_json'`;
-          if (!column.length) yield* Migration0126;
-          yield* sql`UPDATE effect_sql_migrations SET name = 'IssueAutomationWorkspaceSync' WHERE migration_id = 126`;
-        }),
-      );
-    }
-  }
+    const preview = includesV2 ? yield* reconcileV2PreviewMigration() : [];
+    if (includesV2) yield* assertV2MigrationsCanRun(toMigrationInclusive);
+    return preview;
+  });
+  // Roll back ledger edits on incompatible histories; avoid taking a write lock on normal startup.
+  const previewMigrations = hasPending ? yield* sql.withTransaction(reconcile) : [];
+  if (!hasPending && includesV2) yield* assertV2MigrationsCanRun(toMigrationInclusive);
   const ledger = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;

@@ -71,11 +71,23 @@ export type SheetMethods = {
    * saved on a hidden sheet. Undefined when no sheet is visible.
    */
   readonly open: Method<
-    { readonly bytes: ArrayBuffer; readonly view: WorkbookView },
+    {
+      readonly bytes: ArrayBuffer;
+      readonly original?: ArrayBuffer | undefined;
+      readonly view: WorkbookView;
+    },
     { readonly tabs: readonly SheetTab[]; readonly layout: SheetLayout } | undefined
   >;
   /** Makes a sheet the active one; rejects, leaving the sheet before it active, when it cannot open. */
   readonly show: Method<{ readonly sheet: number }, SheetLayout>;
+  readonly search: Method<
+    { sheet: number; query: string; offset: number },
+    import("../previewSearchResults").SearchPage
+  >;
+  readonly track: Method<
+    { sheet: number; axis: "row" | "column"; index: number; action: "hide" | "restore" | "delete" },
+    { layout: SheetLayout; hasHidden: boolean; copy?: ArrayBuffer }
+  >;
   /** Preview-only size changes in CSS pixels; the source file is never saved. */
   readonly resize: Method<
     {

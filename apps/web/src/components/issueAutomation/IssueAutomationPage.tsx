@@ -17,7 +17,7 @@ import type {
 } from "@t3tools/contracts";
 import { issueAutomationWorkbenchTitleZh } from "@t3tools/shared/issueAutomationTitle";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT, useLocale } from "gt-react";
+import { T, part, plural, useGT, useLocale } from "gt-react";
 import {
   ActivityIcon,
   BarChart3Icon,
@@ -50,7 +50,6 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 
-import { ComposerSurface } from "~/components/chat/ComposerSurface";
 import {
   OfficialModelPicker,
   useOfficialModelCatalog,
@@ -67,7 +66,6 @@ import { RelativeTime } from "~/components/RelativeTime";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { WorkspaceInspectorDrawer } from "~/components/WorkspaceInspectorDrawer";
 import {
-  WORKSPACE_BAR_ENTER_CLASS,
   WORKSPACE_TAB_PANEL_CLASS,
   WorkspacePageHeader,
   WorkspacePageTitle,
@@ -201,7 +199,7 @@ export function IssueAutomationPage() {
   const gt = useGT();
   const locale = useLocale();
   const pageTitle =
-    locale === "zh" ? issueAutomationWorkbenchTitleZh : gt("ZenTao Issue Auto-Analysis");
+    locale === "zh" ? issueAutomationWorkbenchTitleZh : gt`ZenTao Issue Auto-Analysis`;
   const navigate = useNavigate();
   const actionModeLabel = useActionModeLabel();
   const isWideDesktop = useMediaQuery("(min-width: 1024px)");
@@ -317,7 +315,6 @@ export function IssueAutomationPage() {
   }
   const selectedProject = runProjects.get(runProjectKey);
   const selectedRunProject = selectedProject?.key ?? "all";
-  const projectGroups = selectedProject?.groups ?? taskGroups;
   const [scanningProfileId, setScanningProfileId] = useState<IssueAutomationProfile["id"] | null>(
     null,
   );
@@ -327,7 +324,10 @@ export function IssueAutomationPage() {
   } | null>(null);
 
   const [selectedIssueKey, setSelectedIssueKey] = useState<string | null>(null);
-  const [checkedIssueKeys, setCheckedIssueKeys] = useState<ReadonlyArray<string>>([]);
+  const [checkedIssues, setCheckedIssues] = useState<{
+    scope: string;
+    keys: ReadonlyArray<string>;
+  } | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorSubTab>("detail");
@@ -339,6 +339,23 @@ export function IssueAutomationPage() {
   const [editingProfile, setEditingProfile] = useState<IssueAutomationProfile | null>(null);
 
   const scopePrefKey = makeScopePrefKey(activeConnector?.id, effectiveScopeId);
+  const issueSelectionScope = JSON.stringify([
+    environmentId,
+    activeConnector?.id,
+    effectiveScopeId,
+  ]);
+  const checkedIssueKeys = checkedIssues?.scope === issueSelectionScope ? checkedIssues.keys : [];
+  const setCheckedIssueKeys = (
+    next: ReadonlyArray<string> | ((previous: ReadonlyArray<string>) => ReadonlyArray<string>),
+  ) => {
+    setCheckedIssues((current) => ({
+      scope: issueSelectionScope,
+      keys:
+        typeof next === "function"
+          ? next(current?.scope === issueSelectionScope ? current.keys : [])
+          : next,
+    }));
+  };
 
   const scannedProfile =
     scanSelection && scanSelection.environmentId === environmentId
@@ -613,16 +630,6 @@ export function IssueAutomationPage() {
     environmentId !== null;
   const desktopInspectorVisible = inspectorActive && isWideDesktop;
 
-  const runsQuickSummary = computeIssueAutomationAnalytics({
-    tasks:
-      selectedRunProject === "all" ? runTasks : projectGroups.flatMap((group) => group.attempts),
-    range: "all",
-    scopeMode: "all",
-    currentConnectorId: activeConnector?.id ?? null,
-    currentScopeId: effectiveScopeId,
-    projectTitleById,
-  });
-
   const openThread = (threadId: ThreadId) => {
     if (!environmentId) return;
     const params = buildThreadRouteParams(scopeThreadRef(environmentId, threadId));
@@ -684,7 +691,7 @@ export function IssueAutomationPage() {
     if (result._tag === "Failure") {
       toastManager.add({
         type: "error",
-        title: gt("Could not scan issues"),
+        title: gt`Could not scan issues`,
         description: formatEnvironmentQueryError(result.cause),
       });
       return;
@@ -724,8 +731,8 @@ export function IssueAutomationPage() {
     if (!chosenProjectId || !chosenModel) {
       toastManager.add({
         type: "error",
-        title: gt("Missing repository or model"),
-        description: gt("Add at least one local project and an active model provider first."),
+        title: gt`Missing repository or model`,
+        description: gt`Add at least one local project and an active model provider first.`,
       });
       return;
     }
@@ -774,8 +781,8 @@ export function IssueAutomationPage() {
       const err = squashAtomCommandFailure(res);
       toastManager.add({
         type: "error",
-        title: gt("Failed to start analysis"),
-        description: err instanceof Error ? err.message : gt("Dispatch failed."),
+        title: gt`Failed to start analysis`,
+        description: err instanceof Error ? err.message : gt`Dispatch failed.`,
       });
       return;
     }
@@ -814,8 +821,8 @@ export function IssueAutomationPage() {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: kind === "repair" ? gt("Failed to start repair") : gt("Failed to start analysis"),
-        description: error instanceof Error ? error.message : gt("Dispatch failed."),
+        title: kind === "repair" ? gt`Failed to start repair` : gt`Failed to start analysis`,
+        description: error instanceof Error ? error.message : gt`Dispatch failed.`,
       });
       return;
     }
@@ -838,7 +845,7 @@ export function IssueAutomationPage() {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not confirm repair"),
+        title: gt`Could not confirm repair`,
         ...(error instanceof Error ? { description: error.message } : {}),
       });
     }
@@ -851,7 +858,7 @@ export function IssueAutomationPage() {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not cancel diagnosis"),
+        title: gt`Could not cancel diagnosis`,
         ...(error instanceof Error ? { description: error.message } : {}),
       });
     }
@@ -872,8 +879,8 @@ export function IssueAutomationPage() {
       const err = squashAtomCommandFailure(res);
       toastManager.add({
         type: "error",
-        title: gt("ZenTao write-back failed"),
-        description: err instanceof Error ? err.message : gt("The platform rejected the write."),
+        title: gt`ZenTao write-back failed`,
+        description: err instanceof Error ? err.message : gt`The platform rejected the write.`,
       });
       return false;
     }
@@ -881,7 +888,7 @@ export function IssueAutomationPage() {
     remoteIssuesQuery.refresh();
     toastManager.add({
       type: "success",
-      title: gt("Synced to ZenTao"),
+      title: gt`Synced to ZenTao`,
     });
     return true;
   };
@@ -889,15 +896,15 @@ export function IssueAutomationPage() {
   const browseFilterLabel = (filter: IssueAutomationBrowseFilter): string => {
     switch (filter) {
       case "unresolved":
-        return gt("Unresolved");
+        return gt`Unresolved`;
       case "unclosed":
-        return gt("Unclosed");
+        return gt`Unclosed`;
       case "assigntome":
-        return gt("Assigned to me");
+        return gt`Assigned to me`;
       case "openedbyme":
-        return gt("Opened by me");
+        return gt`Opened by me`;
       case "all":
-        return gt("All issues");
+        return gt`All issues`;
     }
   };
 
@@ -937,8 +944,9 @@ export function IssueAutomationPage() {
     }))
     .filter((project) => project.groups.length > 0);
 
-  const allVisibleChecked =
-    issues.length > 0 && issues.every((issue) => checkedIssueKeys.includes(issue.key));
+  const checkedKeys = new Set(checkedIssueKeys);
+  const visibleCheckedCount = issues.filter((issue) => checkedKeys.has(issue.key)).length;
+  const allVisibleChecked = issues.length > 0 && visibleCheckedCount === issues.length;
 
   const inspectorBody =
     environmentId !== null ? (
@@ -1009,57 +1017,9 @@ export function IssueAutomationPage() {
               className="flex items-center gap-2 [-webkit-app-region:no-drag]"
               data-workspace-titlebar-controls
             >
-              {activeConnector ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        size="sm"
-                        variant={activeConnectorHealthy ? "ghost" : "outline"}
-                        aria-label={gt("Edit connection settings")}
-                        onClick={() => {
-                          setEditingConnector(activeConnector);
-                          setConnectorModalOpen(true);
-                        }}
-                      />
-                    }
-                  >
-                    <span
-                      aria-hidden
-                      className={cn(
-                        "size-2 shrink-0 rounded-full",
-                        activeConnectorHealthy ? "bg-primary" : "bg-warning",
-                      )}
-                    />
-                    <span className="max-w-28 truncate xl:max-w-48">
-                      {activeConnector.name}
-                      <span className="hidden text-muted-foreground xl:inline">
-                        {" "}
-                        · {activeConnector.viewerName ?? activeConnector.name}
-                      </span>
-                    </span>
-                    <PencilIcon className="size-3 shrink-0 opacity-70" />
-                  </TooltipTrigger>
-                  <TooltipPopup side="bottom">{gt("Edit connection settings")}</TooltipPopup>
-                </Tooltip>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!canConfigureConnector}
-                  onClick={() => {
-                    setEditingConnector(null);
-                    setConnectorModalOpen(true);
-                  }}
-                >
-                  <Plug2Icon className="size-3.5" />
-                  <T>Connect ZenTao</T>
-                </Button>
-              )}
-
               {activeConnector?.status === "disconnected" ? (
                 <Button
-                  size="xs"
+                  size="sm"
                   variant="outline"
                   disabled={!canConfigureConnector}
                   onClick={() => {
@@ -1071,17 +1031,32 @@ export function IssueAutomationPage() {
                   <T>Authorize MCP</T>
                 </Button>
               ) : activeConnector ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setEditingProfile(matchedScopeProfile);
-                    setProfileModalOpen(true);
-                  }}
-                >
-                  <Settings2Icon className="size-3.5" />
-                  <T>Unattended rule</T>
-                </Button>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={gt`Edit connection settings`}
+                        onClick={() => {
+                          setEditingConnector(activeConnector);
+                          setConnectorModalOpen(true);
+                        }}
+                      />
+                    }
+                  >
+                    <span
+                      aria-hidden
+                      className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        activeConnectorHealthy ? "bg-success" : "bg-warning",
+                      )}
+                    />
+                    <span className="max-w-24 truncate sm:max-w-40">{activeConnector.name}</span>
+                    <PencilIcon className="size-3 shrink-0 opacity-70" />
+                  </TooltipTrigger>
+                  <TooltipPopup side="bottom">{gt`Edit connection settings`}</TooltipPopup>
+                </Tooltip>
               ) : null}
 
               {activeTab === "issues" || activeTab === "runs" ? (
@@ -1092,7 +1067,7 @@ export function IssueAutomationPage() {
                         size="icon-sm"
                         variant={inspectorActive ? "secondary" : "ghost"}
                         disabled={!hasSelection}
-                        aria-label={gt("Toggle detail inspector")}
+                        aria-label={gt`Toggle detail inspector`}
                         onClick={() => setInspectorOpen((open) => !open)}
                       />
                     }
@@ -1100,7 +1075,7 @@ export function IssueAutomationPage() {
                     <PanelRightIcon className="size-4" />
                   </TooltipTrigger>
                   <TooltipPopup side="bottom">
-                    {hasSelection ? gt("Toggle detail panel") : gt("Select an issue or run first")}
+                    {hasSelection ? gt`Toggle detail panel` : gt`Select an issue or run first`}
                   </TooltipPopup>
                 </Tooltip>
               ) : null}
@@ -1125,6 +1100,8 @@ export function IssueAutomationPage() {
                   <T>Issue list</T>
                 </Toggle>
                 <Toggle value="runs">
+                  <WorkflowIcon className="size-3.5" />
+                  <T>Runs</T>
                   {snapshot.activeRunCount > 0 ? (
                     <Spinner size="xs" />
                   ) : (
@@ -1152,14 +1129,10 @@ export function IssueAutomationPage() {
                     <BotIcon />
                   </EmptyMedia>
                   <EmptyTitle>
-                    <T>Enterprise Issue Auto-Analysis & Resolution</T>
+                    <T>Connect ZenTao</T>
                   </EmptyTitle>
                   <EmptyDescription>
-                    <T>
-                      Connect your ZenTao MCP service, bind products to multiple local code
-                      repositories, and dispatch local AI models for unattended root-cause
-                      diagnosis, isolated Worktree fixes, and automatic comment write-back.
-                    </T>
+                    <T>Browse issues and run diagnoses from this workspace.</T>
                   </EmptyDescription>
                 </EmptyHeader>
                 <EmptyContent>
@@ -1171,7 +1144,7 @@ export function IssueAutomationPage() {
                     }}
                   >
                     <Plug2Icon className="size-4" />
-                    <T>Connect internal ZenTao</T>
+                    <T>Add connection</T>
                   </Button>
                 </EmptyContent>
               </Empty>
@@ -1181,8 +1154,7 @@ export function IssueAutomationPage() {
               key="issues"
               className={cn("flex min-h-0 flex-1 flex-col", WORKSPACE_TAB_PANEL_CLASS)}
             >
-              {/* Fixed Non-Scrolling Issues Toolbar */}
-              <div className="shrink-0 space-y-2.5 border-b border-border/50 bg-background px-5 pt-3.5 pb-2.5 sm:px-7">
+              <div className="shrink-0 space-y-2 border-b border-border/50 px-4 py-2.5 sm:px-6">
                 <div className="flex flex-wrap items-center gap-2">
                   {scannedProfile ? (
                     <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -1197,8 +1169,8 @@ export function IssueAutomationPage() {
                       <PullRequestSearchInput
                         value={keyword}
                         busy={remoteIssuesQuery.isPending && keyword.trim().length > 0}
-                        label={gt("Search issues")}
-                        placeholder={gt("Search bug ID, title, or module…")}
+                        label={gt`Search issues`}
+                        placeholder={gt`Search bug ID, title, or module…`}
                         onChange={(next) => {
                           setKeyword(next);
                           setPage(1);
@@ -1214,7 +1186,7 @@ export function IssueAutomationPage() {
                   {snapshot.connectors.length > 1 ? (
                     <Menu>
                       <MenuTrigger
-                        aria-label={gt("Select platform connection")}
+                        aria-label={gt`Select platform connection`}
                         render={<Button variant="outline" />}
                       >
                         <Plug2Icon className="size-3.5" />
@@ -1250,14 +1222,14 @@ export function IssueAutomationPage() {
                     scopes={sortedConnectorScopes}
                     value={effectiveScopeId}
                     onChange={handleSelectScope}
-                    ariaLabel={gt("Select ZenTao product")}
+                    ariaLabel={gt`Select ZenTao product`}
                     className="max-w-60"
                   />
 
                   {scannedProfile === null && (
                     <Menu>
                       <MenuTrigger
-                        aria-label={gt("Filter issues")}
+                        aria-label={gt`Filter issues`}
                         render={<Button variant="outline" />}
                       >
                         {browseType === "assigntome" || browseType === "openedbyme" ? (
@@ -1297,7 +1269,7 @@ export function IssueAutomationPage() {
                       projects={envProjects}
                       value={resolvedProjectId}
                       onChange={handleSelectProject}
-                      ariaLabel={gt("Default target repository")}
+                      ariaLabel={gt`Default target repository`}
                       size="default"
                       triggerVariant="outline"
                       leadingIcon={
@@ -1320,7 +1292,7 @@ export function IssueAutomationPage() {
                       onChange={(next) => {
                         if (next) handleSelectModel(next);
                       }}
-                      ariaLabel={gt("Default AI model")}
+                      ariaLabel={gt`Default AI model`}
                       size="sm"
                       popupSide="bottom"
                       popupAlign="end"
@@ -1336,7 +1308,7 @@ export function IssueAutomationPage() {
                   <Button
                     size="icon"
                     variant="outline"
-                    aria-label={gt("Refresh issues")}
+                    aria-label={gt`Refresh issues`}
                     disabled={remoteIssuesQuery.isPending}
                     onClick={remoteIssuesQuery.refresh}
                   >
@@ -1348,7 +1320,9 @@ export function IssueAutomationPage() {
                   <div className="flex items-center gap-2.5">
                     <Checkbox
                       checked={allVisibleChecked}
-                      aria-label={gt("Select all issues on this page")}
+                      indeterminate={visibleCheckedCount > 0 && !allVisibleChecked}
+                      disabled={issues.length === 0}
+                      aria-label={gt`Select all issues on this page`}
                       onCheckedChange={(checked) => {
                         if (checked) {
                           setCheckedIssueKeys(issues.map((i) => i.key));
@@ -1357,28 +1331,35 @@ export function IssueAutomationPage() {
                         }
                       }}
                     />
-                    <span>
-                      <strong className="font-medium text-foreground">{effectiveScopeName}</strong>{" "}
+                    <span className="tabular-nums">
                       {scannedProfile ? (
                         <>
-                          {" "}
-                          · {gt("Matches on this page")} {issues.length}
+                          {gt`Matches on this page`} {issues.length}
                         </>
-                      ) : (
+                      ) : issuePage && "total" in issuePage ? (
                         <>
-                          {" "}
-                          · <T>Total</T> {issuePage && "total" in issuePage ? issuePage.total : 0}
+                          <T>Total</T> {issuePage.total}
                         </>
-                      )}
+                      ) : null}
                     </span>
-                    {matchedScopeProfile ? (
-                      <Badge variant="secondary" size="sm">
-                        {matchedScopeProfile.enabled ? (
+                    {activeConnector && activeConnector.status !== "disconnected" ? (
+                      <Button
+                        size="xs"
+                        variant="ghost-muted"
+                        onClick={() => {
+                          setEditingProfile(matchedScopeProfile);
+                          setProfileModalOpen(true);
+                        }}
+                      >
+                        <Settings2Icon className="size-3.5" />
+                        {matchedScopeProfile?.enabled ? (
                           <T>Unattended polling active</T>
-                        ) : (
+                        ) : matchedScopeProfile ? (
                           <T>Rule paused</T>
+                        ) : (
+                          <T>Unattended rule</T>
                         )}
-                      </Badge>
+                      </Button>
                     ) : null}
                   </div>
 
@@ -1386,7 +1367,7 @@ export function IssueAutomationPage() {
                     <Button
                       size="icon-xs"
                       variant="ghost"
-                      aria-label={gt("Previous page")}
+                      aria-label={gt`Previous page`}
                       disabled={page <= 1 || remoteIssuesQuery.isPending}
                       onClick={() => changeIssuePage(page - 1)}
                     >
@@ -1398,7 +1379,7 @@ export function IssueAutomationPage() {
                     <Button
                       size="icon-xs"
                       variant="ghost"
-                      aria-label={gt("Next page")}
+                      aria-label={gt`Next page`}
                       disabled={!hasNextIssuesPage || remoteIssuesQuery.isPending}
                       onClick={() => changeIssuePage(page + 1)}
                     >
@@ -1408,14 +1389,13 @@ export function IssueAutomationPage() {
                 </div>
               </div>
 
-              {/* Independent Scrollable Issue Rows */}
-              <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-24 sm:px-7">
+              <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-4 py-2 sm:px-6">
                 {remoteIssuesQuery.isPending && issues.length === 0 ? (
                   <PullRequestListGhost rows={6} />
                 ) : remoteIssuesQuery.error !== null && issues.length === 0 ? (
                   <div className="pt-3">
                     <Alert variant="error">
-                      <AlertTitle>{gt("Could not load issues from ZenTao")}</AlertTitle>
+                      <AlertTitle>{gt`Could not load issues from ZenTao`}</AlertTitle>
                       <AlertDescription>{remoteIssuesQuery.error}</AlertDescription>
                       {activeConnector ? (
                         <AlertAction>
@@ -1457,19 +1437,21 @@ export function IssueAutomationPage() {
                 ) : (
                   <div className="flex flex-col gap-0.5">
                     {issues.map((issue) => {
-                      const checked = checkedIssueKeys.includes(issue.key);
+                      const checked = checkedKeys.has(issue.key);
                       const selected = inspectorActive && selectedIssueKey === issue.key;
                       return (
                         <div
                           key={issue.key}
                           className={cn(
-                            "group/issue-row flex items-center gap-2 rounded-md px-3 py-1 transition-colors",
-                            selected ? "bg-accent text-accent-foreground" : "hover:bg-accent/60",
+                            "group/issue-row flex items-center gap-2.5 rounded-lg border border-transparent px-3 py-1.5 transition-all duration-150",
+                            selected || checked
+                              ? "border-border/60 bg-accent text-accent-foreground shadow-xs"
+                              : "hover:border-border/40 hover:bg-accent/50",
                           )}
                         >
                           <Checkbox
                             checked={checked}
-                            aria-label={gt("Select {issue}", { issue: issue.displayKey })}
+                            aria-label={gt`Select ${{ issue: issue.displayKey }}`}
                             onCheckedChange={(next) =>
                               setCheckedIssueKeys((prev) =>
                                 next ? [...prev, issue.key] : prev.filter((k) => k !== issue.key),
@@ -1481,7 +1463,7 @@ export function IssueAutomationPage() {
                             type="button"
                             aria-current={selected ? "true" : undefined}
                             onClick={() => selectIssue(issue.key, issue.latestTaskId)}
-                            className={cn(PULL_REQUEST_ROW_CLASS, "min-w-0 flex-1 py-2")}
+                            className={cn(PULL_REQUEST_ROW_CLASS, "min-w-0 flex-1 py-1.5")}
                           >
                             <RemoteIssueStatusGlyph
                               status={issue.status}
@@ -1519,7 +1501,7 @@ export function IssueAutomationPage() {
                             />
                           </button>
 
-                          <div className="flex shrink-0 items-center gap-1">
+                          <div className="flex shrink-0 items-center gap-1.5">
                             {issue.latestTaskId ? (
                               <Button
                                 size="xs"
@@ -1550,18 +1532,100 @@ export function IssueAutomationPage() {
                   </div>
                 )}
               </div>
+              {checkedIssueKeys.length > 0 ? (
+                <div className="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-3 shrink-0 border-t border-border/80 bg-background/95 backdrop-blur-md px-4 py-2.5 sm:px-6 shadow-md transition-all">
+                  <div className="flex items-center gap-2">
+                    <span
+                      role="status"
+                      className="inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary tabular-nums"
+                    >
+                      {gt`${{ count: checkedIssueKeys.length }} selected`}
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="ghost-muted"
+                      aria-label={gt`Clear selection`}
+                      onClick={() => setCheckedIssueKeys([])}
+                    >
+                      <XIcon className="size-3" />
+                      <T>Clear selection</T>
+                    </Button>
+                  </div>
+
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <SearchableProjectMenu
+                      projects={envProjects}
+                      value={resolvedProjectId}
+                      onChange={handleSelectProject}
+                      ariaLabel={gt`Batch target repository`}
+                      size="compact"
+                      className="w-36 min-w-0"
+                    />
+
+                    {environmentId ? (
+                      <OfficialModelPicker
+                        diagnosisOnly={diagnosisOnly}
+                        environmentId={environmentId}
+                        value={resolvedModelSelection}
+                        onChange={(next) => {
+                          if (next) handleSelectModel(next);
+                        }}
+                        ariaLabel={gt`Batch AI model`}
+                        size="xs"
+                        popupSide="top"
+                        triggerClassName="w-40 min-w-0"
+                      />
+                    ) : null}
+
+                    <Select
+                      value={resolvedActionMode}
+                      onValueChange={(next) => {
+                        if (next) handleSelectActionMode(next as IssueAutomationActionMode);
+                      }}
+                    >
+                      <SelectTrigger
+                        size="compact"
+                        className="w-40 min-w-0"
+                        aria-label={gt`Batch execution mode`}
+                      >
+                        <SelectValue>{actionModeLabel(resolvedActionMode)}</SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup>
+                        <SelectItem value="fix_worktree_review">
+                          {actionModeLabel("fix_worktree_review")}
+                        </SelectItem>
+                        <SelectItem value="diagnose_only">
+                          {actionModeLabel("diagnose_only")}
+                        </SelectItem>
+                        <SelectItem value="auto_resolve">
+                          {actionModeLabel("auto_resolve")}
+                        </SelectItem>
+                      </SelectPopup>
+                    </Select>
+
+                    <Button
+                      size="xs"
+                      disabled={dispatching}
+                      onClick={() => void handleDispatchIssues(checkedIssueKeys)}
+                    >
+                      {dispatching ? <Spinner size="xs" /> : <PlayIcon className="size-3" />}
+                      <T>Run batch</T>
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : activeTab === "runs" ? (
             <div
               key="runs"
               className={cn("flex min-h-0 flex-1 flex-col", WORKSPACE_TAB_PANEL_CLASS)}
             >
-              {/* Fixed Non-Scrolling Runs Toolbar + Compact Telemetry Strip */}
-              <div className="shrink-0 space-y-2.5 border-b border-border/50 bg-background px-5 pt-3.5 pb-3 sm:px-7">
+              <div className="shrink-0 border-b border-border/50 px-4 py-2.5 sm:px-6">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <ToggleGroup
                     variant="segmented"
                     size="segmented"
+                    className="max-w-full flex-wrap"
                     value={[runFilter]}
                     onValueChange={(next) => {
                       const picked = next[0] as RunStatusFilter | undefined;
@@ -1652,15 +1716,11 @@ export function IssueAutomationPage() {
                         }
                       }}
                     >
-                      <SelectTrigger
-                        size="sm"
-                        className="max-w-48"
-                        aria-label={gt("Project scope")}
-                      >
-                        <SelectValue>{selectedProject?.name ?? gt("All projects")}</SelectValue>
+                      <SelectTrigger size="sm" className="max-w-48" aria-label={gt`Project scope`}>
+                        <SelectValue>{selectedProject?.name ?? gt`All projects`}</SelectValue>
                       </SelectTrigger>
                       <SelectPopup>
-                        <SelectItem value="all">{gt("All projects")}</SelectItem>
+                        <SelectItem value="all">{gt`All projects`}</SelectItem>
                         {[...runProjects.values()]
                           .toSorted((a, b) => a.name.localeCompare(b.name))
                           .map(({ key, name }) => (
@@ -1673,60 +1733,14 @@ export function IssueAutomationPage() {
                     <div className="min-w-48 flex-1 sm:max-w-sm">
                       <PullRequestSearchInput
                         value={runQuery}
-                        label={gt("Search automation runs")}
-                        placeholder={gt("Filter runs by bug, title, or model…")}
+                        label={gt`Search automation runs`}
+                        placeholder={gt`Filter runs by bug, title, or model…`}
                         onChange={setRunQuery}
                         onSubmit={setRunQuery}
                       />
                     </div>
                   </div>
                 </div>
-
-                {runsQuickSummary.totalRunsCount > 0 ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-xs text-muted-foreground">
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">
-                      <span>
-                        <T>Covered</T>:{" "}
-                        <strong className="font-mono text-foreground">
-                          {runsQuickSummary.uniqueIssuesCount}
-                        </strong>
-                      </span>
-                      <span>
-                        <T>Success rate</T>:{" "}
-                        <strong className="font-mono text-success">
-                          {runsQuickSummary.successRate !== null
-                            ? `${runsQuickSummary.successRate.toFixed(1)}%`
-                            : "-"}
-                        </strong>
-                      </span>
-                      <span>
-                        <T>Completion</T>:{" "}
-                        <strong className="font-mono text-foreground">
-                          {runsQuickSummary.completionRate !== null
-                            ? `${runsQuickSummary.completionRate.toFixed(1)}%`
-                            : "-"}
-                        </strong>
-                      </span>
-                      <span>
-                        <T>Avg time</T>:{" "}
-                        <strong className="font-mono text-foreground">
-                          {formatCompactDuration(runsQuickSummary.avgDurationMs)}
-                        </strong>
-                      </span>
-                      <span>
-                        <T>Saved</T>:{" "}
-                        <strong className="font-mono text-primary">
-                          ≈ {runsQuickSummary.estimatedHoursSaved.toFixed(1)}h
-                        </strong>
-                      </span>
-                    </div>
-
-                    <Button size="xs" variant="ghost" onClick={() => setActiveTab("analytics")}>
-                      <BarChart3Icon className="size-3.5 text-primary" />
-                      <T>Full analytics</T>
-                    </Button>
-                  </div>
-                ) : null}
               </div>
 
               {/* Independent Scrollable Run Rows */}
@@ -1738,7 +1752,7 @@ export function IssueAutomationPage() {
                         <BotIcon />
                       </EmptyMedia>
                       <EmptyTitle>
-                        {taskGroups.length ? gt("No results found.") : <T>No automation runs</T>}
+                        {taskGroups.length ? gt`No results found.` : <T>No automation runs</T>}
                       </EmptyTitle>
                       {taskGroups.length === 0 && (
                         <EmptyDescription>
@@ -1762,9 +1776,7 @@ export function IssueAutomationPage() {
                             />
                             <span className="truncate">{section.name}</span>
                             <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
-                              {gt("{count, plural, one {{count} item} other {{count} items}}", {
-                                count: section.groups.length,
-                              })}
+                              {gt`${plural({ count: section.groups.length }, { one: part`${{ count: section.groups.length }} item`, other: part`${{ count: section.groups.length }} items` })}`}
                             </span>
                           </CollapsibleTrigger>
                         </h2>
@@ -1781,7 +1793,7 @@ export function IssueAutomationPage() {
                                 <Collapsible key={key}>
                                   <div
                                     className={cn(
-                                      "flex items-center gap-2 rounded-md px-3 py-1 transition-colors",
+                                      "flex flex-col items-stretch gap-1 rounded-md px-3 py-1 transition-colors sm:flex-row sm:items-center sm:gap-2",
                                       selected
                                         ? "bg-accent text-accent-foreground"
                                         : "hover:bg-accent/60",
@@ -1834,15 +1846,13 @@ export function IssueAutomationPage() {
                                       />
                                     </button>
 
-                                    <div className="flex shrink-0 items-center gap-3 pl-2">
+                                    <div className="flex flex-wrap items-center justify-end gap-2 sm:shrink-0 sm:gap-3 sm:pl-2">
                                       {hasHistory ? (
                                         <CollapsibleTrigger
                                           render={<Button variant="ghost-muted" size="xs" />}
                                         >
                                           <ChevronDownIcon className="size-3.5" />
-                                          {gt("Execution history · {count} runs", {
-                                            count: attempts.length,
-                                          })}
+                                          {gt`Execution history · ${{ count: attempts.length }} runs`}
                                         </CollapsibleTrigger>
                                       ) : null}
                                       <div className="flex min-w-16 items-center justify-end">
@@ -1929,9 +1939,7 @@ export function IssueAutomationPage() {
                                             className="flex flex-wrap items-center gap-2 py-1 pe-3 text-xs"
                                           >
                                             <span className="text-muted-foreground">
-                                              {gt("Run {number}", {
-                                                number: attempts.length - index,
-                                              })}
+                                              {gt`Run ${{ number: attempts.length - index }}`}
                                             </span>
                                             <StageBadge stage={attempt.stage} task={attempt} />
                                             <RelativeTime timestamp={attempt.createdAt} />
@@ -1967,8 +1975,7 @@ export function IssueAutomationPage() {
               key="analytics"
               className={cn("flex min-h-0 flex-1 flex-col", WORKSPACE_TAB_PANEL_CLASS)}
             >
-              {/* Fixed Non-Scrolling Analytics Filter Bar */}
-              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-background px-5 py-3 sm:px-7">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/50 px-4 py-2.5 sm:px-6">
                 <div className="flex flex-wrap items-center gap-2">
                   <ToggleGroup
                     variant="segmented"
@@ -1985,11 +1992,7 @@ export function IssueAutomationPage() {
                     </Toggle>
                     <Toggle value="current">
                       <FolderGit2Icon />
-                      <span className="max-w-52 truncate">
-                        {effectiveScopeName
-                          ? `#${effectiveScopeId} · ${effectiveScopeName}`
-                          : gt("Current product")}
-                      </span>
+                      <T>Current product</T>
                     </Toggle>
                   </ToggleGroup>
 
@@ -1998,7 +2001,7 @@ export function IssueAutomationPage() {
                       scopes={sortedConnectorScopes}
                       value={effectiveScopeId}
                       onChange={handleSelectScope}
-                      ariaLabel={gt("Switch product for analytics")}
+                      ariaLabel={gt`Switch product for analytics`}
                       className="max-w-56"
                     />
                   ) : null}
@@ -2028,9 +2031,16 @@ export function IssueAutomationPage() {
                 </ToggleGroup>
               </div>
 
-              <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-5 pt-5 sm:px-7">
+              <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-4 pt-4 sm:px-6">
                 <IssueAutomationAnalyticsView
-                  summary={analyticsSummary}
+                  summary={computeIssueAutomationAnalytics({
+                    tasks: snapshot.tasks,
+                    range: analyticsRange,
+                    scopeMode: analyticsScopeMode,
+                    currentConnectorId: activeConnector?.id ?? null,
+                    currentScopeId: effectiveScopeId,
+                    projectTitleById,
+                  })}
                   onJumpToRuns={(targetFilter) => {
                     setFromAnalytics(true);
                     setRunProjectKey("all");
@@ -2049,14 +2059,13 @@ export function IssueAutomationPage() {
             <div
               key="rules"
               className={cn(
-                "topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-24 sm:px-7",
+                "topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-4 pt-4 sm:px-6",
                 WORKSPACE_TAB_PANEL_CLASS,
               )}
             >
               <IssueAutomationRulesView
                 environmentId={environmentId}
                 canConfigureConnector={canConfigureConnector}
-                platforms={snapshot.platforms}
                 connectors={snapshot.connectors}
                 profiles={snapshot.profiles}
                 projects={envProjects}
@@ -2100,101 +2109,6 @@ export function IssueAutomationPage() {
               />
             </div>
           )}
-
-          {activeTab === "issues" && checkedIssueKeys.length > 0 ? (
-            <div
-              className={cn(
-                "pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-4",
-                WORKSPACE_BAR_ENTER_CLASS,
-                "starting:translate-y-2",
-              )}
-            >
-              <ComposerSurface.Shell className="pointer-events-auto w-full max-w-3xl">
-                <ComposerSurface.Host>
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-                    <div className="flex items-center gap-2 text-xs font-medium text-foreground">
-                      <Badge variant="secondary" size="sm">
-                        {checkedIssueKeys.length}
-                      </Badge>
-                      <span>
-                        <T>issues selected for batch diagnosis</T>
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <SearchableProjectMenu
-                        projects={envProjects}
-                        value={resolvedProjectId}
-                        onChange={handleSelectProject}
-                        ariaLabel={gt("Batch target repository")}
-                        size="compact"
-                        className="w-36 min-w-0"
-                      />
-
-                      {environmentId ? (
-                        <OfficialModelPicker
-                          diagnosisOnly={diagnosisOnly}
-                          environmentId={environmentId}
-                          value={resolvedModelSelection}
-                          onChange={(next) => {
-                            if (next) handleSelectModel(next);
-                          }}
-                          ariaLabel={gt("Batch AI model")}
-                          size="xs"
-                          popupSide="top"
-                          triggerClassName="w-40 min-w-0"
-                        />
-                      ) : null}
-
-                      <Select
-                        value={resolvedActionMode}
-                        onValueChange={(next) => {
-                          if (next) handleSelectActionMode(next as IssueAutomationActionMode);
-                        }}
-                      >
-                        <SelectTrigger
-                          size="compact"
-                          className="w-40 min-w-0"
-                          aria-label={gt("Batch execution mode")}
-                        >
-                          <SelectValue>{actionModeLabel(resolvedActionMode)}</SelectValue>
-                        </SelectTrigger>
-                        <SelectPopup>
-                          <SelectItem value="fix_worktree_review">
-                            {actionModeLabel("fix_worktree_review")}
-                          </SelectItem>
-                          <SelectItem value="diagnose_only">
-                            {actionModeLabel("diagnose_only")}
-                          </SelectItem>
-                          <SelectItem value="auto_resolve">
-                            {actionModeLabel("auto_resolve")}
-                          </SelectItem>
-                        </SelectPopup>
-                      </Select>
-
-                      <Button
-                        size="xs"
-                        disabled={dispatching}
-                        onClick={() => void handleDispatchIssues(checkedIssueKeys)}
-                      >
-                        {dispatching ? <Spinner size="xs" /> : <PlayIcon className="size-3" />}
-                        <T>Run batch</T>
-                      </Button>
-
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={gt("Clear selection")}
-                        onClick={() => setCheckedIssueKeys([])}
-                      >
-                        <XIcon className="size-3.5" />
-                      </Button>
-                    </div>
-                  </div>
-                </ComposerSurface.Host>
-              </ComposerSurface.Shell>
-            </div>
-          ) : null}
         </div>
 
         <WorkspaceInspectorDrawer
@@ -2202,7 +2116,7 @@ export function IssueAutomationPage() {
           scopeKey={environmentId}
           width={inspectorWidth}
           isResizing={isDraggingInspector}
-          resizeLabel={gt("Resize detail inspector")}
+          resizeLabel={gt`Resize detail inspector`}
           onResizePointerDown={startResizeInspector}
           onResizeKeyDown={handleInspectorSplitterKeyDown}
           onResizeDoubleClick={() =>
@@ -2236,11 +2150,9 @@ export function IssueAutomationPage() {
             if (pausedRuleCount > 0) {
               toastManager.add({
                 type: "warning",
-                title: gt("Connected to ZenTao"),
-                description: gt("Rules paused because their products are inaccessible: {count}.", {
-                  count: pausedRuleCount,
-                }),
-                actionProps: { children: gt("View rules"), onClick: () => setActiveTab("rules") },
+                title: gt`Connected to ZenTao`,
+                description: gt`Rules paused because their products are inaccessible: ${{ count: pausedRuleCount }}.`,
+                actionProps: { children: gt`View rules`, onClick: () => setActiveTab("rules") },
               });
             }
             if (!editingConnector) {

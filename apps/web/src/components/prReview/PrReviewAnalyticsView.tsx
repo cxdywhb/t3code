@@ -56,11 +56,7 @@ export function PrReviewAnalyticsView({
             <T>No review telemetry in selected time window</T>
           </EmptyTitle>
           <EmptyDescription>
-            <T>
-              Launch Multi-Model Fusion Reviews from the Cloud MR / PR Queue or widen the time range
-              above to inspect pipeline reliability, stage latency, defect interception, and
-              engineering hours saved.
-            </T>
+            <T>Start a fusion review from Pull requests or choose a wider time range.</T>
           </EmptyDescription>
         </EmptyHeader>
       </Empty>
@@ -70,22 +66,22 @@ export function PrReviewAnalyticsView({
   const stageLabel = (id: PrReviewStageLatency["id"]): string => {
     switch (id) {
       case "fetching_context":
-        return gt("1. Cloud MR metadata & full Diff fetch");
+        return gt`1. Cloud MR metadata & full Diff fetch`;
       case "parallel_reviewing":
-        return gt("2. Parallel heterogeneous model review");
+        return gt`2. Parallel heterogeneous model review`;
       case "synthesizing":
-        return gt("3. Judge cross-verification & synthesis");
+        return gt`3. Judge cross-verification & synthesis`;
       case "writing_back":
-        return gt("4. Remote comment & formal review sync");
+        return gt`4. Remote comment & formal review sync`;
     }
   };
 
   const baselineDesc =
     roiBaseline === "conservative"
-      ? gt("Conservative baseline (500 LoC/h · max 2.2h/MR)")
+      ? gt`Conservative baseline (500 LoC/h · max 2.2h/MR)`
       : roiBaseline === "strict"
-        ? gt("Strict dual-expert baseline (250 LoC/h · max 4.8h/MR)")
-        : gt("Standard R&D baseline (350 LoC/h · max 3.5h/MR)");
+        ? gt`Strict dual-expert baseline (250 LoC/h · max 4.8h/MR)`
+        : gt`Standard R&D baseline (350 LoC/h · max 3.5h/MR)`;
 
   const passOrCommentCount = summary.approveCount + summary.commentVerdictCount;
   const totalOutcomeBase = Math.max(
@@ -188,7 +184,7 @@ export function PrReviewAnalyticsView({
             P90 {formatCompactDuration(summary.p90DurationMs)}
             {summary.avgParallelSpeedup !== null
               ? ` · ${summary.avgParallelSpeedup.toFixed(1)}x `
-              : ` · ${gt("Min")} ${formatCompactDuration(summary.minDurationMs)}`}
+              : ` · ${gt`Min`} ${formatCompactDuration(summary.minDurationMs)}`}
             {summary.avgParallelSpeedup !== null ? <T>parallel speedup</T> : null}
           </div>
         </div>
@@ -203,7 +199,7 @@ export function PrReviewAnalyticsView({
                 render={
                   <button
                     type="button"
-                    aria-label={gt("ROI calculation methodology")}
+                    aria-label={gt`ROI calculation methodology`}
                     className="inline-flex text-muted-foreground hover:text-foreground"
                   />
                 }

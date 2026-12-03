@@ -982,7 +982,15 @@ layer("GitHubPullRequestApi.layer", (it) => {
               output(
                 encodeJson({
                   data: {
-                    nodes: [{ __typename: "Commit", oid: "regular", additions: 18, deletions: 7 }],
+                    nodes: [
+                      {
+                        __typename: "Commit",
+                        oid: "regular",
+                        additions: 18,
+                        deletions: 7,
+                        changedFilesIfAvailable: 12,
+                      },
+                    ],
                   },
                 }),
               ),
@@ -999,7 +1007,11 @@ layer("GitHubPullRequestApi.layer", (it) => {
           "deletions",
         );
         if (kind === "mixed") {
-          expect(activity.commits[0]).toMatchObject({ additions: 18, deletions: 7 });
+          expect(activity.commits[0]).toMatchObject({
+            additions: 18,
+            deletions: 7,
+            changedFiles: 12,
+          });
         } else if (kind === "unavailable") {
           expect(activity.commits[0]).not.toHaveProperty("additions");
         }
@@ -1054,7 +1066,15 @@ layer("GitHubPullRequestApi.layer", (it) => {
               output(
                 encodeJson({
                   data: {
-                    nodes: [{ __typename: "Commit", oid: "regular", additions: 3, deletions: 1 }],
+                    nodes: [
+                      {
+                        __typename: "Commit",
+                        oid: "regular",
+                        additions: 3,
+                        deletions: 1,
+                        changedFilesIfAvailable: null,
+                      },
+                    ],
                   },
                 }),
               ),
@@ -1074,6 +1094,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
       const activity = yield* cli.getPullRequestActivity(pullRequestInput);
 
       expect(activity.commits[0]).toMatchObject({ additions: 3, deletions: 1 });
+      expect(activity.commits[0]).not.toHaveProperty("changedFiles");
       expect(activity.truncated).toBe(false);
       expect(mockedExecute).toHaveBeenCalledTimes(3);
     }),
@@ -4814,6 +4835,41 @@ layer("GitHubPullRequestApi.layer", (it) => {
       expect(list.candidates.map((candidate) => [candidate.login, candidate.isRequested])).toEqual([
         ["octocat", true],
       ]);
+    }),
+  );
+
+  it.effect("creates a requested missing label before applying it", () =>
+    Effect.gen(function* () {
+      mockedExecute
+        .mockReturnValueOnce(
+          Effect.fail(
+            new GitHubRequestPolicy.GitHubApiNotFoundError({
+              host: "github.com",
+              operation: "getLabel",
+            }),
+          ),
+        )
+        .mockReturnValue(Effect.succeed(output("{}")));
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      yield* cli.setLabels({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+        labels: ["release ready"],
+        applied: true,
+        createIfMissing: true,
+      });
+      expect(callAt(0)).toMatchObject({
+        method: "GET",
+        path: "repos/acme/web/labels/release%20ready",
+      });
+      expect(callAt(1)).toMatchObject({
+        method: "POST",
+        path: "repos/acme/web/labels",
+        body: { name: "release ready", color: "ededed" },
+      });
+      expect(callAt(2)).toMatchObject({ method: "POST", path: "repos/acme/web/issues/7/labels" });
     }),
   );
 

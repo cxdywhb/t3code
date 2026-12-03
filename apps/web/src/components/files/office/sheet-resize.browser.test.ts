@@ -8,7 +8,57 @@ import { act, render } from "../../../../test/render";
 import Spreadsheet from "./Spreadsheet";
 import { createWorkerClient } from "./worker-rpc";
 import type { SheetMethods } from "./sheet-protocol";
-import { maximumTrackSize } from "./sheet-sizing";
+
+it.each([
+  ["Calibri", 15],
+  ["_x0056_erdana", 19],
+] as const)(
+  "resizes a column in pixels using the workbook's default font %s",
+  async (family, digitWidth) => {
+    const archive = new JSZip();
+    archive.file(
+      "xl/workbook.xml",
+      '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Budget" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    );
+    archive.file(
+      "xl/_rels/workbook.xml.rels",
+      '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="custom-styles.xml"/></Relationships>',
+    );
+    archive.file(
+      "xl/custom-styles.xml",
+      `<styleSheet><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><sz val="22"/><name val="${family}"/></font></fonts><cellXfs count="1"><xf fontId="1" applyFont="on"/></cellXfs></styleSheet>`,
+    );
+    archive.file(
+      "xl/worksheets/sheet1.xml",
+      '<worksheet><sheetFormatPr defaultColWidth="30"/><sheetData><row r="1"><c r="A1"><v>42</v></c></row></sheetData></worksheet>',
+    );
+    const { prepareOffice } = await import("../officeArchive");
+    const { bytes, view } = await prepareOffice(
+      await archive.generateAsync({ type: "arraybuffer" }),
+      "xlsx",
+    );
+    const client = createWorkerClient<SheetMethods>(
+      new Worker(new URL("./spreadsheet.worker.ts", import.meta.url), { type: "module" }),
+    );
+    try {
+      await client.call("open", { bytes, view: view! });
+      const width = async () => {
+        const position = await client.call("position", { sheet: 0, cell: { row: 0, col: 0 } });
+        return position!.next.x - position!.start.x;
+      };
+      const initialWidth = 30 * digitWidth;
+      expect(await width()).toBe(initialWidth);
+      await client.call("resize", { sheet: 0, axis: "column", index: 0, delta: 35 });
+      expect(await width()).toBe(initialWidth + 35);
+      await client.call("resize", { sheet: 0, axis: "column", index: 0, delta: 10_000 });
+      expect(await width()).toBe(255 * digitWidth);
+      await client.call("resize", { sheet: 0, axis: "column", index: 0, delta: -10_000 });
+      expect(await width()).toBe(16);
+    } finally {
+      client.close();
+    }
+  },
+);
 
 it.each([false, true])(
   "reflows preview tracks through sheet switches, frozen and hidden tracks: %s",
@@ -59,7 +109,7 @@ it.each([false, true])(
     try {
       const opened = await client.call("open", {
         bytes,
-        view: { hiddenGridlines: [], themeFonts: { major: "Calibri Light", minor: "Calibri" } },
+        view: { digitWidth: 7, themeFonts: { major: "Calibri Light", minor: "Calibri" } },
       });
       expect(opened!.layout.chartWidth).toBeGreaterThan(0);
       expect(opened!.layout.chartHeight).toBeGreaterThan(0);
@@ -138,7 +188,7 @@ it.each([false, true])(
         offset: { x: 0, y: 0 },
         wider: undefined,
       });
-      expect(limited!.grid!.colOffsets[1]).toBeCloseTo(maximumTrackSize.column, 0);
+      expect(limited!.grid!.colOffsets[1]).toBeCloseTo(255 * 7, 0);
       expect(limited!.grid!.rowOffsets[1]).toBeCloseTo(16, 0);
       limited!.bitmap.close();
     } finally {
@@ -196,7 +246,7 @@ it.each([false, true])(
     try {
       await client.call("open", {
         bytes,
-        view: { hiddenGridlines: [], themeFonts: { major: "Calibri Light", minor: "Calibri" } },
+        view: { digitWidth: 7, themeFonts: { major: "Calibri Light", minor: "Calibri" } },
       });
       // B2's text overflows to the right well past B, and the merge centres C4's text far below row 4.
       const panes = frozen ? { x: 64, y: 20 } : { x: 0, y: 0 };
@@ -210,7 +260,7 @@ it.each([false, true])(
   },
 );
 
-it("requests current dimensions after resizing and scrolling away and back before a frame arrives", async () => {
+async function renderSparseSheet(onError = vi.fn()) {
   const archive = new JSZip();
   archive.file(
     "xl/workbook.xml",
@@ -222,21 +272,43 @@ it("requests current dimensions after resizing and scrolling away and back befor
   );
   archive.file(
     "xl/worksheets/sheet1.xml",
-    '<worksheet><sheetData><row r="1"><c r="A1"><v>42</v></c></row><row r="1000"><c r="A1000"><v>99</v></c></row></sheetData></worksheet>',
+    '<worksheet><sheetData><row r="1"><c r="A1"><v>42</v></c></row><row r="1000"><c r="A1000"><v>4299</v></c></row></sheetData></worksheet>',
   );
   const bytes = await archive.generateAsync({ type: "arraybuffer" });
   const container = document.createElement("div");
   Object.assign(container.style, { display: "flex", width: "500px", height: "300px" });
-  const onError = vi.fn();
-  await using screen = await render(
+  return render(
     createElement(Spreadsheet, {
       bytes,
-      view: { hiddenGridlines: [], themeFonts: { major: "Calibri Light", minor: "Calibri" } },
+      view: { digitWidth: 7, themeFonts: { major: "Calibri Light", minor: "Calibri" } },
       onDetails: vi.fn(),
       onError,
     }),
     { container },
   );
+}
+
+it("follows the search field's arrow keys to distant worksheet cells", async () => {
+  await using screen = await renderSparseSheet();
+  const grid = screen.getByRole("grid", { name: "Sample" });
+  await expect.element(grid).toBeVisible();
+  await screen.getByRole("button", { name: "Find in preview" }).click();
+  const input = page.getByRole("combobox", { name: "Find in preview" });
+  await input.fill("42");
+  await expect.element(page.getByRole("option", { name: /Row 1000/ })).toBeVisible();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(grid).toHaveAttribute("aria-activedescendant", "office-cell-999-0");
+  await vi.waitFor(() => expect(grid.element().scrollTop).toBeGreaterThan(1000));
+  await expect.element(input).toHaveFocus();
+  await userEvent.keyboard("{ArrowUp}");
+  await expect.element(grid).toHaveAttribute("aria-activedescendant", "office-cell-0-0");
+  await vi.waitFor(() => expect(grid.element().scrollTop).toBe(0));
+  await expect.element(input).toHaveFocus();
+});
+
+it("requests current dimensions after resizing and scrolling away and back before a frame arrives", async () => {
+  const onError = vi.fn();
+  await using screen = await renderSparseSheet(onError);
   await expect.element(screen.getByRole("grid", { name: "Sample" })).toBeVisible();
   const root = screen.getByRole("grid", { name: "Sample" }).element();
   const canvas = root.querySelector("canvas")!;
@@ -305,6 +377,92 @@ it("requests current dimensions after resizing and scrolling away and back befor
   expect(onError).not.toHaveBeenCalled();
 });
 
+it("keeps the selected cell in view after an earlier keyboard jump finishes", async () => {
+  const archive = new JSZip();
+  archive.file(
+    "xl/workbook.xml",
+    '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sample" sheetId="1" r:id="sheet"/></sheets></workbook>',
+  );
+  archive.file(
+    "xl/_rels/workbook.xml.rels",
+    '<Relationships><Relationship Id="sheet" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+  );
+  archive.file(
+    "xl/worksheets/sheet1.xml",
+    '<worksheet><sheetData><row r="1"><c r="A1"><v>42</v></c></row><row r="1000"><c r="A1000"><v>99</v></c></row></sheetData></worksheet>',
+  );
+  const container = document.createElement("div");
+  Object.assign(container.style, { display: "flex", width: "500px", height: "300px" });
+  await using screen = await render(
+    createElement(Spreadsheet, {
+      bytes: await archive.generateAsync({ type: "arraybuffer" }),
+      view: { digitWidth: 7, themeFonts: { major: "Calibri Light", minor: "Calibri" } },
+      onDetails: vi.fn(),
+      onError: vi.fn(),
+    }),
+    { container },
+  );
+  const grid = screen.getByRole("grid", { name: "Sample" });
+  await expect.element(grid).toBeVisible();
+  const root = grid.element();
+  const canvas = root.querySelector("canvas")!;
+  await vi.waitFor(() => {
+    const red = canvas.getContext("2d")!.getImageData(10, 10, 1, 1).data[0];
+    expect(red).toBeGreaterThan(0);
+    expect(red).toBeLessThan(255);
+  });
+  const postMessage = Worker.prototype.postMessage;
+  let finishJump: (() => Promise<void>) | undefined;
+  let jump: { ok: boolean; value?: { start: { y: number } } } | undefined;
+  using _hold = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+    this: Worker,
+    message: { method: string; id: number },
+    options?: Transferable[] | StructuredSerializeOptions,
+  ) {
+    if (message.method !== "position") {
+      Reflect.apply(postMessage, this, [message, options]);
+      return;
+    }
+    finishJump = () =>
+      new Promise<void>((resolve) => {
+        const receive = (
+          event: MessageEvent<{ id: number; ok: boolean; value?: { start: { y: number } } }>,
+        ) => {
+          if (event.data.id !== message.id) return;
+          this.removeEventListener("message", receive);
+          jump = event.data;
+          resolve();
+        };
+        this.addEventListener("message", receive);
+        Reflect.apply(postMessage, this, [message, options]);
+      });
+  });
+
+  root.focus();
+  await userEvent.keyboard("{Control>}{ArrowDown}{/Control}");
+  await expect.element(grid).toHaveAttribute("aria-activedescendant", "office-cell-999-0");
+  // Synthetic pointer events have no browser pointer to capture.
+  using _capture = vi.spyOn(root, "setPointerCapture").mockImplementation(() => {});
+  const rect = canvas.getBoundingClientRect();
+  const pointer = {
+    bubbles: true,
+    pointerId: 1,
+    button: 0,
+    clientX: rect.left + 60,
+    clientY: rect.top + 30,
+  };
+  await act(() => {
+    root.dispatchEvent(new PointerEvent("pointerdown", pointer));
+    root.dispatchEvent(new PointerEvent("pointerup", pointer));
+  });
+  await expect.element(grid).toHaveAttribute("aria-activedescendant", "office-cell-0-0");
+  if (!finishJump) throw new Error("Missing cell position request");
+  await act(finishJump);
+  expect(jump?.ok).toBe(true);
+  expect(jump?.value?.start.y).toBeGreaterThan(root.clientHeight);
+  expect(root.scrollTop).toBe(0);
+});
+
 it("Escape cancels a column resize without closing the panel sheet", async () => {
   const archive = new JSZip();
   archive.file(
@@ -331,7 +489,7 @@ it("Escape cancels a column resize without closing the panel sheet", async () =>
         { style: { display: "flex", width: "300px", height: "300px" } },
         createElement(Spreadsheet, {
           bytes,
-          view: { hiddenGridlines: [], themeFonts: { major: "Calibri Light", minor: "Calibri" } },
+          view: { digitWidth: 7, themeFonts: { major: "Calibri Light", minor: "Calibri" } },
           onDetails: vi.fn(),
           onError: vi.fn(),
         }),
@@ -368,4 +526,125 @@ it("Escape cancels a column resize without closing the panel sheet", async () =>
 
   await userEvent.keyboard("{Escape}");
   await vi.waitFor(() => expect(onCloseSheet).toHaveBeenCalledOnce());
+});
+
+it("Shift+Click on a hyperlinked cell does not follow the link", async () => {
+  const archive = new JSZip();
+  archive.file(
+    "xl/workbook.xml",
+    '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Summary" sheetId="1" r:id="rId1"/></sheets></workbook>',
+  );
+  archive.file(
+    "xl/_rels/workbook.xml.rels",
+    '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+  );
+  archive.file(
+    "xl/worksheets/sheet1.xml",
+    '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Example</t></is></c></row></sheetData><hyperlinks><hyperlink ref="A1" r:id="rId1"/></hyperlinks></worksheet>',
+  );
+  archive.file(
+    "xl/worksheets/_rels/sheet1.xml.rels",
+    '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/></Relationships>',
+  );
+  const bytes = await archive.generateAsync({ type: "arraybuffer" });
+  const container = document.createElement("div");
+  Object.assign(container.style, { display: "flex", width: "500px", height: "300px" });
+  await using screen = await render(
+    createElement(Spreadsheet, {
+      bytes,
+      view: { digitWidth: 7, themeFonts: { major: "Calibri Light", minor: "Calibri" } },
+      onDetails: vi.fn(),
+      onError: vi.fn(),
+    }),
+    { container },
+  );
+  const summary = screen.getByRole("grid", { name: "Summary" });
+  await expect.element(summary).toBeVisible();
+  const root = summary.element();
+  const canvas = root.querySelector("canvas")!;
+  await vi.waitFor(() => {
+    expect(canvas.getContext("2d")!.getImageData(10, 10, 1, 1).data[0]).toBeGreaterThan(0);
+    expect(canvas.getContext("2d")!.getImageData(10, 10, 1, 1).data[0]).toBeLessThan(255);
+  });
+  // Synthetic pointer events have no browser pointer to capture.
+  using _capture = vi.spyOn(root, "setPointerCapture").mockImplementation(() => {});
+  using _release = vi.spyOn(root, "releasePointerCapture").mockImplementation(() => {});
+  using open = vi.spyOn(window, "open").mockReturnValue(null);
+  const rect = canvas.getBoundingClientRect();
+  const clickLink = (shiftKey: boolean) =>
+    act(() => {
+      const init = {
+        bubbles: true,
+        pointerId: 1,
+        button: 0,
+        clientX: rect.left + 76,
+        clientY: rect.top + 30,
+        shiftKey,
+      };
+      root.dispatchEvent(new PointerEvent("pointerdown", init));
+      root.dispatchEvent(new PointerEvent("pointerup", init));
+    });
+
+  await clickLink(true);
+  expect(open).not.toHaveBeenCalled();
+
+  await clickLink(false);
+  expect(open).toHaveBeenCalledWith("https://example.com/", "_blank", "noopener,noreferrer");
+});
+
+it("finds cells, reverses preview hides and saves a deleted track into a separate workbook", async () => {
+  const zip = new JSZip();
+  zip.file(
+    "xl/workbook.xml",
+    '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sample" sheetId="1" r:id="s"/></sheets></workbook>',
+  );
+  zip.file(
+    "xl/_rels/workbook.xml.rels",
+    '<Relationships><Relationship Id="s" Target="worksheets/sheet1.xml" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"/></Relationships>',
+  );
+  zip.file(
+    "xl/worksheets/sheet1.xml",
+    '<worksheet><sheetData><row r="1"><c r="A1"><v>42</v></c></row><row r="2"><c r="B2"><v>123</v></c></row><row r="3"><c r="C3"><v>456</v></c></row></sheetData></worksheet>',
+  );
+  const view = { digitWidth: 7, themeFonts: { major: "Calibri", minor: "Calibri" } };
+  const client = () =>
+    createWorkerClient<SheetMethods>(
+      new Worker(new URL("./spreadsheet.worker.ts", import.meta.url), { type: "module" }),
+    );
+  const engine = client();
+  const copy = client();
+  try {
+    const original = await zip.generateAsync({ type: "arraybuffer" });
+    zip.file(
+      "xl/worksheets/sheet1.xml",
+      '<worksheet><sheetData><row r="2"><c r="B2"><v>123</v></c></row></sheetData></worksheet>',
+    );
+    await engine.call("open", {
+      bytes: await zip.generateAsync({ type: "arraybuffer" }),
+      original,
+      view,
+    });
+    const search = { sheet: 0, query: "123", offset: 0 };
+    expect((await engine.call("search", search)).hits).toEqual([
+      { row: 1, column: 1, text: "123" },
+    ]);
+    const row = { sheet: 0, axis: "row", index: 1 } as const;
+    await engine.call("track", { ...row, action: "hide" });
+    expect((await engine.call("search", search)).total).toBe(0);
+    await engine.call("track", { ...row, action: "restore" });
+    const edited = await engine.call("track", {
+      sheet: 0,
+      axis: "column",
+      index: 0,
+      action: "delete",
+    });
+    await copy.call("open", { bytes: edited.copy!, view });
+    expect((await copy.call("search", search)).hits).toEqual([{ row: 1, column: 0, text: "123" }]);
+    expect((await copy.call("search", { ...search, query: "456" })).hits).toEqual([
+      { row: 2, column: 1, text: "456" },
+    ]);
+  } finally {
+    engine.close();
+    copy.close();
+  }
 });

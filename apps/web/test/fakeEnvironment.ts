@@ -587,6 +587,7 @@ const session: EnvironmentConnectionLease["session"] = {
   ready: Effect.void,
   probe: Effect.void,
   inboundFrames: Effect.succeed(0),
+  awaitingReply: Effect.succeed(false),
   closed: Effect.never,
 };
 
@@ -613,6 +614,15 @@ export const fakeDriver = {
 export type FakeDriver = typeof fakeDriver;
 
 const realFetch = globalThis.fetch;
+// The app polls for its environment from import, before a test installs one. Hold that
+// first discovery until then, so it neither asks the dev server nor waits for the next poll.
+let releaseFirstDiscovery = () => {};
+const firstInstall = new Promise<void>((resolve) => (releaseFirstDiscovery = resolve));
+globalThis.fetch = (input, init) =>
+  new URL(input instanceof Request ? input.url : String(input), window.location.href).pathname ===
+  "/.well-known/t3/environment"
+    ? firstInstall.then(() => globalThis.fetch(input, init))
+    : realFetch(input, init);
 const encodedDescriptor = Schema.encodeSync(ExecutionEnvironmentDescriptor)(
   Schema.decodeUnknownSync(ExecutionEnvironmentDescriptor)(descriptor),
 );
@@ -672,6 +682,7 @@ export function installFakeEnvironment(
     if (/^\/(api|oauth|\.well-known)\//.test(url.pathname)) return json({}, 404);
     return realFetch(input, init);
   };
+  releaseFirstDiscovery();
   return {
     [Symbol.dispose]: () => {
       globalThis.fetch = realFetch;
@@ -757,4 +768,15 @@ export async function emitThreadEvent(
 export const emitProviderStatuses = (providers: ServerConfig["providers"]) =>
   Effect.forEach(serverConfigSubscribers, (queue) =>
     Queue.offer(queue, { version: 1, type: "providerStatuses", payload: { providers } }),
+  );
+
+export const emitKeybindings = (keybindings: ResolvedKeybindingsConfig) =>
+  Effect.runPromise(
+    Effect.forEach(serverConfigSubscribers, (queue) =>
+      Queue.offer(queue, {
+        version: 1,
+        type: "keybindingsUpdated",
+        payload: { keybindings, issues: [] },
+      }),
+    ),
   );

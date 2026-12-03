@@ -7,6 +7,7 @@ import {
   PullRequestListFilters,
   PullRequestListState,
 } from "@t3tools/contracts";
+import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 
 export const PullRequestListSort = Schema.Literals([
   "ready",
@@ -22,16 +23,17 @@ export type PullRequestListSort = typeof PullRequestListSort.Type;
 export interface PullRequestListPreferences {
   readonly involvement: PullRequestInvolvement;
   readonly state: PullRequestListState;
-  readonly environmentId?: EnvironmentId;
-  readonly projectId?: ProjectId;
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly projectId?: ProjectId | undefined;
   readonly host?: string | undefined;
   readonly q?: string | undefined;
-  readonly draft?: "only" | "hide";
-  readonly review?: NonNullable<PullRequestListFilters["review"]>;
-  readonly checks?: NonNullable<PullRequestListFilters["checks"]>;
+  readonly draft?: "only" | "hide" | undefined;
+  readonly review?: NonNullable<PullRequestListFilters["review"]> | undefined;
+  readonly checks?: NonNullable<PullRequestListFilters["checks"]> | undefined;
+  readonly updatedWithin?: NonNullable<PullRequestListFilters["updatedWithin"]> | undefined;
   readonly author?: string | undefined;
   readonly labels?: ReadonlyArray<string> | undefined;
-  readonly sort?: PullRequestListSort;
+  readonly sort?: PullRequestListSort | undefined;
 }
 
 export type PullRequestListPreferencePatch = {
@@ -40,10 +42,14 @@ export type PullRequestListPreferencePatch = {
 
 const DEFAULT_PULL_REQUEST_LIST_PREFERENCES = {
   involvement: "all",
-  state: "open",
+  state: "all",
 } as const satisfies PullRequestListPreferences;
 
-const BoundedPreference = Schema.String.check(Schema.isMaxLength(200));
+const TEXT_MAX = 200;
+const LABELS_MAX = 10;
+const BoundedPreference = Schema.String.check(Schema.isMaxLength(TEXT_MAX));
+const bounded = (value: string) =>
+  value.slice(0, splitsSurrogatePair(value, TEXT_MAX) ? TEXT_MAX - 1 : TEXT_MAX);
 export const PullRequestListPreferencesSchema = Schema.Struct({
   involvement: PullRequestInvolvement,
   state: PullRequestListState,
@@ -54,8 +60,9 @@ export const PullRequestListPreferencesSchema = Schema.Struct({
   draft: PullRequestListFilters.fields.draft,
   review: PullRequestListFilters.fields.review,
   checks: PullRequestListFilters.fields.checks,
+  updatedWithin: PullRequestListFilters.fields.updatedWithin,
   author: Schema.optional(BoundedPreference),
-  labels: Schema.optional(Schema.Array(BoundedPreference).check(Schema.isMaxLength(10))),
+  labels: Schema.optional(Schema.Array(BoundedPreference).check(Schema.isMaxLength(LABELS_MAX))),
   sort: Schema.optional(PullRequestListSort),
 });
 
@@ -79,13 +86,14 @@ export function pullRequestListPreferences(
     state: search.state,
     ...(search.environmentId ? { environmentId: search.environmentId } : {}),
     ...(search.projectId ? { projectId: search.projectId } : {}),
-    ...(search.host ? { host: search.host } : {}),
-    ...(search.q ? { q: search.q } : {}),
+    ...(search.host ? { host: bounded(search.host) } : {}),
+    ...(search.q ? { q: bounded(search.q) } : {}),
     ...(search.draft ? { draft: search.draft } : {}),
     ...(search.review ? { review: search.review } : {}),
     ...(search.checks ? { checks: search.checks } : {}),
-    ...(search.author ? { author: search.author } : {}),
-    ...(search.labels && search.labels.length > 0 ? { labels: search.labels } : {}),
+    ...(search.updatedWithin ? { updatedWithin: search.updatedWithin } : {}),
+    ...(search.author ? { author: bounded(search.author) } : {}),
+    ...(search.labels?.length ? { labels: search.labels.slice(0, LABELS_MAX).map(bounded) } : {}),
     ...(search.sort && search.sort !== "ready" ? { sort: search.sort } : {}),
   };
 }
@@ -114,7 +122,7 @@ export function writePullRequestListPreferences(
   try {
     resolvePreferenceStorage(storage)?.setItem(
       PULL_REQUEST_LIST_PREFERENCES_STORAGE_KEY,
-      JSON.stringify(preferences),
+      JSON.stringify(pullRequestListPreferences(preferences)),
     );
   } catch {}
 }

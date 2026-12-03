@@ -5,6 +5,8 @@ import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
+
 import {
   desktopDir,
   resolveDevProtocolClient,
@@ -110,11 +112,20 @@ function readBundleDigest() {
 }
 
 function killChildTreeByPid(pid, signal) {
-  if (hostPlatform === "win32" || typeof pid !== "number") {
-    return;
+  if (typeof pid !== "number") return false;
+  if (hostPlatform === "win32") {
+    return (
+      NodeChildProcess.spawnSync(
+        windowsSystem32Path(process.env, "taskkill.exe"),
+        ["/PID", String(pid), "/T", "/F"],
+        { stdio: "ignore", windowsHide: true, timeout: forcedShutdownTimeoutMs },
+      ).status === 0
+    );
   }
 
   NodeChildProcess.spawnSync("pkill", [`-${signal}`, "-P", String(pid)], { stdio: "ignore" });
+  // pkill with a parent PID signals its children only.
+  return false;
 }
 
 function startApp(bundleDigest) {
@@ -155,11 +166,12 @@ function startApp(bundleDigest) {
 
 async function stopApp() {
   const app = currentApp;
-  if (!app) {
-    return;
-  }
-
   currentApp = null;
+  await stopChild(app);
+}
+
+async function stopChild(app) {
+  if (app?.pid === undefined || app.exitCode != null || app.signalCode != null) return;
 
   await new Promise((resolve) => {
     let settled = false;
@@ -174,16 +186,14 @@ async function stopApp() {
     };
 
     app.once("exit", finish);
-    app.kill("SIGTERM");
-    killChildTreeByPid(app.pid, "TERM");
+    if (!killChildTreeByPid(app.pid, "TERM")) app.kill("SIGTERM");
 
     setTimeout(() => {
       if (settled) {
         return;
       }
 
-      app.kill("SIGKILL");
-      killChildTreeByPid(app.pid, "KILL");
+      if (!killChildTreeByPid(app.pid, "KILL")) app.kill("SIGKILL");
       finish();
     }, forcedShutdownTimeoutMs).unref();
   });
@@ -254,8 +264,7 @@ async function shutdown(exitCode) {
     watcher.close();
   }
 
-  await stopApp();
-  if (pack?.pid !== undefined) killChildTreeByPid(pack.pid, "TERM");
+  await Promise.all([stopApp(), stopChild(pack)]);
   killChildTree("TERM");
   await new Promise((resolve) => {
     setTimeout(resolve, childTreeGracePeriodMs);
@@ -287,47 +296,52 @@ if (hostPlatform !== "win32") {
   }, parentWatchIntervalMs).unref();
 }
 
-let updatedAfter;
-if (watchBuild) {
-  NodeChildProcess.execFileSync(
-    process.execPath,
-    [NodePath.join(desktopDir, "scripts/build-preview-annotation-css.mjs")],
-    { stdio: "inherit" },
-  );
-  const require = NodeModule.createRequire(NodePath.join(desktopDir, "package.json"));
-  const vp = NodePath.join(
-    NodePath.dirname(require.resolve("vite-plus/package.json")),
-    "bin",
-    "vp",
-  );
-  const startedAt = Date.now();
-  updatedAfter = new Map(
-    requiredFiles
-      .filter((file) => file.startsWith("dist-electron/"))
-      .map((file) => [file, startedAt]),
-  );
-  pack = NodeChildProcess.spawn(process.execPath, [vp, "pack", "--watch", "--no-clean"], {
-    cwd: desktopDir,
-    env: childEnv,
-    stdio: "inherit",
-  });
-  pack.once("error", (error) => {
-    console.error("[dev-electron] Could not start the bundle watcher.", error);
-    void shutdown(1);
-  });
-  pack.once("exit", (code) => void shutdown(code ?? 1));
-}
+try {
+  let updatedAfter;
+  if (watchBuild) {
+    NodeChildProcess.execFileSync(
+      process.execPath,
+      [NodePath.join(desktopDir, "scripts/build-preview-annotation-css.mjs")],
+      { stdio: "inherit" },
+    );
+    const require = NodeModule.createRequire(NodePath.join(desktopDir, "package.json"));
+    const vp = NodePath.join(
+      NodePath.dirname(require.resolve("vite-plus/package.json")),
+      "bin",
+      "vp",
+    );
+    const startedAt = Date.now();
+    updatedAfter = new Map(
+      requiredFiles
+        .filter((file) => file.startsWith("dist-electron/"))
+        .map((file) => [file, startedAt]),
+    );
+    pack = NodeChildProcess.spawn(process.execPath, [vp, "pack", "--watch", "--no-clean"], {
+      cwd: desktopDir,
+      env: childEnv,
+      stdio: "inherit",
+    });
+    pack.once("error", (error) => {
+      console.error("[dev-electron] Could not start the bundle watcher.", error);
+      void shutdown(1);
+    });
+    pack.once("exit", (code) => void shutdown(code ?? 1));
+  }
 
-await waitForResources({
-  baseDir: desktopDir,
-  files: requiredFiles,
-  updatedAfter,
-  tcpHost: devServer.hostname,
-  tcpPort: port,
-});
+  await waitForResources({
+    baseDir: desktopDir,
+    files: requiredFiles,
+    updatedAfter,
+    tcpHost: devServer.hostname,
+    tcpPort: port,
+  });
 
-if (!shuttingDown) {
-  startWatchers();
-  const digest = readBundleDigest();
-  if (digest !== null) startApp(digest);
+  if (!shuttingDown) {
+    startWatchers();
+    const digest = readBundleDigest();
+    if (digest !== null) startApp(digest);
+  }
+} catch (error) {
+  console.error("[dev-electron] Could not start desktop development.", error);
+  await shutdown(1);
 }

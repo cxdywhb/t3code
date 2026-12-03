@@ -1,7 +1,6 @@
 import type {
   EnvironmentId,
   IssueAutomationConnector,
-  IssueAutomationPlatformDescriptor,
   IssueAutomationProfile,
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
@@ -19,16 +18,9 @@ import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "../ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Label } from "../ui/label";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Switch } from "../ui/switch";
 import type { SelectableProjectOption } from "./IssueAutomationConfigModals";
 import { useActionModeLabel } from "./issueAutomationPresentation";
@@ -36,7 +28,6 @@ import { useActionModeLabel } from "./issueAutomationPresentation";
 export function IssueAutomationRulesView({
   environmentId,
   canConfigureConnector,
-  platforms,
   connectors,
   profiles,
   projects,
@@ -53,7 +44,6 @@ export function IssueAutomationRulesView({
 }: {
   readonly environmentId: EnvironmentId | null;
   readonly canConfigureConnector: boolean;
-  readonly platforms: ReadonlyArray<IssueAutomationPlatformDescriptor>;
   readonly connectors: ReadonlyArray<IssueAutomationConnector>;
   readonly profiles: ReadonlyArray<IssueAutomationProfile>;
   readonly projects: ReadonlyArray<SelectableProjectOption>;
@@ -74,7 +64,7 @@ export function IssueAutomationRulesView({
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 pb-16">
       <SettingsSection
-        title={gt("Platform connections")}
+        title={gt`Platform connections`}
         headerAction={
           <Button
             size="xs"
@@ -93,24 +83,23 @@ export function IssueAutomationRulesView({
             <SettingsRow
               key={conn.id}
               title={
-                <span className="inline-flex items-center gap-2">
+                <span className="inline-flex min-w-0 flex-wrap items-center gap-2">
                   <span
                     aria-hidden
                     className={cn(
                       "size-2 shrink-0 rounded-full",
-                      healthy ? "bg-primary" : "bg-warning",
+                      healthy ? "bg-success" : "bg-warning",
                     )}
                   />
                   <span>{conn.name}</span>
-                  <Badge variant="outline" size="sm">
+                  <span className="text-xs font-normal text-muted-foreground">
                     {conn.platform}
                     {conn.serverVersion ? ` v${conn.serverVersion}` : ""}
-                  </Badge>
+                  </span>
                 </span>
               }
               description={
                 <span>
-                  <span className="font-mono">{conn.mcpUrl ?? conn.baseUrl}</span> ·{" "}
                   {conn.status === "disconnected" ? (
                     <T>Authorization required</T>
                   ) : (
@@ -150,18 +139,13 @@ export function IssueAutomationRulesView({
                           <Button
                             size="icon-xs"
                             variant="ghost-muted"
-                            aria-label={gt("More connector actions")}
+                            aria-label={gt`More connector actions`}
                           />
                         }
                       >
                         <MoreHorizontalIcon className="size-4" />
                       </MenuTrigger>
                       <MenuPopup align="end">
-                        <MenuItem onClick={() => onEditConnector(conn)}>
-                          <PencilIcon />
-                          <T>Edit connection</T>
-                        </MenuItem>
-                        <MenuSeparator />
                         <MenuItem variant="destructive" onClick={() => onDeleteConnector(conn.id)}>
                           <Trash2Icon />
                           <T>Remove connection</T>
@@ -174,30 +158,10 @@ export function IssueAutomationRulesView({
             />
           );
         })}
-
-        <SettingsRow
-          title={gt("Extensible platform plugin registry")}
-          description={gt(
-            "Issue auto-analysis runs on a pluggable adapter interface so Jira and future enterprise trackers share the same multi-repo & multi-model engine.",
-          )}
-          control={
-            <div className="flex flex-wrap items-center gap-1.5">
-              {platforms.map((item) => (
-                <Badge
-                  key={item.platform}
-                  variant={item.implemented ? "secondary" : "outline"}
-                  size="sm"
-                >
-                  {item.displayName} · {item.implemented ? gt("Ready") : gt("Plugin slot")}
-                </Badge>
-              ))}
-            </div>
-          }
-        />
       </SettingsSection>
 
       <SettingsSection
-        title={gt("Unattended automation rules")}
+        title={gt`Unattended automation rules`}
         headerAction={
           <Button size="xs" onClick={onAddProfile}>
             <PlusIcon className="size-3.5" />
@@ -215,18 +179,9 @@ export function IssueAutomationRulesView({
                 <T>No unattended rules yet</T>
               </EmptyTitle>
               <EmptyDescription>
-                <T>
-                  Bind a ZenTao product to one or more local codebases and assign local AI models
-                  for background polling, Worktree fixing, and automatic comment write-back.
-                </T>
+                <T>Choose a product, repository, and model to set up polling.</T>
               </EmptyDescription>
             </EmptyHeader>
-            <EmptyContent>
-              <Button size="sm" onClick={onAddProfile}>
-                <PlusIcon className="size-4" />
-                <T>Create unattended rule</T>
-              </Button>
-            </EmptyContent>
           </Empty>
         ) : (
           profiles.map((prof) => {
@@ -257,9 +212,7 @@ export function IssueAutomationRulesView({
                   <span className="flex flex-col gap-1">
                     {unavailable ? (
                       <span className="text-warning-foreground">
-                        {gt(
-                          "Rule paused because the bound product is inaccessible. Edit the rule to select another product.",
-                        )}
+                        {gt`Rule paused because the bound product is inaccessible. Edit the rule to select another product.`}
                       </span>
                     ) : null}
                     <span>
@@ -345,7 +298,7 @@ export function IssueAutomationRulesView({
                             <Button
                               size="icon-xs"
                               variant="ghost-muted"
-                              aria-label={gt("More rule actions")}
+                              aria-label={gt`More rule actions`}
                             />
                           }
                         >

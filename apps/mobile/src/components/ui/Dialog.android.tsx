@@ -126,7 +126,7 @@ export function Host() {
           message: presented.request.message ?? undefined,
           confirmText: "",
         }}
-        alertActions={presented.request.buttons ?? [{ text: gt("OK") }]}
+        alertActions={presented.request.buttons ?? [{ text: gt`OK` }]}
         dismissable={presented.request.options?.cancelable ?? false}
         onAlertAction={(action) => {
           if (dismiss(presented.id)) action.onPress?.();
@@ -164,7 +164,7 @@ function DialogPresentation(props: DialogPresentationProps) {
     props.onConfirm(value);
   };
   const actions = props.alertActions ?? [
-    { text: props.request.cancelText ?? gt("Cancel"), onPress: props.onCancel },
+    { text: props.request.cancelText ?? gt`Cancel`, onPress: props.onCancel },
     {
       text: props.request.confirmText,
       style: props.request.destructive ? ("destructive" as const) : ("default" as const),

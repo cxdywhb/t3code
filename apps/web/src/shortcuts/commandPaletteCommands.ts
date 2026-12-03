@@ -1,5 +1,5 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { msg } from "gt-react";
+import { msg, select } from "gt-react";
 
 import {
   dispatchCommandPalette,
@@ -16,10 +16,20 @@ import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { type CommandHandler, type CommandScopeOptions, registerCommands } from "./dispatcher";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
+import { showGlobalTerminal } from "../components/terminal/globalTerminalStore";
+import { readGlobalTerminalEnvironmentId } from "../components/terminal/globalTerminalTarget";
 
 function consume(event: KeyboardEvent): void {
   event.preventDefault();
   event.stopPropagation();
+}
+
+function isImeComposing(event: KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
+function isCommandPaletteShortcutEvent(event: KeyboardEvent): boolean {
+  return isCommandPaletteMounted() && !isImeComposing(event);
 }
 
 const toggleOverlay =
@@ -51,9 +61,9 @@ export function installCommandPaletteCommands(
     {},
     {
       capture: true,
-      when: isCommandPaletteMounted,
+      when: isCommandPaletteShortcutEvent,
       onKeyDown: (event) => {
-        if (event.isComposing || event.keyCode === 229 || event.key !== "Escape") return false;
+        if (event.key !== "Escape") return false;
         const { open, mode } = useCommandPaletteStore.getState();
         if (!open || mode === "command") return false;
         consume(event);
@@ -65,6 +75,20 @@ export function installCommandPaletteCommands(
 
   const disposeCommands = registerCommands(
     {
+      "globalTerminal.open": (event) => {
+        const environmentId = readGlobalTerminalEnvironmentId(
+          resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {}),
+        );
+        if (environmentId === null) return false;
+        consume(event);
+        if (!event.repeat)
+          void showGlobalTerminal(environmentId).catch(() =>
+            toastManager.add({
+              type: "error",
+              title: m(msg("Could not open the global terminal")),
+            }),
+          );
+      },
       "appearance.cycle": (event) => {
         consume(event);
         if (event.repeat) return;
@@ -78,10 +102,14 @@ export function installCommandPaletteCommands(
         toastManager.add({
           id: "appearance-cycle",
           title: m(
-            msg(
-              "{mode, select, system {Appearance: System} light {Appearance: Light} other {Appearance: Dark}}",
-            ),
-            { mode: nextMode },
+            msg`${select(
+              { mode: nextMode },
+              {
+                system: "Appearance: System",
+                light: "Appearance: Light",
+                other: "Appearance: Dark",
+              },
+            )}`,
           ),
           timeout: 1500,
         });
@@ -109,7 +137,7 @@ export function installCommandPaletteCommands(
     },
     {
       ...options,
-      when: isCommandPaletteMounted,
+      when: isCommandPaletteShortcutEvent,
       context: () => {
         const threadRef = readRouteThreadRef();
         return {

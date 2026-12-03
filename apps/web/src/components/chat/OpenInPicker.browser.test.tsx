@@ -99,7 +99,11 @@ async function setup() {
   async function renderPicker(
     availableEditors: readonly EditorId[] = editors,
     panel = false,
-    { openInCwd = "/work/project", fileManagerAction = "open" as FileManagerAction } = {},
+    {
+      openInCwd = "/work/project",
+      openInCwdIsFile = false,
+      fileManagerAction = "open" as FileManagerAction,
+    } = {},
   ) {
     await act(async () => {
       for (const listener of state.listeners) listener();
@@ -109,6 +113,7 @@ async function setup() {
           keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
           availableEditors={availableEditors}
           openInCwd={openInCwd}
+          openInCwdIsFile={openInCwdIsFile}
           fileManagerAction={fileManagerAction}
           displayMode={panel ? "panel" : "toolbar"}
           compact={!panel}
@@ -191,6 +196,28 @@ describe("host editor access", () => {
 });
 
 describe("file manager", () => {
+  it.each(["notes.MD", "data.csv"])("opens %s using its file association", async (name) => {
+    await using fixture = await setup();
+    const openInCwd = "/work/project/" + name;
+    state.allowed.add(selected);
+    await fixture.renderPicker(["file-manager"], false, {
+      openInCwd,
+      openInCwdIsFile: true,
+      fileManagerAction: "reveal",
+    });
+    await fixture.click(fixture.byLabel("Choose editor"));
+    const item = fixture
+      .menuItems()
+      .find((node) => node.textContent.includes("Open with system default app"));
+    expect(item).toBeDefined();
+    await fixture.click(item!);
+    expect(state.run).toHaveBeenCalledWith({
+      environmentId: selected,
+      input: { cwd: openInCwd, editor: "file-manager" },
+    });
+    expect(state.setPreferred).not.toHaveBeenCalled();
+  });
+
   it("waits for the path's type, then shows a file in its folder", async () => {
     await using fixture = await setup();
     const { renderPicker, primaryButton, click, pressOpenFavorite } = fixture;

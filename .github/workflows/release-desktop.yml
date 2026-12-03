@@ -104,6 +104,14 @@ on:
         required: false
         default: true
         type: boolean
+      prebuilt_resource_monitor:
+        required: false
+        default: false
+        type: boolean
+      normalize_single_arch_manifest:
+        required: false
+        default: false
+        type: boolean
       clerk_publishable_key:
         required: true
         type: string
@@ -246,8 +254,15 @@ jobs:
             sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
           fi
 
+      - name: Download natively built Windows resource monitor
+        if: inputs.prebuilt_resource_monitor && inputs.platform == 'win'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-windows-resource-monitor
+          path: native/resource-monitor/target/${{ inputs.rust_target }}/release
+
       - name: Setup Rust
-        if: steps.resource_monitor_cache.outputs.cache-hit != 'true' || (inputs.platform == 'linux' && steps.capture_helper_cache.outputs.cache-hit != 'true')
+        if: (!inputs.prebuilt_resource_monitor || inputs.platform != 'win') && (steps.resource_monitor_cache.outputs.cache-hit != 'true' || (inputs.platform == 'linux' && steps.capture_helper_cache.outputs.cache-hit != 'true'))
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
@@ -291,7 +306,7 @@ jobs:
           fi
 
       - name: Install cargo-xwin
-        if: inputs.platform == 'win' && steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        if: inputs.platform == 'win' && !inputs.prebuilt_resource_monitor && steps.resource_monitor_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-xwin@0.23.1
@@ -299,7 +314,7 @@ jobs:
       # Built here rather than inside the desktop build so the CLI archive,
       # which bundles the same binary, can be built and uploaded first.
       - name: Build resource monitor
-        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        if: (!inputs.prebuilt_resource_monitor || inputs.platform != 'win') && steps.resource_monitor_cache.outputs.cache-hit != 'true'
         shell: bash
         run: cargo ${{ inputs.platform == 'win' && 'xwin build' || 'build' }} --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ inputs.rust_target }}"
 
@@ -574,12 +589,16 @@ jobs:
             Start-Sleep -Seconds 10
           }
 
+      # The token makes the action look the artifact up through the REST API
+      # the wait above polls. Without it the runner's artifact service is used,
+      # which can lag that API by seconds and report the artifact missing.
       - name: Download Linux CLI archive for WSL
         if: inputs.platform == 'win'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cli-linux-${{ inputs.arch }}
           path: wsl-runtime
+          github-token: ${{ github.token }}
 
       - name: Build desktop artifact
         shell: bash
@@ -787,11 +806,41 @@ jobs:
 
       - name: Collect release assets
         shell: bash
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_ARCH: ${{ inputs.arch }}
+          RELEASE_CHANNEL: ${{ inputs.release_channel }}
         run: |
           set -euo pipefail
           mkdir -p release-publish
 
           shopt -s nullglob
+          if [[ "$PLATFORM" == "win" ]]; then
+            installers=(release/*.exe)
+            expected="release/X-Code-${RELEASE_VERSION}-${RELEASE_ARCH}.exe"
+            if [[ ${#installers[@]} -ne 1 || "${installers[0]:-}" != "$expected" ]]; then
+              echo "::error::Expected exactly one Windows installer named $expected"
+              exit 1
+            fi
+          fi
+
+          if [[ "$RELEASE_CHANNEL" != "preview" ]]; then
+            channel=latest
+            [[ "$RELEASE_CHANNEL" != "nightly" ]] || channel=nightly
+            case "$PLATFORM" in
+              win) updater_files=("release/$channel.yml" "$expected.blockmap") ;;
+              mac) updater_files=("release/$channel-mac.yml" "release/X-Code-${RELEASE_VERSION}-${RELEASE_ARCH}.dmg.blockmap" "release/X-Code-${RELEASE_VERSION}-${RELEASE_ARCH}.zip.blockmap") ;;
+              *) updater_files=() ;;
+            esac
+            for file in "${updater_files[@]}"; do
+              if [[ ! -f "$file" || ! -s "$file" ]]; then
+                echo "::error::Required updater asset is missing or empty: $file"
+                exit 1
+              fi
+            done
+          fi
+
           patterns=(
             "release/*.dmg"
             "release/*.zip"
@@ -811,7 +860,7 @@ jobs:
             done
           done
 
-          if [[ "${{ inputs.platform }}" == "mac" && "${{ inputs.arch }}" != "arm64" ]]; then
+          if [[ "${{ inputs.platform }}" == "mac" && "${{ inputs.arch }}" != "arm64" && "${{ inputs.normalize_single_arch_manifest }}" != "true" ]]; then
             shopt -s nullglob
             for manifest in release-publish/*-mac.yml; do
               mv "$manifest" "${manifest%.yml}-${{ inputs.arch }}.yml"
@@ -823,7 +872,7 @@ jobs:
           # arm64 jobs would upload the same name. Suffix each per-arch copy;
           # the release job merges them back into one manifest per channel.
           # builder-debug.yml is electron-builder's config dump, not a feed.
-          if [[ "${{ inputs.platform }}" == "win" ]]; then
+          if [[ "${{ inputs.platform }}" == "win" && "${{ inputs.normalize_single_arch_manifest }}" != "true" ]]; then
             for manifest in release-publish/*.yml; do
               [[ "$manifest" == */builder-debug.yml ]] && continue
               mv "$manifest" "${manifest%.yml}-win-${{ inputs.arch }}.yml"

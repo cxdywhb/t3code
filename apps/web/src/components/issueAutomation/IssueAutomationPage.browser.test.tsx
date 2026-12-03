@@ -50,7 +50,7 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
     extraProjects: [{ id: wearId, title: "Wear" }],
     capabilities: { issueAutomationRepair: true, issueAutomationResolveAfterCommit: true },
     providers: [
-      { ...CLAUDE_PROVIDER, supportsReadOnlyDiagnosis: true },
+      CLAUDE_PROVIDER,
       {
         ...CODEX_PROVIDER,
         supportsReadOnlyDiagnosis: true,
@@ -394,6 +394,8 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   const primary = profileDialog.getByRole("button", { name: /Primary model/ });
   await expect.element(primary).toHaveTextContent("Opus 4.6");
   await primary.click();
+  await page.getByPlaceholder("Search models...").fill("Opus");
+  await expect.element(page.getByRole("option", { name: /Opus 4.6/ })).toBeVisible();
   await page.getByPlaceholder("Search models...").fill("GPT-5");
   await expect.element(page.getByRole("option", { name: /GPT-5.5/ })).toBeVisible();
   await expect.element(page.getByRole("option", { name: /GPT-5.4/ })).not.toBeInTheDocument();
@@ -441,7 +443,16 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   await page.getByRole("button", { name: "Scan now" }).click();
   await expect.element(page.getByText("Pairing screen stays blank")).toBeVisible();
   await expect.element(page.getByText("Pairing already confirmed")).not.toBeInTheDocument();
+  const selectPage = page.getByRole("checkbox", { name: "Select all issues on this page" });
+  await selectPage.click();
+  await expect.element(page.getByRole("status").filter({ hasText: "1 selected" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Run batch" })).toBeVisible();
+  await expect.element(page.getByText("Pairing screen stays blank")).toBeVisible();
+  await page.getByRole("button", { name: "Clear selection" }).click();
+  await expect.element(selectPage).not.toBeChecked();
+  await expect.element(page.getByRole("button", { name: "Run batch" })).not.toBeInTheDocument();
   const scanInput = {
+    supportsPauseStages: true,
     connectorId,
     scopeId: scope.id,
     browseType: "unresolved",
@@ -489,7 +500,7 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   await page.getByRole("button", { name: /^Failed/ }).click();
   await expect.element(page.getByRole("button", { name: "Storefront 1 item" })).toBeVisible();
   await expect.element(mobile).not.toBeInTheDocument();
-  await page.getByRole("button", { name: /^All 3$/ }).click();
+  await page.getByRole("button", { name: /^All 4$/ }).click();
   await expect.element(page.getByText("Checkout diagnosis")).toBeVisible();
   await projectFilter.click();
   await page.getByRole("option", { name: "Mobile app" }).click();
@@ -500,6 +511,10 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   await expect.element(page.getByText("Checkout diagnosis")).toBeVisible();
 
   await expect.element(page.getByText("Pairing diagnosis")).toBeVisible();
+  await page.viewport(420, 800);
+  await expect.element(page.getByText("Pairing diagnosis")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "View diagnosis" })).toBeVisible();
+  await page.viewport(1200, 800);
   expect(page.getByText("Pairing diagnosis").all()).toHaveLength(1);
   const history = page.getByRole("button", { name: "Execution history · 2 runs" });
   await expect.element(history).toHaveAttribute("aria-expanded", "false");
@@ -550,4 +565,12 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
     connectorId,
     action: { kind: "sync_repair", taskId: repair.id, writeComment: true, resolvedBuild: "7" },
   });
+
+  await page.getByRole("button", { name: "Analytics", exact: true }).click();
+  const allTime = page.getByRole("button", { name: "All time", exact: true });
+  await expect.element(allTime).toBeVisible();
+  (allTime.element() as HTMLElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByText("Issues covered")).toBeVisible();
+  await expect.element(page.getByText("Run outcomes (including retries)")).toBeVisible();
 });

@@ -1,6 +1,10 @@
-import { msg, T, useGT, useMessages } from "gt-react";
+import { PreviewHeaderItem } from "./previewHeaderSlots";
+import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useEffect, useImperativeHandle, useRef, useState, type RefObject } from "react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { toastManager } from "~/components/ui/toast";
 import { m } from "~/i18n/messages";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { Spinner } from "~/components/ui/spinner";
 import { parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
@@ -14,6 +18,15 @@ import {
 import { previewFailureText } from "./previewFailureMessages";
 import VirtualTablePreview from "./VirtualTablePreview";
 
+import { PreviewSearch } from "./PreviewSearch";
+import {
+  currentIndex,
+  originalRow,
+  type SearchPage,
+  type PreviewHit,
+} from "./previewSearchResults";
+import { readLocalApi } from "~/localApi";
+
 const FIRST_SCREEN_BYTES = 16 * 1024;
 
 function firstScreen(text: string, delimiter: "," | "\t" | null, complete: boolean) {
@@ -23,6 +36,7 @@ function firstScreen(text: string, delimiter: "," | "\t" | null, complete: boole
         maxRows: PREVIEW_PAGE_ROWS * 2 + 1,
         maxColumns: LARGE_TEXT_MAX_COLUMNS + 1,
         maxCellLength: FIRST_SCREEN_BYTES,
+        inputComplete: complete,
       }).rows
     : text
         .replace(/\r?\n$|\r$/, "")
@@ -70,6 +84,7 @@ export default function LargeTextViewer(props: {
   readonly name: string;
   readonly src?: string;
   readonly text?: string;
+  readonly truncated?: boolean;
   readonly sizeBytes?: number;
   readonly onRetry?: () => void;
   readonly copyContents?: RefObject<(() => Promise<string>) | null>;
@@ -78,8 +93,23 @@ export default function LargeTextViewer(props: {
   readonly revealRequestId?: number;
   /** A preview's own wrap toggle; omitted follows the word wrap setting. */
   readonly wordWrap?: boolean;
+  readonly edits?: {
+    rows: ReadonlyMap<number, ReadonlyMap<number, string>>;
+    sizeBytes: number;
+    columnCount: number | undefined;
+    deletedRows: number[];
+    deletedColumns: number[];
+  } | null;
+  readonly onDelete?:
+    | ((axis: "row" | "column", index: number, delimiter: "," | ";" | "\t") => boolean)
+    | undefined;
+  readonly editingCell?: boolean;
+  readonly renderCell?:
+    | ((row: number, column: number, value: string, delimiter: "," | ";" | "\t") => React.ReactNode)
+    | undefined;
 }) {
   const gt = useGT();
+  const countFormat = new Intl.NumberFormat(useFormattingLocale());
   const messages = useMessages();
   const [initial] = useState(() => {
     const cached = props.src === undefined ? undefined : recentFirstScreens.get(props.src);
@@ -89,12 +119,23 @@ export default function LargeTextViewer(props: {
   const [pages, setPages] = useState(initial?.pages ?? new Map<number, string[][]>());
   const [error, setError] = useState<string | null>(null);
   const worker = useRef<Worker | null>(null);
+  const workerReady = useRef(false);
+  const clipboardSession = useRef<{ writing: boolean; staged?: string }>({ writing: false });
   const copyPending = useRef<{
+    waitingForIndex: boolean;
     resolve: (text: string) => void;
     reject: (cause: Error) => void;
   } | null>(null);
+  const [hidden, setHidden] = useState<{ rows: number[]; columns: number[] }>({
+    rows: [],
+    columns: [],
+  });
+  const [selected, setSelected] = useState<{ hit: PreviewHit; id: number } | null>(null);
+  const view = useRef(0);
+  const searchId = useRef(0);
   const pending = useRef(new Set<number>());
   const defaultWordWrap = useClientSettings((settings) => settings.wordWrap);
+  const editable = props.renderCell !== undefined;
   const wordWrap = props.wordWrap ?? defaultWordWrap;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the prefix fetch and indexing worker, cancelling requests and pending copies when the source changes or unmounts.
   useEffect(() => {
@@ -120,6 +161,7 @@ export default function LargeTextViewer(props: {
       });
       worker.current = engine;
       engine.addEventListener("message", (event: MessageEvent<TextPreviewResult>) => {
+        if (controller.signal.aborted) return;
         const result = event.data;
         if (result.type === "copy") {
           copyPending.current?.resolve(result.text);
@@ -130,6 +172,10 @@ export default function LargeTextViewer(props: {
           if (result.operation !== "copy") setError(previewFailureText(result));
         } else if (result.type === "meta") {
           indexed = true;
+          if (result.complete && !workerReady.current) {
+            workerReady.current = true;
+            if (copyPending.current?.waitingForIndex) engine.postMessage({ type: "copy" }, []);
+          }
           if (prefetched) {
             // Keeps the painted first screen until the worker's own pages replace it.
             prefetched = false;
@@ -142,6 +188,7 @@ export default function LargeTextViewer(props: {
           }
           setMeta(result);
         } else if (result.type === "page") {
+          if ((result.view ?? 0) !== view.current) return;
           pending.current.delete(result.index);
           setPages((old) => {
             const previous = old.get(result.index);
@@ -163,6 +210,7 @@ export default function LargeTextViewer(props: {
         }
       });
       engine.addEventListener("error", () => {
+        if (controller.signal.aborted) return;
         copyPending.current?.reject(new Error(m(msg("The text viewer stopped."))));
         copyPending.current = null;
         setError(m(msg("Could not load the text viewer. Close the file and try again.")));
@@ -172,6 +220,7 @@ export default function LargeTextViewer(props: {
           type: "open",
           src: props.src,
           text: props.text,
+          truncated: props.truncated,
           sizeBytes: props.sizeBytes,
           delimiter: props.delimiter,
         },
@@ -185,7 +234,7 @@ export default function LargeTextViewer(props: {
     // Only this bounded prefix is parsed on the main thread. Indexing the full
     // file and fetching later pages remain in the worker.
     const cached = props.src === undefined ? undefined : recentFirstScreens.get(props.src);
-    if (props.sizeBytes === 0) {
+    if (editable || props.sizeBytes === 0) {
       startWorker();
     } else if (cached) {
       paintFirstScreen(cached.text, cached.complete);
@@ -193,7 +242,7 @@ export default function LargeTextViewer(props: {
     } else if (props.text !== undefined) {
       paintFirstScreen(
         props.text.slice(0, FIRST_SCREEN_BYTES),
-        props.text.length <= FIRST_SCREEN_BYTES,
+        !props.truncated && props.text.length <= FIRST_SCREEN_BYTES,
       );
       scheduleWorker();
     } else if (props.src) {
@@ -228,59 +277,249 @@ export default function LargeTextViewer(props: {
       copyPending.current = null;
       worker.current?.terminate();
       worker.current = null;
+      workerReady.current = false;
+      clipboardSession.current = { writing: false };
       pending.current.clear();
     };
-  }, [props.src, props.text, props.delimiter, props.sizeBytes]);
-  useImperativeHandle(
-    props.copyContents,
-    () => () =>
-      new Promise<string>((resolve, reject) => {
-        if (!worker.current) {
-          reject(new Error(m(msg("The file is unavailable."))));
+  }, [editable, props.src, props.text, props.truncated, props.delimiter, props.sizeBytes]);
+  const readContents = (waitForIndex: boolean) =>
+    new Promise<string>((resolve, reject) => {
+      if (!worker.current && !waitForIndex) {
+        reject(new Error(m(msg("The file is unavailable."))));
+        return;
+      }
+      if (copyPending.current) {
+        reject(new Error(m(msg("Another copy is in progress."))));
+        return;
+      }
+      const waitingForIndex = waitForIndex && !workerReady.current;
+      copyPending.current = { resolve, reject, waitingForIndex };
+      if (!waitingForIndex) worker.current?.postMessage({ type: "copy" }, []);
+    });
+  useImperativeHandle(props.copyContents, () => () => readContents(false), [readContents]);
+  const copyAll = async (clipboard: DataTransfer) => {
+    const session = clipboardSession.current;
+    const available = props.text ?? session.staged;
+    if (available !== undefined) {
+      clipboard.setData("text/plain", available);
+      delete session.staged;
+      return;
+    }
+    if (session.writing || copyPending.current) {
+      toastManager.add({ type: "info", title: m(msg("Another copy is in progress.")) });
+      return;
+    }
+
+    session.writing = true;
+    try {
+      const text = readContents(true);
+      if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+        // Start the write within the copy gesture while the worker reads the full file.
+        const data = text.then((value) => new Blob([value], { type: "text/plain" }));
+        void data.catch(() => undefined);
+        try {
+          await navigator.clipboard.write([new ClipboardItem({ "text/plain": data })]);
+          session.writing = false;
           return;
+        } catch {
+          // A fresh native copy gesture can write the text if this async write is rejected.
         }
-        if (copyPending.current) {
-          reject(new Error(m(msg("Another copy is in progress."))));
-          return;
-        }
-        copyPending.current = { resolve, reject };
-        worker.current.postMessage({ type: "copy" }, []);
-      }),
-    [],
-  );
+      }
+      const staged = await text;
+      if (clipboardSession.current === session) {
+        session.staged = staged;
+        toastManager.add({ type: "info", title: gt`File ready to copy. Press Copy again.` });
+      }
+    } catch (cause) {
+      if (clipboardSession.current === session) {
+        toastManager.add({
+          type: "error",
+          title: gt`Could not copy file`,
+          description: thrownErrorMessage(cause, m) ?? gt`Try again.`,
+        });
+      }
+    }
+    session.writing = false;
+  };
   if (error)
     return (
       <FileSurfaceFailure message={error} {...(props.onRetry ? { onRetry: props.onRetry } : {})} />
     );
-  if (!meta || (meta.count > 0 && !pages.has(0))) return <FileSurfaceLoading />;
-  const header = props.delimiter ? pages.get(0)?.[0] : undefined;
-  const rowCount = Math.max(0, meta.count - 1);
-  const columnCount = meta.count ? meta.columns : 0;
+  if (!meta || (editable && !meta.complete) || (meta.count > 0 && !pages.has(0)))
+    return <FileSurfaceLoading />;
+  const deletedRows = props.edits?.deletedRows ?? [];
+  const deletedColumns = props.edits?.deletedColumns ?? [];
+  const skippedRows = [...hidden.rows, ...deletedRows].sort((a, b) => a - b);
+  const skippedColumns = [...hidden.columns, ...deletedColumns];
+  const projectPages = (nextRows: number[]) => {
+    view.current++;
+    pending.current.clear();
+    // Reuse every cached prefix still in view. Only missing neighbours are requested from the worker.
+    const next = new Map<number, string[][]>();
+    const previouslyHidden = new Set(skippedRows);
+    for (const page of pages.keys()) {
+      const rows: string[][] = [];
+      const start = page * PREVIEW_PAGE_ROWS;
+      for (
+        let i = start;
+        i < Math.min(start + PREVIEW_PAGE_ROWS, meta.count - nextRows.length);
+        i++
+      ) {
+        const original = originalRow(i, nextRows);
+        if (previouslyHidden.has(original)) break;
+        const previous = currentIndex(original, skippedRows);
+        const row = pages.get(Math.floor(previous / PREVIEW_PAGE_ROWS))?.[
+          previous % PREVIEW_PAGE_ROWS
+        ];
+        if (!row) break;
+        rows.push(row);
+      }
+      next.set(page, rows);
+    }
+    setPages(next);
+  };
+  const updateHidden = (rows: number[], columns: number[]) => {
+    setHidden({ rows, columns });
+    setSelected(null);
+    if (rows !== hidden.rows) projectPages([...rows, ...deletedRows].sort((a, b) => a - b));
+  };
+  const search = (query: string, offset: number, signal: AbortSignal) =>
+    new Promise<SearchPage>((resolve, reject) => {
+      const engine = worker.current;
+      if (!engine) {
+        reject();
+        return;
+      }
+      const id = ++searchId.current;
+      const receive = (event: MessageEvent<TextPreviewResult>) => {
+        if (event.data.type !== "search" || event.data.id !== id) return;
+        engine.removeEventListener("message", receive);
+        if (event.data.result) resolve(event.data.result);
+        else reject();
+      };
+      engine.addEventListener("message", receive);
+      signal.addEventListener(
+        "abort",
+        () => {
+          engine.removeEventListener("message", receive);
+          engine.postMessage({ type: "cancelSearch", id }, []);
+          reject();
+        },
+        { once: true },
+      );
+      engine.postMessage(
+        {
+          type: "search",
+          query,
+          offset,
+          id,
+          edits: props.edits?.rows,
+          hiddenRows: skippedRows,
+          hiddenColumns: skippedColumns,
+        },
+        [],
+      );
+    });
+  const survivingColumns = Array.from({ length: meta.columns }, (_, column) => column)
+    .filter((column) => !deletedColumns.includes(column))
+    .slice(0, props.edits?.columnCount);
+  const visible = survivingColumns.filter((column) => !hidden.columns.includes(column));
+  const sourceRow = (row: number) => originalRow(row, skippedRows);
+  const displayed = applyCellEdits(pages, props.edits, skippedRows);
+  const project = (row: string[]) =>
+    skippedColumns.length ? visible.filter((c) => c < row.length).map((c) => row[c]!) : row;
+  const sizeBytes = props.edits?.sizeBytes ?? meta.sizeBytes;
+  const first = displayed.get(0)?.[0];
+  const header = props.delimiter && first ? project(first) : undefined;
+  const contextMenu = async (event: React.MouseEvent, axis: "row" | "column", display: number) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const index = axis === "row" ? sourceRow(display) : visible[display]!;
+    const items = [{ id: "hide", label: axis === "row" ? gt`Hide row` : gt`Hide column` }];
+    if (props.onDelete)
+      items.push({ id: "delete", label: axis === "row" ? gt`Delete row` : gt`Delete column` });
+    const action = await readLocalApi()?.contextMenu.show(items, {
+      x: event.clientX,
+      y: event.clientY,
+    });
+    if (action === "hide") {
+      if (axis === "row")
+        updateHidden(
+          [...hidden.rows, index].sort((a, b) => a - b),
+          hidden.columns,
+        );
+      else updateHidden(hidden.rows, [...hidden.columns, index]);
+    } else if (
+      action === "delete" &&
+      meta.delimiter &&
+      props.onDelete?.(axis, index, meta.delimiter)
+    ) {
+      setSelected(null);
+      if (axis === "row") projectPages([...skippedRows, index].sort((a, b) => a - b));
+    }
+  };
+  const selectedRow = selected ? currentIndex(selected.hit.row, skippedRows) : null;
+  const columnCount = meta.count ? survivingColumns.length : 0;
+  const rowCount = columnCount ? Math.max(0, meta.count - 1 - deletedRows.length) : 0;
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <div
-        className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-1 border-b border-border/60 px-3 py-2 text-xs text-muted-foreground tabular-nums"
-        role="status"
-      >
-        {/* Counts appear once indexing ends; the prefix count alone would understate the file. */}
-        {!meta.complete
-          ? null
-          : props.delimiter
-            ? `${gt("{count, plural, one {{formatted} row} other {{formatted} rows}}", {
-                count: rowCount,
-                formatted: rowCount.toLocaleString(),
-              })} · ${gt("{count, plural, one {{formatted} column} other {{formatted} columns}}", {
-                count: columnCount,
-                formatted: columnCount.toLocaleString(),
-              })}`
-            : gt("{count, plural, one {{formatted} line} other {{formatted} lines}}", {
-                count: meta.count,
-                formatted: meta.count.toLocaleString(),
-              })}
-        {meta.complete && meta.sizeBytes !== undefined
-          ? ` · ${meta.sizeBytes === 0 ? gt("0 bytes") : formatAttachmentSize(meta.sizeBytes, messages)}`
-          : null}
-      </div>
+      <PreviewHeaderItem slot="status">
+        <span
+          className="inline-flex min-w-0 shrink items-center gap-1 truncate text-xs text-muted-foreground tabular-nums"
+          role="status"
+        >
+          {/* Counts appear once indexing ends; the prefix count alone would understate the file. */}
+          {!meta.complete
+            ? null
+            : props.delimiter
+              ? `${gt`${plural(
+                  { count: rowCount },
+                  {
+                    one: part`${{ formatted: countFormat.format(rowCount) }} row`,
+                    other: part`${{ formatted: countFormat.format(rowCount) }} rows`,
+                  },
+                )}`} · ${gt`${plural(
+                  { count: columnCount },
+                  {
+                    one: part`${{ formatted: countFormat.format(columnCount) }} column`,
+                    other: part`${{ formatted: countFormat.format(columnCount) }} columns`,
+                  },
+                )}`}`
+              : gt`${plural(
+                  { count: meta.count },
+                  {
+                    one: part`${{ formatted: countFormat.format(meta.count) }} line`,
+                    other: part`${{ formatted: countFormat.format(meta.count) }} lines`,
+                  },
+                )}`}
+          {meta.complete && sizeBytes !== undefined
+            ? ` · ${sizeBytes === 0 ? gt`0 bytes` : formatAttachmentSize(sizeBytes, messages)}`
+            : null}
+          {(hidden.rows.length > 0 || hidden.columns.length > 0) && (
+            <button
+              type="button"
+              className="ms-auto hover:underline"
+              onClick={() => updateHidden([], [])}
+            >
+              {gt`Unhide all`}
+            </button>
+          )}
+        </span>
+      </PreviewHeaderItem>
+      {meta.complete && (
+        <PreviewSearch
+          csv={!!props.delimiter}
+          search={search}
+          revision={props.edits ?? hidden}
+          key={hidden.rows.join(",") + "/" + hidden.columns.join(",")}
+          labelPosition={(hit) => ({
+            ...hit,
+            row: currentIndex(hit.row, deletedRows),
+            ...(hit.column !== undefined && { column: currentIndex(hit.column, deletedColumns) }),
+          })}
+          onSelect={(hit) => setSelected({ hit, id: (selected?.id ?? 0) + 1 })}
+        />
+      )}
       {!meta.complete ? (
         <div className="pointer-events-none absolute right-4 bottom-3 z-20">
           <Spinner size="md" tone="muted" />
@@ -291,21 +530,54 @@ export default function LargeTextViewer(props: {
           <T>Showing the first 1,024 columns. Source and Save retain every column.</T>
         </FileSurfaceNotice>
       ) : null}
-      {meta.count > 0 ? (
+      {meta.count > 0 && columnCount > 0 ? (
         <VirtualTablePreview
           name={props.name}
-          count={meta.count}
-          columns={meta.columns}
+          count={meta.count - skippedRows.length}
+          indexing={!meta.complete}
+          onCopyAll={copyAll}
+          columns={visible.length}
+          columnIndexes={visible}
+          sourceRow={(row) => currentIndex(sourceRow(row), deletedRows)}
+          onTrackMenu={props.delimiter && meta.complete ? contextMenu : undefined}
+          revealColumn={
+            selected?.hit.column !== undefined ? visible.indexOf(selected.hit.column) : undefined
+          }
+          columnWidthsEm={
+            skippedColumns.length
+              ? visible.map((c) => meta.columnWidthsEm?.[c] ?? 0)
+              : meta.columnWidthsEm
+          }
           header={header}
           source={!props.delimiter}
           wrap={wordWrap}
-          revealLine={meta.complete ? (props.revealLine ?? null) : null}
-          revealRequestId={props.revealRequestId ?? 0}
-          getRows={(page) => pages.get(page)}
+          editingCell={props.editingCell}
+          renderCell={
+            meta.complete && meta.delimiter && props.renderCell
+              ? (row, col, value) =>
+                  props.renderCell!(sourceRow(row), visible[col]!, value, meta.delimiter!)
+              : undefined
+          }
+          revealLine={
+            meta.complete
+              ? selectedRow !== null
+                ? selectedRow + 1
+                : (props.revealLine ?? null)
+              : null
+          }
+          revealRequestId={selected ? -selected.id : (props.revealRequestId ?? 0)}
+          getRows={(page) =>
+            skippedColumns.length ? displayed.get(page)?.map(project) : displayed.get(page)
+          }
           loadPage={(page) => {
             if (pending.current.has(page)) return;
             pending.current.add(page);
-            worker.current?.postMessage({ type: "page", index: page });
+            worker.current?.postMessage({
+              type: "page",
+              index: page,
+              hidden: skippedRows,
+              view: view.current,
+            });
           }}
         />
       ) : (
@@ -315,4 +587,26 @@ export default function LargeTextViewer(props: {
       )}
     </div>
   );
+}
+
+function applyCellEdits(
+  pages: Map<number, string[][]>,
+  edits: Parameters<typeof LargeTextViewer>[0]["edits"],
+  hidden: number[],
+) {
+  if (!edits) return pages;
+  const displayed = new Map(pages);
+  for (const [index, rows] of pages) {
+    displayed.set(
+      index,
+      rows.map((row, local) => {
+        const cells = edits.rows.get(originalRow(index * PREVIEW_PAGE_ROWS + local, hidden));
+        if (!cells) return row;
+        const next = row.slice();
+        for (const [column, value] of cells) next[column] = value;
+        return next;
+      }),
+    );
+  }
+  return displayed;
 }

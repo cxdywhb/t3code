@@ -37,7 +37,11 @@ import { FetchHttpClient, HttpClient } from "effect/http";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
-import { emptyProjection } from "../orchestration-v2/ProjectionStore.ts";
+import { OrchestratorProjectionError } from "../orchestration-v2/Orchestrator.ts";
+import {
+  emptyProjection,
+  ProjectionStoreThreadNotFoundError,
+} from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -211,11 +215,18 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       createdAt: "2026-01-01T00:00:00.000Z",
       updatedAt: "2026-01-01T00:00:00.000Z",
     };
+    const routedProject = {
+      ...project,
+      id: ProjectId.make("proj-routed"),
+      title: "routed-app",
+    };
     const webhook = "https://open.feishu.cn/open-apis/bot/v2/hook/test-webhook";
     const baseUrl = "https://zentao.example.com/zentao";
     const scope = { id: "5", name: "好轻 App" };
     const platform = IssueAutomationPlatformKind.make("zentao");
     const threadId = ThreadId.make("thread:issue-diagnosis:2849");
+    const missingThreadId = ThreadId.make("thread:issue-diagnosis:removed");
+    const deletedThreadId = ThreadId.make("thread:issue-diagnosis:deleted");
     const oldRunId = RunId.make("run:issue-2849:1");
     const newRunId = RunId.make("run:issue-2849:2");
     const repairThreadId = ThreadId.make("thread:repair-2849");
@@ -505,12 +516,13 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           : Effect.succeed(
               issueKey === "2849" ||
                 autoResolveIssues.includes(issueKey) ||
-                (testRulePause && ["2851", "2852"].includes(issueKey))
+                (testRulePause && ["2851", "2852", "2856"].includes(issueKey))
                 ? {
                     ...detail,
                     key: issueKey,
                     displayKey: `#${issueKey}`,
                     status: "active",
+                    moduleName: issueKey === "2856" ? "Routed module" : detail.moduleName,
                     statusLabel: "激活",
                     availableBuilds: [{ id: "7", name: "v1.2.0" }],
                   }
@@ -533,7 +545,9 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-issue-feishu-" })),
         Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
       ),
-      Layer.mock(ProjectService.ProjectService)({ listShells: () => Effect.succeed([project]) }),
+      Layer.mock(ProjectService.ProjectService)({
+        listShells: () => Effect.succeed([project, routedProject]),
+      }),
       Layer.mock(GitWorkflow.GitWorkflowService)({
         currentBranch: () => Effect.succeed(targetBranch),
         resolveRepairBase: () => Effect.succeed("base"),
@@ -648,14 +662,35 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         },
       }),
       Layer.mock(ThreadManagementService.ThreadManagementService)({
-        getThreadProjection: (id) =>
-          Effect.sync(() =>
+        getThreadProjection: (id) => {
+          if (id === missingThreadId) {
+            return Effect.fail(
+              new OrchestratorProjectionError({
+                threadId: id,
+                cause: new ProjectionStoreThreadNotFoundError({ threadId: id }),
+              }),
+            );
+          }
+          if (id === deletedThreadId) {
+            return Effect.sync(() => ({
+              ...baseProjection,
+              thread: { ...baseProjection.thread, id, deletedAt: at },
+              runs: [
+                {
+                  ...makeRun(oldRunId, MessageId.make("retained-message"), "cancelled"),
+                  threadId: id,
+                },
+              ],
+            }));
+          }
+          return Effect.sync(() =>
             id === resolutionId
               ? resolutionProjection()
               : id === repairThreadId
                 ? repairProjection()
                 : projection(),
-          ),
+          );
+        },
         interruptThread: (input) =>
           Effect.gen(function* () {
             expect(input).toMatchObject({ threadId, runId: oldRunId });
@@ -668,6 +703,12 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           }),
         waitForThread: (input) =>
           Effect.gen(function* () {
+            if (input.threadId === deletedThreadId) {
+              return yield* new ThreadManagementService.ThreadManagementThreadNotFoundError({
+                projectId: input.projectId,
+                threadId: input.threadId,
+              });
+            }
             if (failedModelRun && input.runId === failedModelRun.id)
               return { threadId, run: failedModelRun, timedOut: false };
             if (input.runId === timeoutRunId) return { threadId, run: null, timedOut: true };
@@ -1300,6 +1341,24 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       yield* service.cancelTask({ taskId: manual.id });
       yield* Deferred.await(pauseRequested);
       expect((yield* taskFor("2851")).stage).toBe("pausing");
+      holdPoll = false;
+      for (const [capability, expectedStage] of [
+        [{}, "cancelling"],
+        [{ supportsPauseStages: true }, "pausing"],
+      ] as const) {
+        const remoteInput = { connectorId: connector.id, scopeId: scope.id, ...capability };
+        const list = yield* service.listRemoteIssues(remoteInput);
+        const scan = yield* service.scanProfileIssues({ profileId: pauseRule.id, ...capability });
+        const detail = yield* service.getRemoteIssueDetail({ ...remoteInput, issueKey: "2851" });
+        expect
+          .soft(list.issues.find((issue) => issue.key === "2851")?.latestStage)
+          .toBe(expectedStage);
+        expect
+          .soft(scan.issues.find((issue) => issue.key === "2851")?.latestStage)
+          .toBe(expectedStage);
+        expect.soft(detail.latestStage).toBe(expectedStage);
+      }
+      holdPoll = true;
       yield* service.saveProfile({ ...input, id: pauseRule.id, enabled: true });
       expect(runs).toHaveLength(1);
       yield* Deferred.succeed(releaseStalePoll, undefined);
@@ -1307,6 +1366,28 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       yield* Deferred.succeed(confirmPause, undefined);
 
       const resumed = yield* whenSettled(runningPollTask.id);
+      const runningTask = resumed.tasks.find((task) => task.id === runningPollTask.id)!;
+      const pauseSnapshot = {
+        ...resumed,
+        tasks: (["pausing", "paused", "resuming"] as const).map((stage) => ({
+          ...runningTask,
+          stage,
+        })),
+      };
+      const legacy = IssueAutomationService.issueAutomationSnapshotForClient(
+        pauseSnapshot,
+        undefined,
+      );
+      expect(legacy.tasks.map((task) => task.stage)).toEqual([
+        "cancelling",
+        "diagnosing",
+        "diagnosing",
+      ]);
+      expect(legacy.tasks[0]!.steps.map((step) => step.stage)).not.toContain("paused");
+      expect(legacy.tasks[0]!.steps.map((step) => step.stage)).not.toContain("resuming");
+      expect(IssueAutomationService.issueAutomationSnapshotForClient(pauseSnapshot, true)).toBe(
+        pauseSnapshot,
+      );
       expect(resumed.tasks.filter((task) => task.issueKey === "2851")).toEqual([
         expect.objectContaining({
           id: runningPollTask.id,
@@ -1345,6 +1426,77 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       });
       yield* service.setProfileEnabled({ profileId: rule.id, enabled: false });
       expect((yield* taskFor("2855")).stage).toBe("queued");
+
+      const beforeLaunch = {
+        ...queuedPollTask,
+        id: IssueAutomationTaskId.make("paused-before-launch"),
+        issueKey: "2856",
+        stage: "paused" as const,
+      };
+      yield* repository.upsertTask(beforeLaunch);
+      yield* service.saveProfile({
+        ...input,
+        id: pauseRule.id,
+        enabled: true,
+        repositories: {
+          primaryProjectId: project.id,
+          linkedProjectIds: [routedProject.id],
+          moduleMappings: [{ pattern: "Routed module", projectId: routedProject.id }],
+        },
+      });
+      const rerouted = yield* whenSettled(beforeLaunch.id);
+      expect
+        .soft(rerouted.tasks.find((task) => task.id === beforeLaunch.id)?.targetProjectId)
+        .toBe(routedProject.id);
+
+      const staleResumeId = IssueAutomationTaskId.make("stale-resuming");
+      const pauseSentinelId = IssueAutomationTaskId.make("stale-paused");
+      yield* repository.upsertTask({
+        ...runningPollTask,
+        id: staleResumeId,
+        stage: "resuming",
+        primaryRunId: newRunId,
+      });
+      yield* repository.upsertTask({ ...beforeLaunch, id: pauseSentinelId });
+      yield* service.deleteProfile({ profileId: pauseRule.id });
+      const reconciled = yield* Stream.fromQueue(snapshots).pipe(
+        Stream.filter((snapshot) =>
+          snapshot.tasks.some((task) => task.id === pauseSentinelId && task.stage === "cancelled"),
+        ),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+      expect
+        .soft(reconciled.tasks.find((task) => task.id === staleResumeId)?.stage)
+        .toBe("cancelled");
+
+      const missingRunId = IssueAutomationTaskId.make("task-with-removed-run");
+      yield* repository.upsertTask({
+        ...runningPollTask,
+        id: missingRunId,
+        primaryRunId: RunId.make("missing-run"),
+      });
+      expect
+        .soft((yield* Effect.result(service.cancelTask({ taskId: missingRunId })))._tag)
+        .toBe("Success");
+      expect.soft((yield* repository.getTask(missingRunId))?.stage).toBe("cancelled");
+      const missingThreadTaskId = IssueAutomationTaskId.make("task-with-removed-thread");
+      yield* repository.upsertTask({
+        ...runningPollTask,
+        id: missingThreadTaskId,
+        primaryThreadId: missingThreadId,
+      });
+      yield* service.cancelTask({ taskId: missingThreadTaskId });
+      expect((yield* repository.getTask(missingThreadTaskId))?.stage).toBe("cancelled");
+      const deletedThreadTaskId = IssueAutomationTaskId.make("task-with-deleted-thread");
+      yield* repository.upsertTask({
+        ...runningPollTask,
+        id: deletedThreadTaskId,
+        primaryThreadId: deletedThreadId,
+        primaryRunId: oldRunId,
+      });
+      yield* service.cancelTask({ taskId: deletedThreadTaskId });
+      expect((yield* repository.getTask(deletedThreadTaskId))?.stage).toBe("cancelled");
     }).pipe(Effect.provide(IssueAutomationService.layer.pipe(Layer.provideMerge(dependencies))));
   }),
 );

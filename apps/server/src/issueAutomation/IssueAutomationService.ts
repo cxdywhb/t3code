@@ -91,6 +91,7 @@ import { HttpClient } from "effect/http";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import { ProjectionStoreThreadNotFoundError } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -131,6 +132,7 @@ function isModelWaitTimeout(message: string | null) {
 const encodeConflictPaths = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const POLL_TICK_INTERVAL = Duration.seconds(30);
 const isIssueAutomationError = Schema.is(IssueAutomationError);
+const isThreadNotFound = Schema.is(ProjectionStoreThreadNotFoundError);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const encodeSecretJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -303,7 +305,15 @@ function blocksNewTask(task: IssueAutomationTask): boolean {
   );
 }
 
-function requireRepairCommitAccess(policy: IssueAutomationPolicy, allowed: boolean) {
+function requireSourceWriteAccess(
+  policy: IssueAutomationPolicy,
+  allowed: boolean,
+  operation: string,
+) {
+  if (policy.autoWriteComment && !allowed)
+    return Effect.fail(
+      new IssueAutomationError({ operation, detail: "自动回写需要源码写入权限。" }),
+    );
   return policy.actionMode !== "diagnose_only" && !allowed
     ? Effect.fail(
         new IssueAutomationError({
@@ -344,6 +354,33 @@ function hasRunBackgroundWork(projection: OrchestrationV2ThreadProjection, runId
   );
 }
 
+function legacyStage(stage: IssueAutomationStage): IssueAutomationStage {
+  switch (stage) {
+    case "pausing":
+      return "cancelling";
+    case "paused":
+    case "resuming":
+      return "diagnosing";
+    default:
+      return stage;
+  }
+}
+
+export function issueAutomationSnapshotForClient(
+  snapshot: IssueAutomationStateSnapshot,
+  supportsPauseStages: boolean | undefined,
+): IssueAutomationStateSnapshot {
+  if (supportsPauseStages === true) return snapshot;
+  return {
+    ...snapshot,
+    tasks: snapshot.tasks.map((task) => ({
+      ...task,
+      stage: legacyStage(task.stage),
+      steps: task.steps.map((step) => ({ ...step, stage: legacyStage(step.stage) })),
+    })),
+  };
+}
+
 export class IssueAutomationService extends Context.Service<
   IssueAutomationService,
   {
@@ -375,22 +412,22 @@ export class IssueAutomationService extends Context.Service<
     ) => Effect.Effect<IssueAutomationRemoteIssueDetail, IssueAutomationError>;
     readonly saveProfile: (
       input: IssueAutomationSaveProfileInput,
-      canCommitRepairs?: boolean,
+      canWriteToSourceControl?: boolean,
     ) => Effect.Effect<IssueAutomationProfile, IssueAutomationError>;
     readonly deleteProfile: (
       input: IssueAutomationDeleteProfileInput,
     ) => Effect.Effect<void, IssueAutomationError>;
     readonly setProfileEnabled: (
       input: IssueAutomationSetProfileEnabledInput,
-      canCommitRepairs?: boolean,
+      canWriteToSourceControl?: boolean,
     ) => Effect.Effect<IssueAutomationProfile, IssueAutomationError>;
     readonly triggerPoll: (
       input: IssueAutomationTriggerPollInput,
-      canCommitRepairs?: boolean,
+      canWriteToSourceControl?: boolean,
     ) => Effect.Effect<IssueAutomationTriggerPollResult, IssueAutomationError>;
     readonly analyzeIssues: (
       input: IssueAutomationAnalyzeIssuesInput,
-      canCommitRepairs?: boolean,
+      canWriteToSourceControl?: boolean,
     ) => Effect.Effect<IssueAutomationAnalyzeIssuesResult, IssueAutomationError>;
     readonly cancelTask: (
       input: IssueAutomationCancelTaskInput,
@@ -979,6 +1016,18 @@ const make = Effect.gen(function* () {
       .pipe(Effect.ignore);
   });
 
+  const readBoundProfile = Effect.fn("IssueAutomationService.readBoundProfile")(function* (
+    task: IssueAutomationTask,
+  ) {
+    if (!task.profileId) return;
+    const profile = yield* repo
+      .getProfile(task.profileId)
+      .pipe(Effect.mapError(mapRepoErr("getProfile")));
+    if (profile?.connectorId === task.connectorId && profile.scopeId === task.scopeId) {
+      return profile;
+    }
+  });
+
   const startPausedTask = Effect.fn("IssueAutomationService.startPausedTask")(
     function* (task: IssueAutomationTask) {
       const latest = yield* repo.getTask(task.id).pipe(Effect.mapError(mapRepoErr("getTask")));
@@ -989,14 +1038,10 @@ const make = Effect.gen(function* () {
         !latest.profileId
       )
         return;
-      const profile = yield* repo
-        .getProfile(latest.profileId)
-        .pipe(Effect.mapError(mapRepoErr("getProfile")));
+      const profile = yield* readBoundProfile(latest);
       if (
         !profile?.enabled ||
         !canPauseAutomaticDiagnosis(profile.policy) ||
-        profile.connectorId !== latest.connectorId ||
-        profile.scopeId !== latest.scopeId ||
         !(yield* canRunProfile(profile))
       )
         return;
@@ -1423,21 +1468,22 @@ const make = Effect.gen(function* () {
             .listShells()
             .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OrchestrationProjectShell>));
 
-          const route = continuation
-            ? {
-                targetProjectId: binding.primaryProjectId,
-                referenceProjectIds: binding.linkedProjectIds.filter(
-                  (id) => id !== binding.primaryProjectId,
-                ),
-                matchedReason: "沿用上次诊断的代码库",
-              }
-            : resolveTargetRepositories({
-                binding,
-                availableProjects: allProjects,
-                moduleName: detail.moduleName,
-                issueTitle: detail.title,
-                stepsMarkdown: detail.stepsMarkdown,
-              });
+          const route =
+            retry || repair
+              ? {
+                  targetProjectId: binding.primaryProjectId,
+                  referenceProjectIds: binding.linkedProjectIds.filter(
+                    (id) => id !== binding.primaryProjectId,
+                  ),
+                  matchedReason: "沿用上次诊断的代码库",
+                }
+              : resolveTargetRepositories({
+                  binding,
+                  availableProjects: allProjects,
+                  moduleName: detail.moduleName,
+                  issueTitle: detail.title,
+                  stepsMarkdown: detail.stepsMarkdown,
+                });
 
           const targetProject = allProjects.find((p) => p.id === route.targetProjectId);
           if (!targetProject) {
@@ -1916,6 +1962,7 @@ const make = Effect.gen(function* () {
     platform: IssueAutomationConnector["platform"],
     items: ReadonlyArray<PlatformIssueSummary>,
     existingTasks: ReadonlyArray<IssueAutomationTask>,
+    supportsPauseStages: boolean | undefined,
   ): IssueAutomationRemoteIssue[] => {
     const latestByKey = new Map<string, IssueAutomationTask>();
     for (const task of existingTasks) {
@@ -1947,7 +1994,11 @@ const make = Effect.gen(function* () {
         createdAt: item.createdAt,
         updatedAt: item.updatedAt,
         latestTaskId: matched?.id ?? null,
-        latestStage: matched?.stage ?? null,
+        latestStage: matched
+          ? supportsPauseStages === true
+            ? matched.stage
+            : legacyStage(matched.stage)
+          : null,
       };
     });
   };
@@ -1955,7 +2006,7 @@ const make = Effect.gen(function* () {
   const pollSingleProfile = Effect.fn("IssueAutomationService.pollSingleProfile")(function* (
     profileId: IssueAutomationProfileId,
     requireEnabled = false,
-    canCommitRepairs = true,
+    canWriteToSourceControl = true,
   ) {
     const scan = yield* taskStarts.withPermits(1)(
       Effect.gen(function* () {
@@ -1963,7 +2014,7 @@ const make = Effect.gen(function* () {
           .getProfile(profileId)
           .pipe(Effect.mapError(mapRepoErr("getProfile")));
         if (!profile || (requireEnabled && !profile.enabled)) return;
-        yield* requireRepairCommitAccess(profile.policy, canCommitRepairs);
+        yield* requireSourceWriteAccess(profile.policy, canWriteToSourceControl, "triggerPoll");
         if (requireEnabled && canPauseAutomaticDiagnosis(profile.policy)) {
           const pending = yield* repo
             .hasPendingResume(profileId)
@@ -2517,7 +2568,13 @@ const make = Effect.gen(function* () {
     });
     const tasks = yield* repo.listTasks(250).pipe(Effect.orElseSucceed(() => []));
     return {
-      issues: enrichRemoteIssuesWithTasks(connector.id, connector.platform, page.items, tasks),
+      issues: enrichRemoteIssuesWithTasks(
+        connector.id,
+        connector.platform,
+        page.items,
+        tasks,
+        input.supportsPauseStages,
+      ),
       total: page.total,
       page: page.page,
       pageSize: page.pageSize,
@@ -2555,7 +2612,13 @@ const make = Effect.gen(function* () {
     );
     const tasks = yield* repo.listTasks(250).pipe(Effect.orElseSucceed(() => []));
     return {
-      issues: enrichRemoteIssuesWithTasks(connector.id, connector.platform, items, tasks),
+      issues: enrichRemoteIssuesWithTasks(
+        connector.id,
+        connector.platform,
+        items,
+        tasks,
+        input.supportsPauseStages,
+      ),
       hasNextPage,
     };
   });
@@ -2575,6 +2638,7 @@ const make = Effect.gen(function* () {
       connector.platform,
       [detail],
       tasks,
+      input.supportsPauseStages,
     );
     return {
       ...enriched!,
@@ -2591,8 +2655,8 @@ const make = Effect.gen(function* () {
   const saveProfile: IssueAutomationService["Service"]["saveProfile"] = Effect.fn(
     "IssueAutomationService.saveProfile",
   )(
-    function* (input, canCommitRepairs = true) {
-      yield* requireRepairCommitAccess(input.policy, canCommitRepairs);
+    function* (input, canWriteToSourceControl = true) {
+      yield* requireSourceWriteAccess(input.policy, canWriteToSourceControl, "saveProfile");
       const prev = input.id
         ? yield* repo.getProfile(input.id).pipe(Effect.mapError(mapRepoErr("getProfile")))
         : undefined;
@@ -2689,7 +2753,7 @@ const make = Effect.gen(function* () {
   const setProfileEnabled: IssueAutomationService["Service"]["setProfileEnabled"] = Effect.fn(
     "IssueAutomationService.setProfileEnabled",
   )(
-    function* (input, canCommitRepairs = true) {
+    function* (input, canWriteToSourceControl = true) {
       const found = yield* repo
         .getProfile(input.profileId)
         .pipe(Effect.mapError(mapRepoErr("getProfile")));
@@ -2699,7 +2763,8 @@ const make = Effect.gen(function* () {
           detail: "未找到对应的自动分析策略配置",
         });
       }
-      if (input.enabled) yield* requireRepairCommitAccess(found.policy, canCommitRepairs);
+      if (input.enabled)
+        yield* requireSourceWriteAccess(found.policy, canWriteToSourceControl, "setProfileEnabled");
       const updatedAt = yield* nowIso;
       const next = {
         ...found,
@@ -2716,7 +2781,7 @@ const make = Effect.gen(function* () {
 
   const triggerPoll: IssueAutomationService["Service"]["triggerPoll"] = Effect.fn(
     "IssueAutomationService.triggerPoll",
-  )(function* (input, canCommitRepairs = true) {
+  )(function* (input, canWriteToSourceControl = true) {
     const profiles = yield* repo.listProfiles.pipe(Effect.mapError(mapRepoErr("listProfiles")));
     const found = profiles.find((p) => p.id === input.profileId);
     if (!found) {
@@ -2725,12 +2790,12 @@ const make = Effect.gen(function* () {
         detail: "未找到对应的自动分析策略配置",
       });
     }
-    return yield* pollSingleProfile(found.id, false, canCommitRepairs);
+    return yield* pollSingleProfile(found.id, false, canWriteToSourceControl);
   });
 
   const analyzeIssues: IssueAutomationService["Service"]["analyzeIssues"] = Effect.fn(
     "IssueAutomationService.analyzeIssues",
-  )(function* (input, canCommitRepairs = true) {
+  )(function* (input, canWriteToSourceControl = true) {
     const { connector } = yield* readConnectorCredentials(input.connectorId, input.scopeId);
     const sourceId = input.retryTaskId ?? input.repairFromTaskId;
     const previous =
@@ -2835,7 +2900,7 @@ const make = Effect.gen(function* () {
               matchedProfile.policy.autoWriteComment,
           }
         : configuredPolicy;
-    yield* requireRepairCommitAccess(policy, canCommitRepairs);
+    yield* requireSourceWriteAccess(policy, canWriteToSourceControl, "analyzeIssues");
     const maxConcurrency = matchedProfile?.filter.maxConcurrency ?? 2;
     const scopeName =
       connector.scopes.find((scope) => scope.id === input.scopeId)?.name ?? input.scopeName;
@@ -2956,23 +3021,42 @@ const make = Effect.gen(function* () {
       sourceRunId: RunId,
       resumableTaskId?: IssueAutomationTaskId,
     ) {
-      const projection = yield* threadManagement.getThreadProjection(threadId);
+      const projection = yield* threadManagement.getThreadProjection(threadId).pipe(
+        Effect.catchTags({
+          OrchestratorProjectionError: (error) =>
+            isThreadNotFound(error.cause) ? Effect.succeed(null) : Effect.fail(error),
+        }),
+      );
+      if (projection === null) return null;
       const source = projection.runs.find((run) => run.id === sourceRunId);
-      if (!source)
-        return yield* new IssueAutomationError({
-          operation: "cancelTask",
-          detail: "找不到需要停止的模型轮次",
-        });
       const resumeMessageId =
         resumableTaskId === undefined
           ? undefined
-          : continuationMessageId(resumableTaskId, source.id);
-      const accepted = projection.runs.find((run) => run.userMessageId === resumeMessageId);
-      const run = ThreadManagementService.userInputProgress(projection, accepted ?? source).run;
+          : continuationMessageId(resumableTaskId, sourceRunId);
+      const accepted =
+        resumeMessageId === undefined
+          ? undefined
+          : projection.runs.find((run) => run.userMessageId === resumeMessageId);
+      const target = accepted ?? source;
+      if (!target) {
+        if (!hasRunBackgroundWork(projection, sourceRunId)) return null;
+        return yield* new IssueAutomationError({
+          operation: "cancelTask",
+          detail: "找不到仍有关联后台工作的模型轮次",
+        });
+      }
+      const run = ThreadManagementService.userInputProgress(projection, target).run;
       const runId = run.id;
+      const pendingWork = hasRunBackgroundWork(projection, runId);
+      if (projection.thread.deletedAt !== null) {
+        if (ThreadManagementService.isTerminalRunStatus(run.status) && !pendingWork) return null;
+        return yield* new IssueAutomationError({
+          operation: "cancelTask",
+          detail: "原会话正在清理，请重试取消",
+        });
+      }
       const commandId = CommandId.make(`issue-automation-cancel:${NodeCrypto.randomUUID()}`);
       const reason = "Cancelled from Issue Automation workbench";
-      const pendingWork = hasRunBackgroundWork(projection, runId);
       if (run.status === "queued") {
         yield* threadManagement.dispatch({ type: "queued-run.cancel", commandId, threadId, runId });
       } else if (!ThreadManagementService.isTerminalRunStatus(run.status)) {
@@ -3018,6 +3102,7 @@ const make = Effect.gen(function* () {
   const stopTask = Effect.fn("IssueAutomationService.stopTask")(function* (
     taskId: IssueAutomationTaskId,
     pause: boolean,
+    staleBindingOnly = false,
   ) {
     if (pendingCancellations.has(taskId)) return;
     pendingCancellations.add(taskId);
@@ -3026,6 +3111,7 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const task = yield* repo.getTask(taskId).pipe(Effect.mapError(mapRepoErr("getTask")));
           if (!task || isTerminalStage(task.stage)) return;
+          if (staleBindingOnly && (yield* readBoundProfile(task))) return;
           if (pause) return task.stage === "pausing" ? task : undefined;
           if (task.stage === "pausing") return;
           return yield* updateTaskState(
@@ -3047,7 +3133,7 @@ const make = Effect.gen(function* () {
         (yield* repo.getTask(taskId).pipe(Effect.mapError(mapRepoErr("getTask")))) ?? stopping;
       const stop = yield* Effect.result(
         Effect.gen(function* () {
-          if (!linked.targetProjectId) return;
+          if (!linked.targetProjectId) return pause;
           if (linked.workspaceSync?.resolutionThreadId && linked.workspaceSync.resolutionRunId) {
             yield* stopTaskRun(
               linked.targetProjectId,
@@ -3069,10 +3155,12 @@ const make = Effect.gen(function* () {
               linked.primaryRunId,
               resumableTaskId,
             );
+            if (stoppedRunId === null) return false;
             if (stoppedRunId !== linked.primaryRunId) {
               linked = yield* updateTaskState(linked, { primaryRunId: stoppedRunId });
             }
           }
+          return pause;
         }),
       );
       if (stop._tag === "Failure") {
@@ -3081,13 +3169,15 @@ const make = Effect.gen(function* () {
       }
       yield* updateTaskState(
         linked,
-        { stage: pause ? "paused" : "cancelled", lastError: null },
+        { stage: stop.success ? "paused" : "cancelled", lastError: null },
         {
-          message: pause
+          message: stop.success
             ? "已暂停诊断，重新开启自动轮询后可继续"
-            : linked.repairOfTaskId
-              ? "已确认停止本次修复"
-              : "已确认停止本次诊断",
+            : staleBindingOnly
+              ? "原规则已移除或监控对象已更改，已取消诊断"
+              : linked.repairOfTaskId
+                ? "已确认停止本次修复"
+                : "已确认停止本次诊断",
         },
         stoppingStage,
       );
@@ -3134,25 +3224,13 @@ const make = Effect.gen(function* () {
     );
     const paused = yield* repo.listPauseRelatedTasks;
     for (const task of paused) {
-      const profileId = task.profileId;
-      if ((task.stage !== "paused" && task.stage !== "resuming") || profileId === null) continue;
-      yield* taskStarts.withPermits(1)(
+      if (task.stage === "pausing" || task.profileId === null) continue;
+      const staleBinding = yield* taskStarts.withPermits(1)(
         Effect.gen(function* () {
-          const profile = yield* repo.getProfile(profileId);
+          const profile = yield* readBoundProfile(task);
+          if (!profile) return true;
           if (
-            !profile ||
-            profile.connectorId !== task.connectorId ||
-            profile.scopeId !== task.scopeId
-          ) {
-            yield* updateTaskState(
-              task,
-              { stage: "cancelled" },
-              { message: "原规则已移除或监控对象已更改，已取消暂停的诊断" },
-              "paused",
-            );
-            return;
-          }
-          if (
+            task.stage === "cancelling" ||
             !profile.enabled ||
             !canPauseAutomaticDiagnosis(profile.policy) ||
             task.lastError !== null ||
@@ -3170,6 +3248,7 @@ const make = Effect.gen(function* () {
           );
         }),
       );
+      if (staleBinding) yield* stopTask(task.id, false, true).pipe(Effect.ignore);
     }
   }).pipe(Effect.ignoreCause({ log: true }));
 

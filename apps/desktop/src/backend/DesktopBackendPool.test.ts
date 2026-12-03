@@ -69,6 +69,10 @@ const makeFakeBackendProcess = Effect.fn("test.makeFakeBackendProcess")(function
           getInputFd: () => Sink.drain,
           getOutputFd: () => Stream.empty,
           exitCode: Deferred.await(exited),
+          exitStatus: Effect.map(Deferred.await(exited), (code) => ({
+            _tag: "Exited",
+            code,
+          })),
           isRunning: Effect.sync(() => running),
           kill: () => exit,
           unref: Effect.succeed(Effect.void),
@@ -204,6 +208,8 @@ function layerPool(
         } satisfies ElectronDialog.ElectronDialog["Service"]),
         ElectronApp.layer,
         Layer.succeed(DesktopWindow.DesktopWindow, {
+          openGlobalTerminal: () => Effect.die("unexpected terminal window"),
+          setGlobalTerminalPinned: () => Effect.void,
           createMain: Effect.die("unexpected window create"),
           ensureMain: Effect.die("unexpected window ensure"),
           revealOrCreateMain: Effect.die("unexpected window reveal"),
@@ -293,6 +299,10 @@ const makeUpdateMarkerFixture = () =>
             stderr: Stream.empty,
             all: Stream.empty,
             exitCode: Deferred.await(exited),
+            exitStatus: Effect.map(Deferred.await(exited), (code) => ({
+              _tag: "Exited",
+              code,
+            })),
             isRunning: Effect.succeed(true),
             kill: () => exit,
             stdin: Sink.drain,
@@ -532,6 +542,10 @@ describe("DesktopBackendPool", () => {
                   stderr: Stream.empty,
                   all: Stream.empty,
                   exitCode: Deferred.await(exited),
+                  exitStatus: Effect.map(Deferred.await(exited), (code) => ({
+                    _tag: "Exited",
+                    code,
+                  })),
                   isRunning: Effect.succeed(true),
                   kill: () => exit,
                   stdin: Sink.drain,

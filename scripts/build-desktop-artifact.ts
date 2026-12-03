@@ -2815,7 +2815,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     appId: DESKTOP_APP_ID,
     productName: resolveDesktopProductName(version),
     artifactName:
-      platform === "mac" ? "X-Code-${version}-${arch}.${ext}" : "T3-Code-${version}-${arch}.${ext}",
+      platform === "linux"
+        ? "T3-Code-${version}-${arch}.${ext}"
+        : "X-Code-${version}-${arch}.${ext}",
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
     // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
     // binary as Node, and that mode still accepts inspector flags.
@@ -2838,7 +2840,15 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     // Disable smart unpack so native packages' JS/metadata stay archived and avoid slowing NSIS with loose files.
     ...(platform === "win"
       ? { asar: { smartUnpack: false }, asarUnpack: [WINDOWS_NATIVE_ASAR_UNPACK_GLOB] }
-      : { asarUnpack: ["**/node_modules/@transcribe-cpp/**/*.{dylib,so,so.*}"] }),
+      : {
+          asarUnpack: [
+            "**/node_modules/@transcribe-cpp/**/*.{dylib,so,so.*}",
+            // Independent ZIP entries let the Mac updater reuse these assets across ASAR changes.
+            ...(platform === "mac"
+              ? ["apps/server/dist/client/assets/*.{otf,ttf,woff,woff2,glb}"]
+              : []),
+          ],
+        }),
     extraResources: [
       ...DESKTOP_EXTRA_RESOURCES,
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
@@ -2851,11 +2861,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   const updateChannel = resolveDesktopUpdateChannel(version);
   // Missing publish config infers a GitHub feed from tokens; staging has no repository, so manifest generation would crash.
   buildConfig.publish = null;
-  // macOS 自动更新必须校验发布方签名；无证书的 fork 仅提供手动安装包。
-  if (!isDesktopPreviewVersion(version) && (platform !== "mac" || signed || mockUpdates)) {
+  // 所有非 preview 正式/测试版本统一写入 GitHub 更新源与清单（含未签名 macOS 与 Windows 本地包），
+  // 避免缺失 app-update.yml 或 latest*.yml 导致 APP 内无法检测更新。
+  if (!isDesktopPreviewVersion(version)) {
     const publishConfig = yield* resolveGitHubPublishConfig(
       updateChannel,
-      platform === "mac" && !mockUpdates ? "cxdywhb/t3code" : undefined,
+      mockUpdates ? undefined : "cxdywhb/t3code",
     );
     if (publishConfig) {
       buildConfig.publish = [publishConfig];

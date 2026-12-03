@@ -1,0 +1,442 @@
+name: X Code release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (X.Y.Z, for example 0.1.29)"
+        required: true
+        type: string
+      ref:
+        description: "Git ref or SHA to package (defaults to current workflow commit)"
+        required: false
+        default: ""
+        type: string
+      build_mac:
+        description: "Build macOS arm64 DMG & ZIP"
+        required: false
+        default: true
+        type: boolean
+      build_windows:
+        description: "Build Windows x64 installer with WSL runtime"
+        required: false
+        default: true
+        type: boolean
+      build_android:
+        description: "Build Android arm64 APK"
+        required: false
+        default: true
+        type: boolean
+      android_variant:
+        description: "Android Expo app variant"
+        required: false
+        default: production
+        type: choice
+        options:
+          - production
+          - preview
+      publish_release:
+        description: "Publish verified assets to GitHub Release v<version>"
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: "Mark GitHub Release as Pre-release (leave unchecked for normal Release)"
+        required: false
+        default: false
+        type: boolean
+      notes:
+        description: "Optional GitHub Release notes (markdown)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  prepare:
+    name: Prepare bundle & metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      version: ${{ inputs.version }}
+    steps:
+      - name: Validate version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ ! "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must match X.Y.Z (got '$INPUT_VERSION')."
+            exit 1
+          fi
+
+      - name: Check out target source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - id: resolve
+        name: Resolve commit SHA
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup desktop build dependencies
+        if: inputs.build_mac || inputs.build_windows
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+
+      - name: Build desktop JS bundle
+        if: inputs.build_mac || inputs.build_windows
+        env:
+          T3CODE_TELEMETRY_CHANNEL: dev
+        run: |
+          node scripts/update-release-package-versions.ts "${{ inputs.version }}"
+          vp run build:desktop:bundle
+          manifest=apps/server/dist/client/.vite/manifest.json
+          if [[ -f "$manifest" ]]; then
+            cp "$manifest" apps/server/dist/client/vite-manifest.release.json
+          fi
+
+      - name: Upload JS bundle
+        if: inputs.build_mac || inputs.build_windows
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: js-bundle
+          path: |
+            apps/server/dist
+            apps/desktop/dist-electron
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Build and smoke-test Linux x64 WSL runtime
+        if: inputs.build_windows
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/resource-monitor
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-unknown-linux-gnu
+          node scripts/apply-web-brand-assets.ts code apps/server/dist/client
+          T3CODE_TELEMETRY_CHANNEL=dev node apps/server/scripts/cli.ts build-exe --verbose
+          node scripts/build-cli-archive.ts \
+            --platform linux \
+            --arch x64 \
+            --version "${{ inputs.version }}" \
+            --resource-monitor-dir "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release" \
+            --output-dir release-cli
+          node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ inputs.version }}"
+
+      - name: Upload Linux x64 WSL runtime
+        if: inputs.build_windows
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cli-linux-x64
+          path: release-cli/*
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  native_win_resource_monitor:
+    name: Build Windows resource monitor
+    needs: prepare
+    if: inputs.build_windows
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Check out release source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${{ needs.prepare.outputs.sha }}"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git checkout --detach FETCH_HEAD
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build Windows resource monitor
+        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-pc-windows-msvc
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-windows-resource-monitor
+          path: native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  desktop_mac_arm64:
+    name: Desktop macOS arm64
+    needs: prepare
+    if: inputs.build_mac
+    uses: ./.github/workflows/release-desktop.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.sha }}
+      release_channel: stable
+      relay_client_tracing: false
+      normalize_single_arch_manifest: true
+      clerk_publishable_key: ""
+      clerk_jwt_template: ""
+      clerk_cli_oauth_client_id: ""
+      relay_url: ""
+      label: macOS arm64
+      runner: macos-26
+      platform: mac
+      target: dmg
+      arch: arm64
+      rust_target: aarch64-apple-darwin
+      resource_key: darwin-arm64
+      cli_archive: false
+      launch_check: true
+
+  desktop_win_x64:
+    name: Desktop Windows x64
+    needs: [prepare, native_win_resource_monitor]
+    if: inputs.build_windows
+    uses: ./.github/workflows/release-desktop.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.sha }}
+      release_channel: stable
+      relay_client_tracing: false
+      prebuilt_resource_monitor: true
+      normalize_single_arch_manifest: true
+      clerk_publishable_key: ""
+      clerk_jwt_template: ""
+      clerk_cli_oauth_client_id: ""
+      relay_url: ""
+      label: Windows x64
+      runner: ubuntu-24.04
+      verify_runner: windows-2025
+      platform: win
+      target: nsis
+      arch: x64
+      rust_target: x86_64-pc-windows-msvc
+      resource_key: win32-x64
+
+  android_apk:
+    name: Android arm64 APK
+    needs: prepare
+    if: inputs.build_android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      APP_VARIANT: ${{ inputs.android_variant }}
+      T3CODE_MOBILE_VERSION: ${{ needs.prepare.outputs.version }}
+      T3CODE_MOBILE_UPDATES_ENABLED: "0"
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - uses: ./.github/actions/drop-checkout-credentials
+
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Restore Gradle cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: xcode-android-gradle-${{ hashFiles('apps/mobile/package.json', 'apps/mobile/app.config.ts', 'apps/mobile/plugins/**', 'apps/mobile/modules/**', 'pnpm-lock.yaml') }}
+          restore-keys: xcode-android-gradle-
+
+      - name: Restore ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ccache
+          key: xcode-android-ccache-${{ hashFiles('apps/mobile/package.json', 'apps/mobile/modules/**', 'pnpm-lock.yaml') }}
+          restore-keys: xcode-android-ccache-
+
+      - name: Configure Gradle & ccache
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ccache
+          mkdir -p ~/.gradle ~/.ccache
+          printf 'org.gradle.caching=true\norg.gradle.daemon=false\norg.gradle.workers.max=4\n' > ~/.gradle/gradle.properties
+          {
+            echo "CCACHE_DIR=$HOME/.ccache"
+            echo "CCACHE_MAXSIZE=4G"
+            echo "CCACHE_COMPILERCHECK=%compiler% -v"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          } >> "$GITHUB_ENV"
+          ccache --zero-stats
+
+      - name: Generate Android project
+        working-directory: apps/mobile
+        run: vp exec expo prebuild --clean --platform android --no-install
+
+      - name: Build and verify Android APK
+        working-directory: apps/mobile/android
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          gradle_signing_args=()
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]; then
+            keystore_path="$RUNNER_TEMP/xcode-release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
+            gradle_signing_args+=(
+              "-Pandroid.injected.signing.store.file=$keystore_path"
+              "-Pandroid.injected.signing.store.password=$ANDROID_KEYSTORE_PASSWORD"
+              "-Pandroid.injected.signing.key.alias=$ANDROID_KEY_ALIAS"
+              "-Pandroid.injected.signing.key.password=$ANDROID_KEY_PASSWORD"
+            )
+            echo "Using persistent repository Android release keystore." >> "$GITHUB_STEP_SUMMARY"
+          else
+            rm -f app/debug.keystore
+            keytool -genkeypair -keystore app/debug.keystore -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=X Code Android"
+            echo "No ANDROID_KEYSTORE_* secrets configured; APK signed with an ephemeral keystore." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          ./gradlew --no-daemon --max-workers=4 :app:assembleRelease \
+            -PreactNativeArchitectures=arm64-v8a \
+            -x lintVitalAnalyzeRelease -x lintVitalRelease \
+            ${gradle_signing_args[@]+"${gradle_signing_args[@]}"}
+
+          apk=app/build/outputs/apk/release/app-release.apk
+          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          "$apksigner" verify "$apk"
+          unzip -Z1 "$apk" | grep -Fx assets/index.android.bundle
+          unzip -Z1 "$apk" | grep -Fx lib/arm64-v8a/libreactnative.so
+          cp "$apk" "$RUNNER_TEMP/X-Code-${{ needs.prepare.outputs.version }}-android-arm64.apk"
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: android-arm64-apk
+          path: ${{ runner.temp }}/X-Code-${{ needs.prepare.outputs.version }}-android-arm64.apk
+          if-no-files-found: error
+          compression-level: 0
+
+  publish_release:
+    name: Publish GitHub Release
+    needs: [prepare, desktop_mac_arm64, desktop_win_x64, android_apk]
+    if: >-
+      !cancelled() &&
+      inputs.publish_release &&
+      inputs.build_mac &&
+      inputs.build_windows &&
+      needs.desktop_mac_arm64.result == 'success' &&
+      needs.desktop_win_x64.result == 'success' &&
+      (!inputs.build_android || needs.android_apk.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Check out release scripts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/scripts...
+
+      - name: Download macOS arm64 artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: desktop-mac-arm64
+          path: artifacts/mac
+
+      - name: Download Windows x64 artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: desktop-win-x64
+          path: artifacts/win
+
+      - name: Download Android arm64 APK
+        if: inputs.build_android
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: android-arm64-apk
+          path: artifacts/android
+
+      - name: Validate manifests and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET_SHA: ${{ needs.prepare.outputs.sha }}
+          IS_PRERELEASE: ${{ inputs.prerelease }}
+          INCLUDE_ANDROID: ${{ inputs.build_android }}
+          CUSTOM_NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          if [[ -n "$CUSTOM_NOTES" ]]; then
+            printf '%s\n' "$CUSTOM_NOTES" > release-notes.md
+          else
+            cat > release-notes.md <<EOF
+          ## 安装包清单
+
+          - **macOS Apple Silicon**：\`X-Code-${VERSION}-arm64.dmg\` / \`X-Code-${VERSION}-arm64.zip\`（含 \`latest-mac.yml\` 与差分索引）
+          - **Windows x64**：\`X-Code-${VERSION}-x64.exe\`（含 WSL 运行时、\`latest.yml\` 与差分索引）
+          $([[ "$INCLUDE_ANDROID" == "true" ]] && echo "- **Android arm64**：\`X-Code-${VERSION}-android-arm64.apk\`")
+          - 使用 \`SHA256SUMS.txt\` 校验全部文件哈希。
+          EOF
+          fi
+
+          release_flag="--prerelease=false"
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            release_flag="--prerelease=true"
+          fi
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$tag" \
+              --repo "$GITHUB_REPOSITORY" \
+              --draft=false \
+              "$release_flag" \
+              $([[ "$IS_PRERELEASE" != "true" ]] && echo "--latest") \
+              --title "X Code ${tag}" \
+              --notes-file release-notes.md
+          else
+            gh release create "$tag" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$TARGET_SHA" \
+              $([[ "$IS_PRERELEASE" == "true" ]] && echo "--prerelease" || echo "--latest") \
+              --title "X Code ${tag}" \
+              --notes-file release-notes.md
+          fi
+
+          args=(
+            "$VERSION"
+            --mac-dir artifacts/mac
+            --win-dir artifacts/win
+            --generate-mac-manifest
+            --publish
+          )
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          if [[ "$INCLUDE_ANDROID" == "true" ]]; then
+            args+=(--apk "artifacts/android/X-Code-${VERSION}-android-arm64.apk")
+          fi
+          node scripts/publish-xcode-prerelease-assets.ts "${args[@]}"

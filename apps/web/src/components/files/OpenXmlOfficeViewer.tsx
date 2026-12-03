@@ -1,7 +1,9 @@
+import { PreviewHeaderItem } from "./previewHeaderSlots";
+import { FilePasswordPrompt } from "./FilePasswordPrompt";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import type { OfficePreviewKind } from "@t3tools/shared/filePreview";
 import { msg, T, useGT } from "gt-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { m } from "~/i18n/messages";
 import {
   FileSurfaceLoading,
@@ -45,8 +47,11 @@ export default function OfficeViewer(props: {
   readonly sizeBytes?: number;
 }) {
   const gt = useGT();
+  const [incorrectPassword, setIncorrectPassword] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [prepared, setPrepared] = useState<Extract<OfficeWorkerResult, { bytes: ArrayBuffer }>>();
+  const [exportSource, setExportSource] = useState<ArrayBuffer>();
+  const submitPassword = useRef<((password: string) => void) | null>(null);
   const [details, setDetails] = useState("");
   const fail = useStableCallback((cause: unknown) =>
     setError(previewErrorText(cause, m(msg("Could not render this Office document.")))),
@@ -68,13 +73,20 @@ export default function OfficeViewer(props: {
       controller.abort();
       worker.terminate();
     };
-    const timer = setTimeout(
-      () =>
-        failure(
-          new Error(m(msg("This document took too long to preview. Open it in another app."))),
-        ),
-      30000,
-    );
+    const startTimeout = () =>
+      setTimeout(
+        () =>
+          failure(
+            new Error(m(msg("This document took too long to preview. Open it in another app."))),
+          ),
+        30_000,
+      );
+    let timer = startTimeout();
+    let originalXlsx: ArrayBuffer | undefined;
+    submitPassword.current = (password) => {
+      timer = startTimeout();
+      worker.postMessage({ type: "unlock", password }, []);
+    };
     worker.addEventListener("error", () =>
       failure(new Error(m(msg("Could not load the Office viewer.")))),
     );
@@ -84,24 +96,32 @@ export default function OfficeViewer(props: {
     worker.addEventListener("message", (event: MessageEvent<OfficeWorkerResult>) => {
       if (controller.signal.aborted) return;
       clearTimeout(timer);
-      if (event.data.type === "error") failure(new Error(previewFailureText(event.data)));
+      if (event.data.type === "password") {
+        originalXlsx = undefined;
+        setIncorrectPassword(event.data.incorrect);
+      } else if (event.data.type === "error") failure(new Error(previewFailureText(event.data)));
       else if ("bytes" in event.data) {
+        setExportSource(
+          event.data.truncated || event.data.protectedSheet ? undefined : originalXlsx,
+        );
         setPrepared(event.data);
         worker.terminate();
       }
     });
     void readOfficeFile(props.src, controller.signal)
       .then((bytes) => {
-        if (!controller.signal.aborted)
-          worker.postMessage({ type: "open", kind: props.kind, bytes }, [bytes]);
+        if (controller.signal.aborted) return;
+        if (props.kind === "xlsx" && /\.xlsx$/i.test(props.name)) originalXlsx = bytes.slice(0);
+        worker.postMessage({ type: "open", kind: props.kind, bytes }, [bytes]);
       })
       .catch(failure);
     return () => {
+      submitPassword.current = null;
       controller.abort();
       worker.terminate();
       clearTimeout(timer);
     };
-  }, [props.src, props.kind, props.sizeBytes, fail]);
+  }, [props.src, props.kind, props.name, props.sizeBytes, fail]);
   if (error)
     return (
       <div
@@ -112,19 +132,33 @@ export default function OfficeViewer(props: {
           <T>No preview for this file</T>
         </p>
         <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
-          {gt("{error} Save it or open it in another app.", { error })}
+          {gt`${{ error }} Save it or open it in another app.`}
         </p>
       </div>
+    );
+  if (incorrectPassword !== null)
+    return (
+      <FilePasswordPrompt
+        incorrect={incorrectPassword}
+        onSubmit={(password) => {
+          setIncorrectPassword(null);
+          submitPassword.current?.(password);
+        }}
+      />
     );
   if (!prepared) return <FileSurfaceLoading />;
   const Viewer = props.kind === "docx" ? WordDocument : Presentation;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {details ? (
+      {details && props.kind === "xlsx" ? (
+        <PreviewHeaderItem slot="status">
+          <span className="text-xs text-muted-foreground">{details}</span>
+        </PreviewHeaderItem>
+      ) : details ? (
         <div className={FILE_SURFACE_SUBHEADER_CLASS}>
           <span className="text-xs text-muted-foreground" aria-live="polite">
             {details}
-            {props.kind !== "xlsx" ? ` · ${gt("Fit to width")}` : ""}
+            {props.kind !== "xlsx" ? ` · ${gt`Fit to width`}` : ""}
           </span>
         </div>
       ) : null}
@@ -136,6 +170,8 @@ export default function OfficeViewer(props: {
       <Suspense fallback={<FileSurfaceLoading />}>
         {prepared.view ? (
           <Spreadsheet
+            name={props.name}
+            exportSource={exportSource}
             bytes={prepared.bytes}
             view={prepared.view}
             onDetails={setDetails}

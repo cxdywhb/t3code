@@ -77,6 +77,9 @@ function makeFakeBrowserWindow() {
     id: 1,
     session: {
       setPermissionRequestHandler: vi.fn(),
+      availableSpellCheckerLanguages: ["en-GB", "en-US"],
+      getSpellCheckerLanguages: vi.fn(() => ["en-US"]),
+      setSpellCheckerLanguages: vi.fn(),
       webRequest: {
         onBeforeSendHeaders: vi.fn(),
       },
@@ -135,6 +138,8 @@ function makeFakeBrowserWindow() {
     setAutoHideCursor: vi.fn(),
     setFullScreen: vi.fn(),
     setOpacity: vi.fn(),
+    setAlwaysOnTop: vi.fn(),
+    setVisibleOnAllWorkspaces: vi.fn(),
     setTitle: vi.fn(),
     setTitleBarOverlay: vi.fn(),
     setWindowButtonPosition: vi.fn(),
@@ -165,6 +170,9 @@ function makeFakeBrowserWindow() {
     setAutoHideCursor: window.setAutoHideCursor,
     setFullScreen: window.setFullScreen,
     setOpacity: window.setOpacity,
+    setAlwaysOnTop: window.setAlwaysOnTop,
+    setVisibleOnAllWorkspaces: window.setVisibleOnAllWorkspaces,
+    getURL: webContents.getURL,
     webContentsListeners,
     webContentsOnce: webContents.once,
     windowListeners,
@@ -300,6 +308,7 @@ function layerTest(input: {
   } satisfies DesktopAppSettings.DesktopAppSettings["Service"]);
 
   const layerElectronWindow = Layer.succeed(ElectronWindow.ElectronWindow, {
+    trustedAppFrame: () => Effect.succeed(false),
     create: (options) =>
       Effect.sync(() => {
         input.createdWindowOptions?.push(options);
@@ -446,6 +455,7 @@ const makeSplashScenario = (createOutcomes: readonly (Electron.BrowserWindow | n
           yield* Ref.update(createdWindows, (windows) => [...windows, outcome]);
           return outcome;
         }),
+      trustedAppFrame: () => Effect.succeed(false),
       main: Ref.get(mainWindow),
       currentMainOrFirst,
       focusedMainOrFirst: currentMainOrFirst,
@@ -508,6 +518,53 @@ const captureOne = DesktopSnapShotId.make("11111111-1111-4111-8111-111111111111"
 const captureTwo = DesktopSnapShotId.make("22222222-2222-4222-8222-222222222222");
 
 describe("DesktopWindow", () => {
+  it.effect("reuses the global terminal window and toggles system always-on-top", () =>
+    Effect.gen(function* () {
+      const fake = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make(Option.none<Electron.BrowserWindow>());
+      const options: Electron.BrowserWindowConstructorOptions[] = [];
+      const program = Effect.gen(function* () {
+        const service = yield* DesktopWindow.DesktopWindow;
+        yield* service.openGlobalTerminal({ environmentId: "local", terminalId: "build" });
+        const url = fake.loadURL.mock.calls[0]![0];
+        assert.equal(new URL(url).hash, "#/global-terminal/local?terminalId=build");
+        assert.isTrue(options[0]!.alwaysOnTop);
+        assert.deepEqual(fake.setVisibleOnAllWorkspaces.mock.calls, [
+          [true, { visibleOnFullScreen: true, skipTransformProcessType: true }],
+        ]);
+        assert.equal(options[0]!.webPreferences!.preload?.includes("preload"), true);
+        fake.getURL.mockReturnValue(url);
+        yield* service.openGlobalTerminal({ environmentId: "local", terminalId: "build" });
+        assert.equal(yield* Ref.get(createCount), 1);
+        assert.equal(fake.loadURL.mock.calls.length, 1);
+        yield* service.setGlobalTerminalPinned(false);
+        assert.deepEqual(fake.setAlwaysOnTop.mock.calls, [[false]]);
+        assert.deepEqual(fake.setVisibleOnAllWorkspaces.mock.calls.at(-1), [
+          false,
+          { visibleOnFullScreen: false, skipTransformProcessType: true },
+        ]);
+        const preventDefault = vi.fn();
+        fake.webContentsListeners.get("will-navigate")!({ preventDefault });
+        fake.webContentsListeners.get("will-redirect")!({ preventDefault });
+        assert.equal(preventDefault.mock.calls.length, 2);
+        fake.windowListeners.get("closed")!();
+        yield* service.openGlobalTerminal({ environmentId: "local" });
+        assert.equal(yield* Ref.get(createCount), 2);
+      });
+      yield* program.pipe(
+        Effect.provide(
+          layerTest({
+            window: fake.window,
+            createCount,
+            mainWindow,
+            createdWindowOptions: options,
+          }),
+        ),
+      );
+    }),
+  );
+
   it("restores bounds only when the window fits within a connected display", () => {
     const persistedBounds = { x: 2040, y: 80, width: 1320, height: 880 };
     const displays = [
@@ -1569,6 +1626,7 @@ describe("DesktopWindow", () => {
 
           assert.deepEqual(webPreferences.additionalArguments, expected);
           assert.isTrue(webPreferences.contextIsolation);
+          assert.equal(webPreferences.zoomMode, "isolated");
           assert.equal(
             webPreferences.preload,
             "/repo/apps/desktop/dist-electron/preview-pick-preload.cjs",
@@ -1679,6 +1737,46 @@ describe("DesktopWindow", () => {
           return callback.mock.lastCall?.[0];
         });
         assert.deepEqual(answers, [false, true]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("opens the edit context menu as a keyboard menu when the keyboard opened it", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      const popup = yield* Deferred.make<ElectronMenu.ElectronMenuTemplateInput>();
+      const layer = layerTest({
+        window: fakeWindow.window,
+        createCount,
+        mainWindow,
+        onPopupTemplate: (input) => Deferred.succeed(popup, input),
+      });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+
+        const contextMenu = fakeWindow.webContentsListeners.get("context-menu");
+        if (!contextMenu) {
+          return yield* Effect.die("context-menu listener was not registered");
+        }
+        contextMenu(
+          { preventDefault: vi.fn() },
+          {
+            linkURL: "",
+            misspelledWord: "",
+            dictionarySuggestions: [],
+            mediaType: "none",
+            menuSourceType: "keyboard",
+            editFlags: { canCut: true, canCopy: true, canPaste: true, canSelectAll: true },
+          },
+        );
+
+        const input = yield* Deferred.await(popup);
+        // Electron's popup() selects the first item only when sourceType says the keyboard opened it.
+        assert.deepEqual(Reflect.get(input, "source"), Option.some("keyboard"));
       }).pipe(Effect.provide(layer));
     }),
   );

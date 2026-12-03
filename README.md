@@ -12,6 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/cxdywhb/t3code/releases"><strong>下载 X Code</strong></a> ·
+  <a href="./docs/user/x-code-features.md">X Code 分支特色功能</a> ·
   <a href="./docs/README.md">文档</a>
 </p>
 

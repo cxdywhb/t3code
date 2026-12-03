@@ -2095,6 +2095,7 @@ layer("GitLabPullRequestCli.layer", (it) => {
       const detail = yield* cli.getMergeRequestDetail({
         cwd: "/w",
         repository: "acme/web",
+        host: "gitlab.com",
         number: 7,
       });
 
@@ -2102,6 +2103,10 @@ layer("GitLabPullRequestCli.layer", (it) => {
         ["Pipeline", "success", "https://gitlab.com/bilal/web/-/pipelines/31"],
         ["deploy", "failure", "https://gitlab.com/bilal/web/-/pipelines/32"],
       ]);
+      expect(
+        mockedExecute.mock.calls.find(([request]) => request.args[1]?.includes("/bridges"))?.[0]
+          .host,
+      ).toBe("gitlab.com");
     }),
   );
 
@@ -2266,6 +2271,26 @@ layer("GitLabPullRequestCli.layer", (it) => {
       expect(write.args[1]).toBe("projects/acme%2Fweb/merge_requests/7");
       expect(JSON.parse(write.stdin ?? "")).toEqual({ add_labels: "bug,docs" });
       expect(argsOfCall(0)[1]).toBe("projects/acme%2Fweb/labels/bug?include_ancestor_groups=true");
+    }),
+  );
+
+  it.effect("lets GitLab create and apply a label only when requested", () =>
+    Effect.gen(function* () {
+      mockedExecute.mockReturnValue(Effect.succeed(output('{"labels":["release ready"]}')));
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+      yield* cli.setLabels({
+        cwd: "/w",
+        repository: "acme/web",
+        number: 7,
+        labels: ["release ready"],
+        applied: true,
+        createIfMissing: true,
+      });
+      expect(mockedExecute).toHaveBeenCalledTimes(1);
+      expect(argsOfCall(0).slice(1)).toContain("projects/acme%2Fweb/merge_requests/7");
+      expect(JSON.parse(mockedExecute.mock.calls[0]?.[0].stdin ?? "{}")).toEqual({
+        add_labels: "release ready",
+      });
     }),
   );
 

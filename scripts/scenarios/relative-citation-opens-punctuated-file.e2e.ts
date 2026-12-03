@@ -2,7 +2,7 @@
 // The DOM lib types the function this scenario runs in the page.
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, waitForReplayModel, WEB } from "./t3.ts";
 
 const FILE = "reports/100% #1? draft.md";
 
@@ -10,22 +10,24 @@ test(
   "A relative Codex citation whose name has % # ? opens its file",
   WEB,
   async ({ t3, app, browser, screen }) => {
-    // The editor renders in a shadow root that locators do not reach.
-    const editorText = () =>
-      browser.evaluate(() => {
-        for (const host of document.querySelectorAll("*")) {
-          const content = host.shadowRoot?.querySelector("[data-content]");
-          if (content) return content.textContent ?? "";
-        }
-        return null;
-      });
-
-    const project = await t3.project("demo", { [FILE]: "Title\nQuarterly draft body\n" });
+    const rows = Array.from({ length: 180 }, (_, i) => `| V${i} | Release notes |`);
+    const report = [
+      "## Version history",
+      "",
+      "| Version | Change |",
+      "| --- | --- |",
+      ...rows,
+    ].join("\n");
+    await browser.addInitScript(() => {
+      localStorage.setItem("t3code:client-settings:v1", JSON.stringify({ language: "en" }));
+    });
+    const project = await t3.project("demo", { [FILE]: report });
+    await waitForReplayModel(app.baseUrl!);
     // User messages render Codex directives through the same Markdown pipeline as replies.
     const thread = await t3.thread({
       project,
       title: "Citation",
-      messages: [`See :codex-file-citation{path="${FILE}" line_range_start="2"}`],
+      messages: [`See :codex-file-citation{path="${FILE}" line_range_start="155"}`],
     });
     await t3.open(thread);
     // A message sent through the CLI shows collapsed under its sender.
@@ -34,7 +36,21 @@ test(
     const citation = screen.getByRole("link", /^100% #1\? draft\.md/);
     await expect(citation).toBeVisible();
     await citation.tap();
-    await expect.poll(editorText).toContain("Quarterly draft body");
+    await expect
+      .poll(() =>
+        browser.evaluate(() => {
+          const target = document.querySelector("[data-preview-chunk] tr[data-file-link-reveal]");
+          const rect = target?.getBoundingClientRect();
+          return rect && rect.top >= 0 && rect.bottom <= window.innerHeight
+            ? (target?.textContent ?? null)
+            : null;
+        }),
+      )
+      .toBe("V150Release notes");
+    await screen.getByRole("button", "Show markdown source").tap();
+    await expect(screen.getByRole("button", "Show rendered markdown")).toBeVisible();
+    await citation.tap();
+    await expect(screen.getByRole("button", "Show markdown source")).toBeVisible();
     // The file opens at its workspace path, so the tree selects it and no `.` crumb appears.
     await expect
       .poll(() =>

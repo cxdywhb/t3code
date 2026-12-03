@@ -8,16 +8,19 @@ import {
   UsageLimitSourceId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
+import { mFallback } from "gt-i18n";
 
 import {
   type LimitAccount,
   displayLimitWindows,
   cursorUsageWindowDetails,
   collectProviderUsageLimits,
+  hasProviderUsageLimits,
   sameUsageLimitCommandCoverage,
   withUsageLimitsCommands,
   collectLimitAccounts,
   collectExternalUsageLinks,
+  collectLimitPoolEnvironments,
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
@@ -26,7 +29,7 @@ import {
   usesChatGptSharing,
   resolveNewThreadModelSelection,
 } from "./usageLimits.ts";
-import { collectLimitNotices } from "./usageLimitsCopy.ts";
+import { collectLimitNotices, dashboardLimitWindowLabel } from "./usageLimitsCopy.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
 
@@ -131,6 +134,9 @@ describe("new thread model fallback", () => {
     ["cursor", ["autoPercentUsed"], "composer-2.5", false, undefined, undefined],
     ["cursor", ["autoPercentUsed", "apiPercentUsed"], "composer-2.5", true, undefined, undefined],
     ["codex", ["individual"], "gpt-5.5", true, undefined, undefined],
+    ["antigravity", ["3p-5h"], "gemini-4-carbon", false, undefined, undefined],
+    ["antigravity", ["3p-5h"], "claude-opus-5-5", true, undefined, undefined],
+    ["antigravity", ["gemini-weekly"], "gpt-6-luna", false, undefined, undefined],
     ["opencode", ["go_weekly"], "opencode/big-pickle", false, undefined, undefined],
     ["opencode", ["go_weekly"], "opencode-go/big-pickle", true, undefined, undefined],
     ["opencode", ["budget_model"], "opencode/other", false, ["opencode/limited"], undefined],
@@ -243,6 +249,18 @@ describe("pools", () => {
       auth: { status: "authenticated", email: "Same@example.com" },
       usageLimits: { checkedAt, windows: [{ ...window, usedPercent: 40 }] },
     });
+    const hub = {
+      ...source,
+      accounts: [
+        {
+          id: "claude-same@example.com.json",
+          driver: claude,
+          email: "same@example.com",
+          plan: "Claude Subscription",
+          usageLimits: { checkedAt, windows: [{ ...window, usedPercent: 10 }] },
+        },
+      ],
+    };
     const input = new Map([
       [EnvironmentId.make("env-a"), { ...laptop, serverConfig: { providers: [native] } }],
       [
@@ -259,21 +277,15 @@ describe("pools", () => {
                 },
               },
             ],
-            usageLimitSources: [
-              {
-                ...source,
-                accounts: [
-                  {
-                    id: "claude-same@example.com.json",
-                    driver: claude,
-                    email: "same@example.com",
-                    plan: "Claude Subscription",
-                    usageLimits: { checkedAt, windows: [{ ...window, usedPercent: 10 }] },
-                  },
-                ],
-              },
-            ],
+            usageLimitSources: [hub],
           },
+        },
+      ],
+      [
+        EnvironmentId.make("env-c"),
+        {
+          entry: { target: { label: "Office" } },
+          serverConfig: { providers: [], usageLimitSources: [hub] },
         },
       ],
     ]);
@@ -289,6 +301,11 @@ describe("pools", () => {
       ],
     });
     expect(accounts[0]?.limits.windows[0]?.usedPercent).toBe(55);
+    expect(collectLimitPoolEnvironments(collectLimitPools(accounts, now)[0]!)).toEqual([
+      { environmentId: "env-a", label: "Laptop" },
+      { environmentId: "env-b", label: "Desktop" },
+      { environmentId: "env-c", label: "Office" },
+    ]);
   });
 
   it("uses the freshest reported plan even when the newest quota has no plan", () => {
@@ -582,12 +599,16 @@ describe("pools", () => {
         },
       ],
     ]);
-    expect(collectLimitAccounts(input).map((account) => account.redeem)).toEqual(
+    const accounts = collectLimitAccounts(input);
+    expect(accounts.map((account) => account.redeem)).toEqual(
       hubAccounts.map((account) => ({
         environmentId: "env-a",
         input: { sourceId: "hub", accountId: account.id, creditId: `${account.id}-credit` },
       })),
     );
+    expect(collectLimitPoolEnvironments(collectLimitPools(accounts, now)[0]!)).toEqual([
+      { environmentId: "env-a", label: "Laptop" },
+    ]);
   });
 
   it("does not give old credits the timestamp of a newer window-only read", () => {
@@ -1094,6 +1115,7 @@ describe("pools", () => {
       remainingPercent: 40,
       usedPercent: 60,
       pace: "under",
+      paceRemainingPercent: 30,
     });
     expect(
       session?.resets.map((reset) => [reset.member.account.key, reset.restoresPercent]),
@@ -1114,6 +1136,7 @@ describe("pools", () => {
           plan: undefined,
           accentColor: undefined,
           environments: [],
+          reportingEnvironments: [],
           sourceLabel: null,
           redeem: null,
           limits: {
@@ -1163,6 +1186,7 @@ describe("pools", () => {
             plan: undefined,
             accentColor: undefined,
             environments: [],
+            reportingEnvironments: [],
             sourceLabel: null,
             redeem: null,
             limits: { checkedAt, windows: [{ ...window, usedPercent, resetsAt: order[index] }] },
@@ -1191,6 +1215,7 @@ describe("pooled account columns", () => {
     plan: undefined,
     accentColor: undefined,
     environments: [],
+    reportingEnvironments: [],
     sourceLabel: "Hub",
     redeem: null,
     limits: { checkedAt: "2026-09-03T11:00:00.000Z", windows },
@@ -1199,6 +1224,26 @@ describe("pooled account columns", () => {
     pool.windows.map((row) =>
       row.columns.map((member) => (member.window ? member.account.key : null)),
     );
+
+  it("localizes standard quota labels without treating shorter sessions as five hours", () => {
+    const [standard] = collectLimitPools([account("standard", [window, weekly])], now);
+    const [short] = collectLimitPools(
+      [account("short", [{ ...window, windowDurationMins: 60 }])],
+      now,
+    );
+    const translated: string[] = [];
+    const resolve: typeof mFallback = (message) => {
+      const label = mFallback(message);
+      translated.push(String(label));
+      return label;
+    };
+    expect(standard!.windows.map((row) => dashboardLimitWindowLabel(row, resolve))).toEqual([
+      "Session",
+      "Weekly",
+    ]);
+    expect(dashboardLimitWindowLabel(short!.windows[0]!, resolve)).toBe("Session");
+    expect(translated).toEqual(["Session", "Weekly"]);
+  });
 
   it.each([
     {
@@ -1841,6 +1886,22 @@ describe("/usage-limits", () => {
     expect(mixed[2]).toBe(unrelated);
     expect(mixed[3]).toBe(disabled);
   });
+
+  it("does not offer the command to every provider while an HTTP quota source is down", () => {
+    const unrelated = provider({ driver: ProviderDriverKind.make("claudeAgent") });
+    const httpSource = {
+      id: UsageLimitSourceId.make("http-quota"),
+      kind: "http" as const,
+      label: "My quota server",
+      checkedAt: limits.checkedAt,
+      accounts: [],
+    };
+    const down = { ...httpSource, error: "Could not read the HTTP quota source." };
+    expect(withUsageLimitsCommands([unrelated], [httpSource])[0]).toBe(unrelated);
+    expect(withUsageLimitsCommands([unrelated], [down])[0]).toBe(unrelated);
+    expect(hasProviderUsageLimits(unrelated.driver, [unrelated], [down])).toBe(false);
+    expect(sameUsageLimitCommandCoverage([httpSource], [down])).toBe(true);
+  });
 });
 
 describe("sameUsageLimitCommandCoverage", () => {
@@ -1933,6 +1994,35 @@ describe("external usage settings", () => {
       [EnvironmentId.make("c"), host],
     ]);
     expect(collectLimitNotices(presentations)).toEqual(["Host · codex: Could not read limits."]);
+  });
+
+  it("names the providers a hub lists when it has no account T3 Code reads", () => {
+    const hub = (unreadProviders?: readonly string[]) =>
+      new Map([
+        [
+          EnvironmentId.make("a"),
+          {
+            entry: { target: { label: "Desktop" } },
+            serverConfig: {
+              providers: [],
+              usageLimitSources: [
+                {
+                  id: UsageLimitSourceId.make("hub"),
+                  kind: "cliproxy" as const,
+                  label: "Kimi hub",
+                  checkedAt: "2026-09-03T11:00:00.000Z",
+                  accounts: [],
+                  ...(unreadProviders ? { unreadProviders } : {}),
+                },
+              ],
+            },
+          },
+        ],
+      ]);
+    expect(collectLimitNotices(hub(["antigravity", "kimi-ai"]))).toEqual([
+      "Kimi hub: No Codex, Claude, or Grok accounts. Skipped antigravity, kimi-ai.",
+    ]);
+    expect(collectLimitNotices(hub())).toEqual(["Kimi hub: No accounts reported."]);
   });
 
   it("shows the reason an account's limits are unsupported, but not a bare unsupported", () => {

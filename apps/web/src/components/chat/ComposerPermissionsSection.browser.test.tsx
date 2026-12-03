@@ -1,23 +1,55 @@
-import type { RuntimeMode } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId, type RuntimeMode } from "@t3tools/contracts";
 import { type ReactNode, useRef, useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+import "~/index.css";
 
 import { render } from "../../../test/render";
 import { ComposerHandleContext, type ComposerHandleRef } from "../../composerHandleContext";
+import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { ComposerContextPermissions } from "../ComposerContextPermissions";
 import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
   focusRequestedPermission,
+  markOpenToEffort,
   markOpenToPermissions,
   useComposerMenuProps,
 } from "./composerEventScope";
 import { ComposerFooterModeControls, ComposerPermissionsSection } from "./ComposerFooterControls";
 import { ComposerPickerFooter } from "./ComposerModelEffort";
+import { ProviderModelPicker } from "./ProviderModelPicker";
 import { resolveRuntimeModeOption, runtimeModeOptions } from "./runtimeModeConfig";
 
 const options = runtimeModeOptions.map((mode) => resolveRuntimeModeOption(mode));
+
+it.each([300, 360])("keeps all permission card labels visible at %spx", async (width) => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(width, viewport.height);
+  await using _restoreViewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  const labels = ["需审批", "编辑免审", "自动", "完全访问"];
+  await using screen = await render(
+    <div className="pt-36">
+      <ComposerPickerFooter
+        traits={null}
+        runtimeMode="full-access"
+        runtimeModeOptions={options.map((option, index) => ({ ...option, label: labels[index]! }))}
+        onRuntimeModeChange={() => {}}
+      />
+    </div>,
+    { router: false },
+  );
+  await screen.getByRole("button", { name: "Permissions: 完全访问" }).click();
+  for (const label of labels) {
+    const radio = page.getByRole("menuitemradio", { name: label });
+    await expect.element(radio).toBeVisible();
+    const text = radio.element().querySelector("span")!;
+    expect(text.scrollWidth).toBeLessThanOrEqual(text.clientWidth);
+    expect(text.clientHeight).toBeLessThan(24);
+  }
+});
 
 // Mirrors the overflow menu, which holds the Permissions section.
 function OverflowMenu() {
@@ -49,11 +81,20 @@ it("reaches Permissions with arrow keys, previews, and picks with Enter", async 
   await userEvent.keyboard("{ArrowDown}");
   const supervised = page.getByRole("menuitemradio", { name: "Supervised" });
   await expect.element(supervised).toHaveFocus();
+  await expect.element(supervised).toHaveTextContent("Supervised");
   await expect
     .element(supervised)
     .toHaveAccessibleDescription("Ask before commands and file changes.");
 
   await userEvent.keyboard("{ArrowRight}");
+  const permissions = page.getByRole("group", { name: "Permissions" });
+  const indicator = permissions
+    .element()
+    .querySelector<HTMLElement>("[data-composer-segment-indicator]");
+  expect(indicator?.style.transform).toContain("100%");
+  await expect
+    .element(page.getByRole("menuitemradio", { name: "Full access" }))
+    .toHaveAttribute("aria-checked", "true");
   await expect
     .element(page.getByRole("menuitemradio", { name: "Auto-accept edits" }))
     .toHaveFocus();
@@ -97,7 +138,7 @@ it("returns focus to the editor after a pick", async () => {
   await vi.waitFor(() => expect(handle.focusAtEnd).toHaveBeenCalled());
 });
 
-// Mirrors the model picker: a composer popover whose footer nests the Permissions menu.
+// Mirrors the model picker: a composer popover with a permissions menu.
 function PickerWithPermissions() {
   const [mode, setMode] = useState<RuntimeMode>("full-access");
   const composerMenuProps = useComposerMenuProps();
@@ -119,7 +160,7 @@ function PickerWithPermissions() {
   );
 }
 
-it("on a touch tablet, tapping outside the Permissions menu leaves the editor unfocused", async () => {
+it("on a touch tablet, tapping outside the model picker leaves the editor unfocused", async () => {
   const realMatchMedia = window.matchMedia.bind(window);
   using _touch = vi
     .spyOn(window, "matchMedia")
@@ -127,15 +168,10 @@ it("on a touch tablet, tapping outside the Permissions menu leaves the editor un
   const { handle, ui } = withComposer(<PickerWithPermissions />);
   await using screen = await render(ui, { router: false }); // no routes involved
   await userEvent.click(screen.getByRole("button", { name: "Model" }));
-  await userEvent.click(page.getByRole("button", { name: "Permissions: Full access" }));
-  const fullAccess = page.getByRole("menuitemradio", { name: "Full access" });
+  const fullAccess = page.getByRole("button", { name: "Permissions: Full access" });
   await expect.element(fullAccess).toBeInTheDocument();
-  const permissionsTrigger = page.getByRole("button", { name: "Permissions: Full access" });
-  // The first outside tap closes the Permissions menu, the second the picker around it.
-  await userEvent.click(document.body, { position: { x: 1, y: 1 } });
-  await expect.element(fullAccess).not.toBeInTheDocument();
   await userEvent.click(screen.getByText("Timeline"));
-  await expect.element(permissionsTrigger).not.toBeInTheDocument();
+  await expect.element(fullAccess).not.toBeInTheDocument();
   // Focusing the editor after a tap opens the on-screen keyboard on Android tablets.
   expect(handle.focusAtEnd).not.toHaveBeenCalled();
 });
@@ -217,4 +253,87 @@ it("opens permissions directly from the context strip and applies a supported mo
     .toHaveAttribute("aria-checked", "true");
   await userEvent.keyboard("{Escape}");
   await expect.element(trigger).toHaveFocus();
+});
+
+const instanceId = ProviderInstanceId.make("codex");
+const entries = deriveProviderInstanceEntries([
+  {
+    instanceId,
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    models: [{ slug: "model-a", name: "Model A", isCustom: false, capabilities: {} }],
+    slashCommands: [],
+    skills: [],
+  },
+]);
+const modelOptions = new Map(entries.map((entry) => [entry.instanceId, entry.models]));
+
+function Picker() {
+  const [mode, setMode] = useState<RuntimeMode>("full-access");
+  return (
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={instanceId}
+      model="model-a"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={modelOptions}
+      triggerAriaLabel="Choose model"
+      onInstanceModelChange={() => {}}
+      effortColumn={
+        <button type="button" role="radio" aria-checked="true" data-effort-row data-effort-level>
+          Medium
+        </button>
+      }
+      footer={
+        <ComposerPickerFooter
+          traits={null}
+          runtimeMode={mode}
+          runtimeModeOptions={options}
+          onRuntimeModeChange={setMode}
+        />
+      }
+    />
+  );
+}
+
+it("closes the nested Permissions menu when composer.effort moves focus to effort", async () => {
+  await using screen = await render(<Picker />);
+  const trigger = screen.getByRole("button", { name: "Choose model" });
+  await userEvent.click(trigger);
+  await expect.element(page.getByPlaceholder("Search models...")).toHaveFocus();
+
+  const triggerElement = trigger.element() as HTMLButtonElement;
+  triggerElement.focus({ preventScroll: true });
+  markOpenToPermissions(triggerElement);
+  triggerElement.click();
+
+  const fullAccess = page.getByRole("menuitemradio", { name: "Full access" });
+  await expect.element(fullAccess).toHaveFocus();
+
+  triggerElement.focus({ preventScroll: true });
+  markOpenToEffort(triggerElement);
+  triggerElement.click();
+
+  await expect.element(fullAccess).not.toBeInTheDocument();
+  await expect.element(page.getByRole("radio", { name: "Medium" })).toHaveFocus();
+});
+
+it("closes the nested Permissions menu on Tab and returns focus to its trigger", async () => {
+  await using screen = await render(<Picker />);
+  await userEvent.click(screen.getByRole("button", { name: "Choose model" }));
+  const permissionsTrigger = page.getByRole("button", { name: "Permissions: Full access" });
+  await userEvent.click(permissionsTrigger);
+  const fullAccess = page.getByRole("menuitemradio", { name: "Full access" });
+  await expect.element(fullAccess).toHaveFocus();
+
+  await userEvent.tab();
+
+  await expect.element(fullAccess).not.toBeInTheDocument();
+  await expect.element(permissionsTrigger).toHaveFocus();
 });

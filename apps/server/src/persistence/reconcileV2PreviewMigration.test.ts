@@ -9,6 +9,9 @@ import { migrationManifest, runMigrations } from "./Migrations.ts";
 import PullRequestFilesViewed from "./Migrations/053_PullRequestFilesViewed.ts";
 import RemoveRedundantProjectionIndexes from "./Migrations/056_RemoveRedundantProjectionIndexes.ts";
 import OrchestrationV2 from "./Migrations/055_OrchestrationV2.ts";
+import IssueAutomationWorkspaceSync from "./Migrations/133_IssueAutomationWorkspaceSync.ts";
+import IssueAutomationThreadTitles from "./Migrations/134_IssueAutomationThreadTitles.ts";
+import IssueAutomationOutcomes from "./Migrations/135_IssueAutomationOutcomes.ts";
 import WorkflowRunSubject from "./Migrations/125_WorkflowRunSubject.ts";
 
 const seedPreview = Effect.gen(function* () {
@@ -61,8 +64,7 @@ describe("V2 preview upgrade", () => {
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations({ toMigrationInclusive: 125 });
-        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (126, 'PeerLinkReachabilityErrors')`;
+        yield* runMigrations({ toMigrationInclusive: 126 });
         yield* runMigrations();
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM pragma_table_info('issue_automation_tasks') WHERE name = 'workspace_sync_json'`,
@@ -70,6 +72,24 @@ describe("V2 preview upgrade", () => {
         );
         assert.deepStrictEqual(yield* runMigrations(), []);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("upgrades the automation fork with its original migration ids", () =>
+    Effect.gen(function* () {
+      yield* runMigrations({ toMigrationInclusive: 125 });
+      yield* Migrator.make({})({
+        loader: Migrator.fromRecord({
+          "126_IssueAutomationWorkspaceSync": IssueAutomationWorkspaceSync,
+          "127_IssueAutomationThreadTitles": IssueAutomationThreadTitles,
+          "128_IssueAutomationOutcomes": IssueAutomationOutcomes,
+        }),
+      });
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([id]) => id >= 126),
+      );
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect("upgrades a published preview without replaying V2 or losing import progress", () =>
@@ -150,9 +170,16 @@ describe("V2 preview upgrade", () => {
         [123, "IssueAutomationRepair"],
         [124, "IssueAutomationMcp"],
         [125, "WorkflowRunSubject"],
-        [126, "IssueAutomationWorkspaceSync"],
-        [127, "IssueAutomationThreadTitles"],
-        [128, "IssueAutomationOutcomes"],
+        [126, "PeerLinkReachabilityErrors"],
+        [127, "AgentFeedbackErrorCode"],
+        [128, "WorkflowOpenedRunReceipts"],
+        [129, "WorkflowRunTagIndex"],
+        [130, "PullRequestThreadIndex"],
+        [131, "WorkflowRunReferenceLookup"],
+        [132, "ScheduledTaskPendingOutcome"],
+        [133, "IssueAutomationWorkspaceSync"],
+        [134, "IssueAutomationThreadTitles"],
+        [135, "IssueAutomationOutcomes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -301,9 +328,16 @@ describe("V2 preview upgrade", () => {
         [123, "IssueAutomationRepair"],
         [124, "IssueAutomationMcp"],
         [125, "WorkflowRunSubject"],
-        [126, "IssueAutomationWorkspaceSync"],
-        [127, "IssueAutomationThreadTitles"],
-        [128, "IssueAutomationOutcomes"],
+        [126, "PeerLinkReachabilityErrors"],
+        [127, "AgentFeedbackErrorCode"],
+        [128, "WorkflowOpenedRunReceipts"],
+        [129, "WorkflowRunTagIndex"],
+        [130, "PullRequestThreadIndex"],
+        [131, "WorkflowRunReferenceLookup"],
+        [132, "ScheduledTaskPendingOutcome"],
+        [133, "IssueAutomationWorkspaceSync"],
+        [134, "IssueAutomationThreadTitles"],
+        [135, "IssueAutomationOutcomes"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

@@ -1,3 +1,4 @@
+import { collectHit, type SearchPage } from "../previewSearchResults";
 // Adapted from opencode (MIT). Copyright (c) 2025 opencode. See LICENSE.opencode.
 import {
   initWasm,
@@ -5,14 +6,20 @@ import {
   toTsv,
   type SheetInfo,
   type WorkbookHandle,
-  type XlsxCellRead,
   type XlsxRangeTarget,
 } from "@betteroffice/xlsx";
 import type { CellRange } from "@betteroffice/xlsx/headless";
-import { anchorRange, attempt, lastCell, parseRange, parseSpans } from "./sheet-cells";
+import {
+  anchorRange,
+  attempt,
+  isSignedNumberDisplay,
+  lastCell,
+  parseRange,
+  parseSpans,
+} from "./sheet-cells";
 import type { WorkbookView } from "../officePreviewProtocol";
-import { chartFonts, drawFrame, paintFrame, withoutGridlines } from "./sheet-frame";
-import { maximumTrackSize, minimumTrackSize } from "./sheet-sizing";
+import { chartFonts, drawFrame, paintFrame } from "./sheet-frame";
+import { maximumColumnWidth, maximumRowHeight, minimumTrackSize } from "./sheet-sizing";
 import { sheetFonts } from "./sheet-fonts";
 import { frozenSize } from "./sheet-paint";
 import type { SheetLayout, SheetMethods, SheetTab } from "./sheet-protocol";
@@ -21,7 +28,11 @@ import { serveWorker, Transfer } from "./worker-rpc";
 // One worker holds one open workbook: its engine, recalculation, display lists and the painting of its cells. The
 // window terminates the worker when the workbook closes, which is the only way the engine's memory is given back.
 
+type Track = { sheet: number; axis: "row" | "column"; index: number };
 type Opened = {
+  readonly source: ArrayBuffer | undefined;
+  exportBook?: WorkbookHandle;
+  hidden: Track[];
   readonly workbook: WorkbookHandle;
   /** The active sheet's metadata; the engine draws only the active sheet. */
   info: SheetInfo;
@@ -29,9 +40,7 @@ type Opened = {
   readonly ends: Map<string, { readonly x: number; readonly y: number } | undefined>;
   /** The one canvas every frame paints on and hands over as a bitmap. */
   readonly surface: OffscreenCanvas;
-  /** The sheets whose view hides gridlines, which the engine draws on every sheet. */
-  readonly hiddenGridlines: ReadonlySet<number>;
-  readonly themeFonts: WorkbookView["themeFonts"];
+  readonly view: WorkbookView;
 };
 
 /** The workbook this worker opened, once it has. */
@@ -51,12 +60,13 @@ serveWorker<SheetMethods>({
     const info = workbook.sheetInfo();
 
     state.opened = {
+      source: input.original,
+      hidden: [],
       workbook,
       info,
       ends: new Map(),
       surface: new OffscreenCanvas(1, 1),
-      hiddenGridlines: new Set(input.view.hiddenGridlines),
-      themeFonts: input.view.themeFonts,
+      view: input.view,
     };
 
     const tabs = visibleTabs(workbook, info);
@@ -79,6 +89,110 @@ serveWorker<SheetMethods>({
 
     throw new Error(`Sheet ${input.sheet} could not open`);
   },
+  search: ({ sheet, query, offset }) => {
+    const opened = required();
+    const page: SearchPage = { total: 0, hits: [] };
+    const { used, hidden } = layout(opened.workbook, sheet);
+    const sheetId = opened.info.sheetIds[sheet]!;
+    const needle = query.toLowerCase();
+    const visit = (top: number, bottom: number, left: number, right: number) => {
+      const result = opened.workbook.findText({
+        text: query,
+        range: {
+          sheetId,
+          range: {
+            kind: "rowCol",
+            start: { row: top, col: left },
+            end: { row: bottom, col: right },
+          },
+        },
+        limit: 10000,
+      });
+      if (!result.ok) throw new Error("Sheet search failed");
+      // The engine caps one reply at 10,000. Split dense ranges in reading order for an exact count.
+      if (result.truncated && bottom > top) {
+        const middle = Math.floor((top + bottom) / 2);
+        visit(top, middle, left, right);
+        visit(middle + 1, bottom, left, right);
+      } else if (result.truncated && right > left) {
+        const middle = Math.floor((left + right) / 2);
+        visit(top, bottom, left, middle);
+        visit(top, bottom, middle + 1, right);
+      } else
+        for (const { cell, text } of result.matches) {
+          if (
+            hidden.rows.some((span) => span.start <= cell.row && span.end >= cell.row) ||
+            hidden.columns.some((span) => span.start <= cell.col && span.end >= cell.col)
+          )
+            continue;
+          collectHit(
+            page,
+            offset,
+            cell.row,
+            cell.col,
+            text,
+            Math.max(0, text.toLowerCase().indexOf(needle)),
+          );
+        }
+    };
+    if (used) visit(used.top, used.bottom, used.left, used.right);
+    return page;
+  },
+  track: (input) => {
+    const { sheet, axis, index, action } = input;
+    const opened = active(sheet);
+    const visibility = (track: Track, hidden: boolean) =>
+      track.axis === "column"
+        ? { type: "setColVisibility", sheet: track.sheet, col: track.index, hidden }
+        : { type: "setRowVisibility", sheet: track.sheet, row: track.index, hidden };
+    const deletion = (track: Track) => ({
+      type: track.axis === "column" ? "deleteCols" : "deleteRows",
+      sheet: track.sheet,
+      at: track.index,
+      count: 1,
+    });
+    let copy: ArrayBuffer | undefined;
+    if (action === "delete") {
+      // Export only the requested deletions; temporary preview widths and visibility stay local.
+      if (!opened.source) throw new Error("The original workbook is not available");
+      const output = (opened.exportBook ??= openWorkbook(new Uint8Array(opened.source)));
+      const op = deletion(input);
+      output.applyOps([op]);
+      try {
+        const saved = output.saveWithWarnings();
+        if (saved.warnings.length) throw new Error(saved.warnings[0]!.message);
+        copy = saved.bytes.slice().buffer;
+        opened.info = opened.workbook.applyOps([op]).sheetInfo;
+      } catch (cause) {
+        output.undo();
+        throw cause;
+      }
+      opened.hidden = opened.hidden.flatMap((track) =>
+        track.sheet !== sheet || track.axis !== axis || track.index < index
+          ? [track]
+          : track.index === index
+            ? []
+            : [{ ...track, index: track.index - 1 }],
+      );
+    } else if (action === "hide") {
+      opened.info = opened.workbook.applyOps([visibility(input, true)]).sheetInfo;
+      opened.hidden.push({ sheet, axis, index });
+    } else {
+      opened.info = opened.workbook.applyOps(
+        opened.hidden
+          .filter((track) => track.sheet === sheet)
+          .map((track) => visibility(track, false)),
+      ).sheetInfo;
+      opened.hidden = opened.hidden.filter((track) => track.sheet !== sheet);
+    }
+    opened.ends.clear();
+    const result = {
+      layout: show(opened, sheet),
+      hasHidden: opened.hidden.some((track) => track.sheet === sheet),
+      ...(copy && { copy }),
+    };
+    return copy ? new Transfer(result, [copy]) : result;
+  },
   resize: (input) => {
     const opened = active(input.sheet);
     if (
@@ -93,15 +207,18 @@ serveWorker<SheetMethods>({
       input.axis === "row" ? input.index : 0,
       input.axis === "column" ? input.index : 0,
     );
-    const current = input.axis === "column" ? rect.w : rect.h;
+    const column = input.axis === "column";
+    const digitWidth = opened.view.digitWidth;
+    const current = column ? rect.w : rect.h;
+    const maximum = column ? maximumColumnWidth * digitWidth : maximumRowHeight;
+    const target = current + input.delta;
     const size = Math.max(
       minimumTrackSize,
-      Math.min(maximumTrackSize[input.axis], current + input.delta),
+      Math.min(maximum, column ? Math.round(target) : target),
     );
-    const operation =
-      input.axis === "column"
-        ? { type: "setColWidth", sheet: input.sheet, col: input.index, width: (size - 5) / 7 }
-        : { type: "setRowHeight", sheet: input.sheet, row: input.index, height: size * 0.75 };
+    const operation = column
+      ? { type: "setColWidth", sheet: input.sheet, col: input.index, width: size / digitWidth }
+      : { type: "setRowHeight", sheet: input.sheet, row: input.index, height: size * 0.75 };
     opened.info = opened.workbook.applyOps([operation]).sheetInfo;
     opened.ends.clear();
     const { chartWidth, chartHeight } = layout(opened.workbook, input.sheet);
@@ -115,10 +232,7 @@ serveWorker<SheetMethods>({
 
     if (!frame) return undefined;
 
-    const drawn = chartFonts(
-      opened.hiddenGridlines.has(input.sheet) ? withoutGridlines(frame) : frame,
-      opened.themeFonts,
-    );
+    const drawn = chartFonts(frame, opened.view.themeFonts);
 
     await loadFonts(drawn.tiles.map((tile) => tile.list));
 
@@ -186,7 +300,10 @@ serveWorker<SheetMethods>({
 
     return toTsv(
       cells.map((row) =>
-        row.map((cell) => ({ input: cell.displayText, isFormula: literal(cell) })),
+        row.map((cell) => ({
+          input: cell.displayText,
+          isFormula: cell.value.kind === "number" && isSignedNumberDisplay(cell.displayText),
+        })),
       ),
     );
   },
@@ -346,14 +463,4 @@ function visibleTabs(workbook: WorkbookHandle, info: SheetInfo): SheetTab[] {
   );
 
   return names.flatMap((name, index) => (hidden.has(index) ? [] : [{ index, name }]));
-}
-
-/**
- * Whether a cell's text pastes as it is. `toTsv` quotes text that a spreadsheet would read as a formula; a number shown
- * with a sign, such as "-12.50", is safe, and quoting it would paste text instead of the number.
- */
-function literal(cell: XlsxCellRead) {
-  return (
-    cell.value.kind === "number" && /^[-+][\d\s.,%\p{Sc}]+(?:e[-+]\d+)?$/iu.test(cell.displayText)
-  );
 }

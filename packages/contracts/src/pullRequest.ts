@@ -31,6 +31,9 @@ export const PullRequestReviewDecision = Schema.Literals([
 ]);
 export type PullRequestReviewDecision = typeof PullRequestReviewDecision.Type;
 
+export const PullRequestUpdatedWithin = Schema.Literals(["3d", "7d", "30d"]);
+export type PullRequestUpdatedWithin = typeof PullRequestUpdatedWithin.Type;
+
 const PullRequestQualifierValue = TrimmedNonEmptyString.check(Schema.isMaxLength(200));
 const PullRequestQualifierValues = Schema.Array(PullRequestQualifierValue).check(
   Schema.isMaxLength(10),
@@ -42,12 +45,26 @@ export const PullRequestListFilters = Schema.Struct({
     Schema.Literals(["approved", "changes-requested", "review-required", "none"]),
   ),
   checks: Schema.optional(Schema.Literals(["passing", "failing"])),
+  updatedWithin: Schema.optional(PullRequestUpdatedWithin),
   /** GitHub label qualifiers: every group must match; any name within a group suffices. */
   labels: Schema.optional(Schema.Array(PullRequestQualifierValues).check(Schema.isMaxLength(10))),
   excludedLabels: Schema.optional(PullRequestQualifierValues),
   author: Schema.optional(PullRequestQualifierValue),
 });
 export type PullRequestListFilters = typeof PullRequestListFilters.Type;
+
+const pullRequestUpdatedWithinDays = { "3d": 3, "7d": 7, "30d": 30 } as const;
+
+export function matchesPullRequestUpdateTime(
+  updatedAt: string,
+  range: PullRequestUpdatedWithin | undefined,
+  now: number,
+): boolean {
+  return (
+    range === undefined ||
+    Date.parse(updatedAt) >= now - pullRequestUpdatedWithinDays[range] * 86_400_000
+  );
+}
 
 export const PullRequestChecksState = Schema.Literals(["passing", "failing", "pending"]);
 export type PullRequestChecksState = typeof PullRequestChecksState.Type;
@@ -190,7 +207,7 @@ export type PullRequestThreadComment = typeof PullRequestThreadComment.Type;
 
 export const PullRequestReviewThread = Schema.Struct({
   id: TrimmedNonEmptyString,
-  path: TrimmedNonEmptyString,
+  path: Schema.NonEmptyString,
   line: Schema.NullOr(PositiveInt),
   side: PullRequestDiffSide,
   isResolved: Schema.Boolean,
@@ -249,6 +266,7 @@ export const PullRequestCommit = Schema.Struct({
   committedDate: IsoDateTime,
   additions: Schema.optional(NonNegativeInt),
   deletions: Schema.optional(NonNegativeInt),
+  changedFiles: Schema.optional(NonNegativeInt),
   authors: Schema.optional(Schema.Array(PullRequestActor)),
 });
 export type PullRequestCommit = typeof PullRequestCommit.Type;
@@ -313,6 +331,7 @@ export const PullRequestCapabilities = Schema.Struct({
   /** Stack actions also arm and cancel auto-merge for a layer and the open layers below it. */
   stackAutoMerge: Schema.optional(Schema.Boolean),
   labels: Schema.optional(Schema.Boolean),
+  createLabels: Schema.optional(Schema.Boolean),
   /** The host searches the repository's users, so composers can complete `@login`. */
   mentions: Schema.optional(Schema.Boolean),
   /** The sigils whose issue and change request references composers can complete. */
@@ -570,6 +589,8 @@ export type PullRequestStack = typeof PullRequestStack.Type;
 
 export const PullRequestDiffStat = Schema.Struct({
   projectId: ProjectId,
+  /** Tells apart same-named repositories one project tracks on several hosts. Absent from older servers. */
+  host: Schema.optional(TrimmedNonEmptyString),
   repository: TrimmedNonEmptyString,
   number: PositiveInt,
   additions: NonNegativeInt,
@@ -742,12 +763,12 @@ export const PullRequestDiffInput = Schema.Struct({
   cursor: Schema.optional(TrimmedNonEmptyString),
   commit: Schema.optional(TrimmedNonEmptyString),
   /** Reads one file the paged diff withheld as too large; ignores `cursor`. */
-  path: Schema.optional(TrimmedNonEmptyString),
+  path: Schema.optional(Schema.NonEmptyString),
 });
 export type PullRequestDiffInput = typeof PullRequestDiffInput.Type;
 
 export const PullRequestOmittedFileStat = Schema.Struct({
-  path: TrimmedNonEmptyString,
+  path: Schema.NonEmptyString,
   additions: Schema.Number,
   deletions: Schema.Number,
 });
@@ -983,7 +1004,12 @@ export const PullRequestLabelChangeInput = Schema.Struct({
     Schema.isMaxLength(PULL_REQUEST_CHANGE_BATCH_LIMIT),
   ),
   applied: Schema.Boolean,
-});
+  createIfMissing: Schema.optionalKey(Schema.Boolean),
+}).check(
+  Schema.makeFilter(
+    (input) => !input.createIfMissing || (input.applied && input.labels.length === 1),
+  ),
+);
 export type PullRequestLabelChangeInput = typeof PullRequestLabelChangeInput.Type;
 
 /**
@@ -1061,7 +1087,7 @@ export class PullRequestOperationError extends Schema.TaggedError<PullRequestOpe
   {
     operation: Schema.String,
     detail: TrimmedNonEmptyString,
-    reason: Schema.optional(Schema.Literal("not-found")),
+    reason: Schema.optional(Schema.Literals(["not-found", "head-changed"])),
     listResult: Schema.optional(PullRequestListResult),
     cause: Schema.optional(Schema.Defect()),
   },

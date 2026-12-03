@@ -23,10 +23,15 @@ import {
   MenuTrigger,
 } from "../ui/menu";
 import { Switch } from "../ui/switch";
-import type { ComposerControlSize } from "./ComposerControl";
+import {
+  COMPOSER_SEGMENT_CLASS,
+  ComposerSegmentIndicator,
+  type ComposerControlSize,
+} from "./ComposerControl";
 import { ComposerEffortSlider } from "./ComposerEffortSlider";
 import { ComposerPermissionsSection, type RuntimeModeOption } from "./ComposerFooterControls";
 import { composerFloatingLayerProps, focusCheckedPermission } from "./composerEventScope";
+import { resolveRuntimeModeOption } from "./runtimeModeConfig";
 import { EffortGlyph, FastBolt, resolveEffortGlyph } from "./EffortGlyph";
 import {
   getTraitsSectionVisibility,
@@ -134,8 +139,8 @@ export function describeComposerEffort(
       ? null
       : reasoning.type === "boolean"
         ? reasoning.currentValue === true
-          ? resolve(msg("{option} On", { option: reasoning.label }))
-          : resolve(msg("{option} Off", { option: reasoning.label }))
+          ? resolve(msg`${{ option: reasoning.label }} On`)
+          : resolve(msg`${{ option: reasoning.label }} Off`)
         : ultrathink
           ? "Ultrathink"
           : (getProviderOptionCurrentLabel(
@@ -225,15 +230,13 @@ function ColumnRow(props: {
       {props.selected ? (
         <>
           {props.isDefault ? (
-            <span className="sr-only">
-              {gt("Default", { $context: "marks the default option" })}
-            </span>
+            <span className="sr-only">{gt({ context: "marks the default option" })`Default`}</span>
           ) : null}
           <CheckIcon aria-hidden="true" className="size-3.5" />
         </>
       ) : props.isDefault ? (
         <span className="text-muted-foreground/70 text-xs">
-          {gt("Default", { $context: "marks the default option" })}
+          {gt({ context: "marks the default option" })`Default`}
         </span>
       ) : null}
     </>
@@ -284,21 +287,26 @@ function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
   next.scrollIntoView({ block: "nearest" });
 }
 
-function EffortLevels(props: { traits: TraitsSelectionInput }) {
+function EffortLevels(props: { traits: TraitsSelectionInput; moveCyberAccess?: boolean }) {
   const gt = useGT();
   const traits = useTraitsSelection(props.traits);
-  const { effort, others, speedSelect, fastToggle } = columnControls(
-    traits.selectDescriptors,
-    traits.booleanDescriptors,
-  );
+  const {
+    effort,
+    others: allOthers,
+    speedSelect,
+    fastToggle,
+  } = columnControls(traits.selectDescriptors, traits.booleanDescriptors);
+  const others = props.moveCyberAccess
+    ? allOthers.filter((control) => control.descriptor.id !== "cyberAccessProgram")
+    : allOthers;
   const speed = speedSelect
     ? traits.currentLabel(speedSelect)
     : fastToggle && (fastToggle.currentValue === true ? "Fast" : "Standard");
   const label =
     effort?.descriptor.label ??
     (others.length
-      ? gt("Options", { $context: "heading for model options" })
-      : gt("Effort", { $context: "heading for reasoning effort levels" }));
+      ? gt({ context: "heading for model options" })`Options`
+      : gt({ context: "heading for reasoning effort levels" })`Effort`);
   if (traits.modelIsUnavailable) {
     return (
       <EffortColumnLayout label={label}>
@@ -392,9 +400,7 @@ function EffortRows(props: {
           <ColumnRow
             key={String(value)}
             label={
-              value
-                ? gt("On", { $context: "option state" })
-                : gt("Off", { $context: "option state" })
+              value ? gt({ context: "option state" })`On` : gt({ context: "option state" })`Off`
             }
             selected={(control.descriptor.currentValue === true) === value}
             tabStop={(control.descriptor.currentValue === true) === value}
@@ -457,6 +463,7 @@ function OptionMenuRow(props: {
   traits: TraitsSelection;
   /** Holds the column's tab stop when the model has no levels. */
   tabStop: boolean;
+  advanced?: boolean;
 }) {
   const gt = useGT();
   const { descriptor, traits } = props;
@@ -487,8 +494,12 @@ function OptionMenuRow(props: {
             type="button"
             data-effort-row
             tabIndex={props.tabStop ? 0 : -1}
-            aria-label={`${descriptor.label}: ${current}`}
-            className={cn(OPTION_ROW, "data-popup-open:bg-foreground/[0.09]")}
+            aria-label={props.advanced ? undefined : `${descriptor.label}: ${current}`}
+            aria-description={props.advanced ? `${descriptor.label}: ${current}` : undefined}
+            className={cn(
+              props.advanced ? [COMPOSER_SEGMENT_CLASS, "ms-auto"] : OPTION_ROW,
+              "data-popup-open:bg-foreground/[0.09]",
+            )}
             onKeyDown={(event) => {
               if (event.key !== "ArrowRight") return;
               event.preventDefault();
@@ -498,7 +509,7 @@ function OptionMenuRow(props: {
           />
         }
       >
-        <OptionRowText label={descriptor.label} value={current} />
+        {props.advanced ? gt`Advanced` : <OptionRowText label={descriptor.label} value={current} />}
         <ChevronRightIcon
           aria-hidden="true"
           className="-me-1 size-3.5 shrink-0 text-muted-foreground"
@@ -541,7 +552,7 @@ function OptionMenuRow(props: {
                 </span>
                 {choice.isDefault ? (
                   <span className="text-muted-foreground/70 text-xs">
-                    {gt("Default", { $context: "marks the default option" })}
+                    {gt({ context: "marks the default option" })`Default`}
                   </span>
                 ) : null}
                 <MenuRadioItemIndicator />
@@ -567,9 +578,7 @@ function OptionSwitchRow(props: {
     <label className={cn(OPTION_ROW, "has-focus-visible:bg-foreground/[0.09]")}>
       <OptionRowText
         label={descriptor.label}
-        value={
-          checked ? gt("On", { $context: "option state" }) : gt("Off", { $context: "option state" })
-        }
+        value={checked ? gt({ context: "option state" })`On` : gt({ context: "option state" })`Off`}
       />
       <Switch
         size="sm"
@@ -609,19 +618,19 @@ function EffortColumnLayout(props: { label: string | null; children: ReactNode }
 }
 
 /** The model picker's effort column: the selected model's levels and its other options. */
-export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | null }) {
+export function ComposerEffortColumn(props: {
+  traits: TraitsSelectionInput | null;
+  moveCyberAccess?: boolean;
+}) {
   const gt = useGT();
   return props.traits ? (
-    <EffortLevels traits={props.traits} />
+    <EffortLevels traits={props.traits} moveCyberAccess={props.moveCyberAccess === true} />
   ) : (
-    <EffortColumnLayout label={gt("Effort", { $context: "heading for reasoning effort levels" })}>
+    <EffortColumnLayout label={gt({ context: "heading for reasoning effort levels" })`Effort`}>
       <NoEffortRow />
     </EffortColumnLayout>
   );
 }
-
-const FOOTER_SEGMENT =
-  "flex h-6 cursor-pointer items-center justify-center gap-1 px-2 text-muted-foreground text-xs outline-none rounded-md hover:text-foreground data-checked:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
 function SpeedSegment(props: {
   checked: boolean;
@@ -637,7 +646,7 @@ function SpeedSegment(props: {
     role: "radio",
     "aria-checked": props.checked,
     "data-checked": props.checked || undefined,
-    className: cn(FOOTER_SEGMENT, "relative"),
+    className: cn(COMPOSER_SEGMENT_CLASS, "relative"),
     onClick: props.onPick,
   } as const;
   const content = (
@@ -676,23 +685,13 @@ function SpeedControl(props: { traits: TraitsSelectionInput }) {
       role="radiogroup"
       aria-label={
         speedSelect?.label === "Service Tier"
-          ? gt("Speed", { $context: "model option name" })
+          ? gt({ context: "model option name" })`Speed`
           : (speedSelect?.label ?? fastToggle?.label)
       }
       className="rounded-lg bg-input/40 p-0.5"
     >
       <div className="relative grid auto-cols-fr grid-flow-col">
-        {index >= 0 && (
-          <span
-            aria-hidden="true"
-            data-speed-indicator
-            className="pointer-events-none absolute inset-y-0 start-0 rounded-md bg-input/72 motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out [--slide-direction:1] rtl:[--slide-direction:-1]"
-            style={{
-              width: `${100 / count}%`,
-              transform: `translateX(calc(${100 * index}% * var(--slide-direction)))`,
-            }}
-          />
-        )}
+        <ComposerSegmentIndicator index={index} count={count} />
         {speedSelect
           ? choices.map((option) => (
               <SpeedSegment
@@ -702,7 +701,7 @@ function SpeedControl(props: { traits: TraitsSelectionInput }) {
                 label={speedTierLabel(option.label, resolve)}
                 description={
                   option.description === "Even faster, more expensive"
-                    ? gt("Even faster, more expensive")
+                    ? gt`Even faster, more expensive`
                     : option.description
                 }
                 onPick={() => traits.changeSelect(speedSelect, option.id)}
@@ -716,8 +715,8 @@ function SpeedControl(props: { traits: TraitsSelectionInput }) {
                   speed={value ? "Fast" : "Standard"}
                   label={
                     value
-                      ? gt("Fast", { $context: "response speed" })
-                      : gt("Standard", { $context: "response speed" })
+                      ? gt({ context: "response speed" })`Fast`
+                      : gt({ context: "response speed" })`Standard`
                   }
                   onPick={() => traits.changeBoolean(fastToggle.id, value)}
                 />
@@ -739,7 +738,7 @@ function UltracodeControl(props: { traits: TraitsSelectionInput }) {
         type="button"
         aria-pressed={on}
         data-checked={on || undefined}
-        className={cn(FOOTER_SEGMENT, "data-checked:bg-input/72")}
+        className={cn(COMPOSER_SEGMENT_CLASS, "data-checked:bg-input/72")}
         onClick={() => traits.changeBoolean(ultracodeToggle.id, !on)}
       >
         <WorkflowIcon aria-hidden="true" className="size-3" />
@@ -749,65 +748,101 @@ function UltracodeControl(props: { traits: TraitsSelectionInput }) {
   );
 }
 
-/** Permissions change rarely, so the footer names the mode and nests the choice in a menu. */
-function PermissionsMenu(props: {
-  runtimeMode: RuntimeMode;
-  options: ReadonlyArray<RuntimeModeOption>;
-  onChange: (mode: RuntimeMode) => void;
-}) {
-  const gt = useGT();
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const current = props.options.find((option) => option.mode === props.runtimeMode);
-  if (!current) return null;
-  const CurrentIcon = current.icon;
-  return (
-    <Menu
-      onOpenChangeComplete={(open) => {
-        if (open) focusCheckedPermission(triggerRef.current);
-      }}
-    >
-      <MenuTrigger
-        render={
-          <button
-            ref={triggerRef}
-            type="button"
-            data-composer-permissions-trigger
-            aria-label={gt("Permissions: {mode}", { mode: current.label })}
-            className="ms-auto flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-muted-foreground text-xs outline-none hover:bg-foreground/[0.09] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-popup-open:bg-foreground/[0.09] data-popup-open:text-foreground"
-          />
-        }
-      >
-        <CurrentIcon aria-hidden="true" className="size-3.5" />
-        {current.label}
-        <ChevronUpIcon aria-hidden="true" className="size-3" />
-      </MenuTrigger>
-      <MenuPopup side="top" align="end" {...composerFloatingLayerProps}>
-        <ComposerPermissionsSection
-          runtimeMode={props.runtimeMode}
-          runtimeModeOptions={props.options}
-          onRuntimeModeChange={props.onChange}
-        />
-      </MenuPopup>
-    </Menu>
-  );
+function CyberAccessControl(props: { traits: TraitsSelectionInput }) {
+  const traits = useTraitsSelection(props.traits);
+  const descriptor = traits.selectDescriptors.find((option) => option.id === "cyberAccessProgram");
+  if (
+    traits.modelIsUnavailable ||
+    !descriptor ||
+    selectableProviderOptionChoices(descriptor).length < 2
+  ) {
+    return null;
+  }
+  return <OptionMenuRow descriptor={descriptor} traits={traits} tabStop advanced />;
 }
 
-/** The model picker's footer: speed stays one click away, permissions sit one menu deeper. */
 export function ComposerPickerFooter(props: {
   traits: TraitsSelectionInput | null;
   runtimeMode: RuntimeMode;
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
 }) {
+  const gt = useGT();
+  const messages = useMessages();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const permissionTriggerRef = useRef<HTMLButtonElement>(null);
+  const current =
+    props.runtimeModeOptions.find((option) => option.mode === props.runtimeMode) ??
+    resolveRuntimeModeOption("approval-required", messages);
+  const CurrentIcon = current.icon;
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-border/70 bg-muted/40 px-3 py-2">
-      {props.traits ? <SpeedControl traits={props.traits} /> : null}
-      {props.traits ? <UltracodeControl traits={props.traits} /> : null}
-      <PermissionsMenu
-        runtimeMode={props.runtimeMode}
-        options={props.runtimeModeOptions}
-        onChange={props.onRuntimeModeChange}
-      />
+      {props.traits ? (
+        <>
+          <SpeedControl traits={props.traits} />
+          <UltracodeControl traits={props.traits} />
+        </>
+      ) : null}
+      <div className="ms-auto flex items-center gap-1">
+        {props.traits ? <CyberAccessControl traits={props.traits} /> : null}
+        <Menu
+          modal={false}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          onOpenChangeComplete={(open) => {
+            if (open) focusCheckedPermission(permissionTriggerRef.current);
+          }}
+        >
+          <MenuTrigger
+            render={
+              <button
+                ref={permissionTriggerRef}
+                type="button"
+                data-composer-permissions-trigger
+                aria-label={gt`Permissions: ${{ mode: current.label }}`}
+                className={cn(
+                  COMPOSER_SEGMENT_CLASS,
+                  "group h-7 whitespace-nowrap data-popup-open:bg-input/72 data-popup-open:text-foreground",
+                )}
+              />
+            }
+          >
+            <CurrentIcon aria-hidden="true" className="size-3.5" />
+            {current.label}
+            <ChevronUpIcon aria-hidden="true" className="size-3 group-aria-expanded:rotate-180" />
+          </MenuTrigger>
+          <MenuPopup
+            side="top"
+            align="end"
+            width="content"
+            {...composerFloatingLayerProps}
+            onBlur={(event) => {
+              // Base UI skips focus-out dismissal when focus returns to the pre-open trigger.
+              if (
+                event.relatedTarget instanceof Node &&
+                !event.currentTarget.contains(event.relatedTarget) &&
+                !permissionTriggerRef.current?.contains(event.relatedTarget)
+              ) {
+                setMenuOpen(false);
+              }
+            }}
+            onKeyDown={(event) => {
+              const modified = event.shiftKey || event.altKey || event.ctrlKey || event.metaKey;
+              if (event.key !== "Tab" || modified) return;
+              // Tab past the last footer item hits the popover's guard and focuses its trigger.
+              event.preventDefault();
+              setMenuOpen(false);
+              permissionTriggerRef.current?.focus();
+            }}
+          >
+            <ComposerPermissionsSection
+              runtimeMode={props.runtimeMode}
+              runtimeModeOptions={props.runtimeModeOptions}
+              onRuntimeModeChange={props.onRuntimeModeChange}
+            />
+          </MenuPopup>
+        </Menu>
+      </div>
     </div>
   );
 }

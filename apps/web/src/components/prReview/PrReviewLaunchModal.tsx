@@ -1,4 +1,5 @@
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { AuthSourceControlWriteScope } from "@t3tools/contracts";
 import type {
   EnvironmentId,
   ModelSelection,
@@ -37,6 +38,7 @@ import {
   type PrReviewLaunchPrefs,
 } from "./prReviewAnalytics.logic";
 import { prReviewEnvironment } from "~/state/prReview";
+import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -62,15 +64,15 @@ export function usePrReviewRoleLabel() {
   return (role: PrReviewRole): string => {
     switch (role) {
       case "comprehensive":
-        return gt("Comprehensive review");
+        return gt`Comprehensive review`;
       case "correctness":
-        return gt("Logic & concurrency");
+        return gt`Logic & concurrency`;
       case "security":
-        return gt("Security & permissions");
+        return gt`Security & permissions`;
       case "performance":
-        return gt("Performance & memory");
+        return gt`Performance & memory`;
       case "architecture":
-        return gt("Architecture & contracts");
+        return gt`Architecture & contracts`;
     }
   };
 }
@@ -80,11 +82,11 @@ export function usePrReviewWriteBackLabel() {
   return (mode: PrReviewWriteBackMode): string => {
     switch (mode) {
       case "manual":
-        return gt("Manual review before write-back");
+        return gt`Manual review before write-back`;
       case "auto_comment":
-        return gt("Auto-post fusion summary comment");
+        return gt`Auto-post fusion summary comment`;
       case "auto_review":
-        return gt("Auto-submit formal review & inline notes");
+        return gt`Auto-submit formal review & inline notes`;
     }
   };
 }
@@ -205,7 +207,7 @@ export function SkillMultiPicker({
             setSearch(e.currentTarget.value);
             setLimit(30);
           }}
-          placeholder={gt("Filter skills by name or description…")}
+          placeholder={gt`Filter skills by name or description…`}
         />
       ) : null}
       <div
@@ -329,7 +331,7 @@ function ModelSlotsEditor({
               onChange={(next) => {
                 if (next) updateSlot(index, { modelSelection: next });
               }}
-              ariaLabel={gt("Select reviewer model")}
+              ariaLabel={gt`Select reviewer model`}
               popupSide="bottom"
             />
           </div>
@@ -356,7 +358,7 @@ function ModelSlotsEditor({
             <Button
               size="icon-xs"
               variant="ghost-muted"
-              aria-label={gt("Remove reviewer model")}
+              aria-label={gt`Remove reviewer model`}
               onClick={() => removeSlot(index)}
             >
               <Trash2Icon className="size-3.5" />
@@ -408,6 +410,7 @@ export function LaunchPrReviewDialog({
   const gt = useGT();
   const writeBackLabel = usePrReviewWriteBackLabel();
   const startReview = useAtomCommand(prReviewEnvironment.startReview, { reportFailure: false });
+  const canWriteBack = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const catalog = useOfficialModelCatalog(environmentId);
   const storageKey = `${PR_REVIEW_LAUNCH_PREFS_STORAGE_PREFIX}${environmentId}`;
 
@@ -559,6 +562,8 @@ export function LaunchPrReviewDialog({
   };
 
   const effectiveMode: PrReviewMode = targets.length > 1 ? "multi_model_fusion" : mode;
+  const effectiveWriteBack =
+    effectiveMode === "multi_model_fusion" && canWriteBack ? writeBackMode : "manual";
 
   const submit = async () => {
     if (slots.length === 0 || targets.length === 0 || submitting) return;
@@ -585,7 +590,7 @@ export function LaunchPrReviewDialog({
         synthesizerModel: effectiveMode === "multi_model_fusion" ? synthesizer : null,
         boundSkillNames: [...boundSkills],
         customInstructions: customInstructions.trim() || null,
-        writeBackMode: effectiveMode === "multi_model_fusion" ? writeBackMode : "manual",
+        writeBackMode: effectiveWriteBack,
       },
     });
     setSubmitting(false);
@@ -593,7 +598,7 @@ export function LaunchPrReviewDialog({
       const failure = squashAtomCommandFailure(outcome);
       toastManager.add({
         type: "error",
-        title: gt("Could not start PR review"),
+        title: gt`Could not start PR review`,
         description: failure instanceof Error ? failure.message : String(failure),
       });
       return;
@@ -642,6 +647,18 @@ export function LaunchPrReviewDialog({
 
         <DialogPanel className="max-h-[70dvh] overflow-y-auto">
           <div className="flex flex-col gap-4">
+            {targets.length > 1 ? (
+              <ul className="max-h-32 space-y-1 overflow-y-auto text-xs text-muted-foreground">
+                {targets.map((target) => (
+                  <li key={`${target.host}/${target.repository}#${target.number}`}>
+                    <span className="font-mono">
+                      {target.host}/{target.repository}#{target.number}
+                    </span>
+                    {target.title ? ` · ${target.title}` : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             {targets.length === 1 ? (
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <button
@@ -749,9 +766,9 @@ export function LaunchPrReviewDialog({
                 <OfficialModelPicker
                   environmentId={environmentId}
                   value={synthesizer}
-                  emptyOptionLabel={gt("Auto (use Reviewer #1 as synthesizer)")}
+                  emptyOptionLabel={gt`Auto (use Reviewer #1 as synthesizer)`}
                   onChange={handleSynthesizerChange}
-                  ariaLabel={gt("Select synthesizer model")}
+                  ariaLabel={gt`Select synthesizer model`}
                 />
               </div>
             ) : null}
@@ -780,7 +797,8 @@ export function LaunchPrReviewDialog({
                   <T>Write-Back Policy</T>
                 </Label>
                 <Select
-                  value={writeBackMode}
+                  value={effectiveWriteBack}
+                  disabled={!canWriteBack}
                   onValueChange={(val) => {
                     if (val) {
                       handleWriteBackChange(val as PrReviewWriteBackMode);
@@ -788,7 +806,7 @@ export function LaunchPrReviewDialog({
                   }}
                 >
                   <SelectTrigger>
-                    <SelectValue>{writeBackLabel(writeBackMode)}</SelectValue>
+                    <SelectValue>{writeBackLabel(effectiveWriteBack)}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
                     {WRITE_BACK_OPTIONS.map((opt) => (
@@ -809,9 +827,7 @@ export function LaunchPrReviewDialog({
                 rows={2}
                 value={customInstructions}
                 onChange={(e) => handleCustomInstructionsChange(e.currentTarget.value)}
-                placeholder={gt(
-                  "e.g. Focus on backward compatibility, SQL performance, and mobile surface parity…",
-                )}
+                placeholder={gt`e.g. Focus on backward compatibility, SQL performance, and mobile surface parity…`}
               />
             </div>
           </div>
@@ -909,14 +925,14 @@ export function PresetEditorDialog({
       const failure = squashAtomCommandFailure(res);
       toastManager.add({
         type: "error",
-        title: gt("Failed to save preset"),
+        title: gt`Failed to save preset`,
         description: failure instanceof Error ? failure.message : String(failure),
       });
       return;
     }
     toastManager.add({
       type: "success",
-      title: gt("Review preset saved"),
+      title: gt`Review preset saved`,
     });
     onOpenChange(false);
   };
@@ -946,7 +962,7 @@ export function PresetEditorDialog({
                 <Input
                   value={name}
                   onChange={(e) => setName(e.currentTarget.value)}
-                  placeholder={gt("e.g. Core Backend Dual-Model + Security Skill")}
+                  placeholder={gt`e.g. Core Backend Dual-Model + Security Skill`}
                 />
               </div>
               <div className="flex flex-col gap-1.5">
@@ -956,7 +972,7 @@ export function PresetEditorDialog({
                 <Input
                   value={description}
                   onChange={(e) => setDescription(e.currentTarget.value)}
-                  placeholder={gt("Short description of when to use this preset")}
+                  placeholder={gt`Short description of when to use this preset`}
                 />
               </div>
             </div>
@@ -992,9 +1008,9 @@ export function PresetEditorDialog({
               <OfficialModelPicker
                 environmentId={environmentId}
                 value={synthesizer}
-                emptyOptionLabel={gt("Auto (use Reviewer #1 as synthesizer)")}
+                emptyOptionLabel={gt`Auto (use Reviewer #1 as synthesizer)`}
                 onChange={setSynthesizer}
-                ariaLabel={gt("Select synthesizer model")}
+                ariaLabel={gt`Select synthesizer model`}
               />
             </div>
 
@@ -1040,7 +1056,7 @@ export function PresetEditorDialog({
                 rows={3}
                 value={customInstructions}
                 onChange={(e) => setCustomInstructions(e.currentTarget.value)}
-                placeholder={gt("Custom team guidelines injected into every reviewer prompt…")}
+                placeholder={gt`Custom team guidelines injected into every reviewer prompt…`}
               />
             </div>
           </div>
