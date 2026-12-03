@@ -24,6 +24,7 @@ import PeerReachability from "./Migrations/126_PeerLinkReachabilityErrors.ts";
 import WorkflowOpenedRunReceipts from "./Migrations/128_WorkflowOpenedRunReceipts.ts";
 import WorkflowRunTagIndex from "./Migrations/129_WorkflowRunTagIndex.ts";
 import PullRequestThreadIndex from "./Migrations/130_PullRequestThreadIndex.ts";
+import ScheduledTaskPendingOutcome from "./Migrations/132_ScheduledTaskPendingOutcome.ts";
 import WorkflowRunReferenceLookup from "./Migrations/131_WorkflowRunReferenceLookup.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 
@@ -47,7 +48,7 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
-  it.effect.each(["valid", "upstream-125", "wrong-index", "unknown-id"] as const)(
+  it.effect.each(["valid", "upstream-126", "wrong-index", "unknown-id"] as const)(
     "reconciles upstream 121 atomically (%s)",
     (scenario) =>
       Effect.gen(function* () {
@@ -67,21 +68,22 @@ describe("runMigrations", () => {
         (119, 'WorkflowRunSubject'), (120, 'PeerLinkReachabilityErrors'), (121, 'AgentFeedbackErrorCode')`;
         if (scenario === "unknown-id")
           yield* sql`INSERT INTO effect_sql_migrations (migration_id,name) VALUES (122,'UnknownMigration')`;
-        if (scenario === "upstream-125") {
+        if (scenario === "upstream-126") {
           yield* WorkflowOpenedRunReceipts;
           yield* WorkflowRunTagIndex;
           yield* PullRequestThreadIndex;
           yield* WorkflowRunReferenceLookup;
+          yield* ScheduledTaskPendingOutcome;
           yield* sql`INSERT INTO workflow_opened_run_receipts VALUES ('demo', 'original')`;
           yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES
             (122,'WorkflowOpenedRunReceipts'), (123,'WorkflowRunTagIndex'),
-            (124,'PullRequestThreadIndex'), (125,'WorkflowRunReferenceLookup')`;
+            (124,'PullRequestThreadIndex'), (125,'WorkflowRunReferenceLookup'), (126,'ScheduledTaskPendingOutcome')`;
         }
         const before = yield* history;
-        if (scenario === "valid" || scenario === "upstream-125") {
+        if (scenario === "valid" || scenario === "upstream-126") {
           yield* runMigrations();
           assert.deepStrictEqual(yield* history, migrationManifest);
-          if (scenario === "upstream-125") {
+          if (scenario === "upstream-126") {
             assert.deepStrictEqual(yield* sql`SELECT * FROM workflow_opened_run_receipts`, [
               { workflow: "demo", idempotency_key: "original" },
             ]);

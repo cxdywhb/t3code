@@ -144,6 +144,7 @@ import Migration0128 from "./Migrations/128_WorkflowOpenedRunReceipts.ts";
 import Migration0129 from "./Migrations/129_WorkflowRunTagIndex.ts";
 import Migration0130 from "./Migrations/130_PullRequestThreadIndex.ts";
 import Migration0131 from "./Migrations/131_WorkflowRunReferenceLookup.ts";
+import Migration0132 from "./Migrations/132_ScheduledTaskPendingOutcome.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -278,6 +279,7 @@ const migrationEntries = [
   [129, "WorkflowRunTagIndex", Migration0129],
   [130, "PullRequestThreadIndex", Migration0130],
   [131, "WorkflowRunReferenceLookup", Migration0131],
+  [132, "ScheduledTaskPendingOutcome", Migration0132],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -412,6 +414,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
            OR (migration_id = 123 AND name = 'WorkflowRunTagIndex')
            OR (migration_id = 124 AND name = 'PullRequestThreadIndex')
            OR (migration_id = 125 AND name = 'WorkflowRunReferenceLookup')
+           OR (migration_id = 126 AND name = 'ScheduledTaskPendingOutcome')
       `;
     }
     const preview = includesV2 ? yield* reconcileV2PreviewMigration() : [];
