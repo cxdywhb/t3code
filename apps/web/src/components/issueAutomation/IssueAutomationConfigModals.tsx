@@ -921,6 +921,9 @@ function focusRuleField(container: HTMLDivElement | null) {
   )?.focus();
 }
 
+const DEFAULT_POLL_INTERVAL_MINUTES = 5;
+const DEFAULT_MAX_CONCURRENCY = 2;
+
 export function ProfileModal({
   open,
   onOpenChange,
@@ -1017,10 +1020,14 @@ export function ProfileModal({
   const [assignedToAccount, setAssignedToAccount] = useState<string>(
     initial?.filter.assignedToAccount ?? "",
   );
-  const [pollIntervalMinutes, setPollIntervalMinutes] = useState<number>(
-    initial?.filter.pollIntervalMinutes ?? 5,
+  const [pollIntervalInput, setPollIntervalInput] = useState(
+    String(initial?.filter.pollIntervalMinutes ?? DEFAULT_POLL_INTERVAL_MINUTES),
   );
-  const [maxConcurrency, setMaxConcurrency] = useState<number>(initial?.filter.maxConcurrency ?? 2);
+  const [maxConcurrencyInput, setMaxConcurrencyInput] = useState(
+    String(initial?.filter.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY),
+  );
+  const pollIntervalMinutes = Number(pollIntervalInput) || DEFAULT_POLL_INTERVAL_MINUTES;
+  const maxConcurrency = Number(maxConcurrencyInput) || DEFAULT_MAX_CONCURRENCY;
 
   const [autoWriteComment, setAutoWriteComment] = useState<boolean>(
     initial?.policy.autoWriteComment ?? true,
@@ -1407,8 +1414,8 @@ export function ProfileModal({
                     max={1440}
                     disabled={!enabled}
                     aria-label={gt("Poll interval minutes")}
-                    value={String(pollIntervalMinutes)}
-                    onChange={(e) => setPollIntervalMinutes(Number(e.target.value) || 5)}
+                    value={pollIntervalInput}
+                    onChange={(e) => setPollIntervalInput(e.target.value)}
                   />
                   {gt("minutes")}
                 </label>
@@ -1421,8 +1428,8 @@ export function ProfileModal({
                     min={1}
                     max={8}
                     aria-label={gt("Max concurrency")}
-                    value={String(maxConcurrency)}
-                    onChange={(e) => setMaxConcurrency(Number(e.target.value) || 2)}
+                    value={maxConcurrencyInput}
+                    onChange={(e) => setMaxConcurrencyInput(e.target.value)}
                   />
                   {gt("bugs at once")}
                 </label>

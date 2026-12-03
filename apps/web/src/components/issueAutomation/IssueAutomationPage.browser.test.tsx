@@ -386,6 +386,12 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   });
   await expect.element(backgroundPolling).not.toBeChecked();
   await backgroundPolling.click();
+  const interval = profileDialog.getByRole("spinbutton", { name: "Poll interval minutes" });
+  const concurrency = profileDialog.getByRole("spinbutton", { name: "Max concurrency" });
+  await interval.fill("");
+  await concurrency.fill("");
+  await expect.element(interval).toHaveProperty("value", "");
+  await expect.element(concurrency).toHaveProperty("value", "");
   const keyword = profileDialog.getByPlaceholder("Keyword, e.g. Android / iOS / API");
   const targetRepo = profileDialog.getByRole("button", { name: "Target repo", exact: true });
   await expect.element(targetRepo).not.toBeInTheDocument();
@@ -401,6 +407,7 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   expect(saveRule).toHaveBeenCalledWith(
     expect.objectContaining({
       enabled: true,
+      filter: expect.objectContaining({ pollIntervalMinutes: 5, maxConcurrency: 2 }),
       repositories: expect.objectContaining({
         moduleMappings: [{ pattern: "watch", projectId: wearId }],
       }),
