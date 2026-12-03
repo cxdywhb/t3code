@@ -40,7 +40,7 @@ const probeAndroid = (setup: (home: string) => Promise<Record<string, string>>, 
       await NodeFSP.writeFile(probe, remoteDeviceScript("fixture", "probe"));
       const result = await exec(
         "/bin/sh",
-        ["-c", `${remoteDeviceEnvironment}\n"$NODE" "$PROBE" && ${after}`],
+        ["-c", `${hostFreeEnvironment}\n"$NODE" "$PROBE" && ${after}`],
         {
           env: {
             HOME: home,

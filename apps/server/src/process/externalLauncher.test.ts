@@ -1332,6 +1332,7 @@ it.effect("keeps the macOS VS Code Insiders bundle out of stable VS Code", () =>
     }).pipe(
       Effect.provide(
         layerTest({
+          path: withSystemBin(path, path.join(home, "system-bin")),
           platform: "darwin",
           env: { HOME: home, PATH: path.join(home, "empty") },
           onSpawn: (command) => {
