@@ -378,7 +378,18 @@ const make = Effect.gen(function* () {
           scopes_json = excluded.scopes_json,
           updated_at = excluded.updated_at
       `;
+      if (connector.status === "connected") {
+        yield* sql`
+          UPDATE issue_automation_profiles AS profile
+          SET scope_name = json_extract(product.value, '$.name')
+          FROM json_each(${scopesJson}) AS product
+          WHERE profile.connector_id = ${connector.id}
+            AND profile.scope_id = json_extract(product.value, '$.id')
+            AND profile.scope_name <> json_extract(product.value, '$.name')
+        `;
+      }
     },
+    sql.withTransaction,
     Effect.mapError(toRepoError("upsertIssueAutomationConnector", "IssueAutomationConnector")),
   );
 

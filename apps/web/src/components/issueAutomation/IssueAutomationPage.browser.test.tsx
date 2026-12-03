@@ -204,6 +204,7 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
         repositories: input.repositories,
       };
       current = { ...current, profiles: [saved] };
+      updates.dispatchEvent(new CustomEvent("snapshot", { detail: current }));
       return saved;
     }),
   );
@@ -347,6 +348,25 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   await expect
     .element(page.getByRole("switch", { name: /Unconfirmed mobile issues/ }))
     .not.toBeChecked();
+  current = {
+    ...snapshot,
+    connectors: snapshot.connectors.map((connector) => ({
+      ...connector,
+      scopes: [{ ...scope, id: "another-product" }],
+    })),
+  };
+  updates.dispatchEvent(new CustomEvent("snapshot", { detail: current }));
+  await expect.element(page.getByRole("button", { name: "Scan now" })).toBeDisabled();
+  await expect
+    .element(
+      page.getByText(
+        "Rule paused because the bound product is inaccessible. Edit the rule to select another product.",
+      ),
+    )
+    .toBeVisible();
+  current = snapshot;
+  updates.dispatchEvent(new CustomEvent("snapshot", { detail: current }));
+  await expect.element(page.getByRole("button", { name: "Scan now" })).toBeEnabled();
   await page.getByRole("button", { name: "Edit", exact: true }).last().click();
   const profileDialog = page.getByRole("dialog", { name: "Edit unattended rule" });
   await expect

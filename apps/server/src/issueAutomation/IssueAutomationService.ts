@@ -36,6 +36,7 @@ import {
   type IssueAutomationStartConnectorAuthInput,
   type IssueAutomationStartConnectorAuthResult,
   type IssueAutomationFinishConnectorAuthInput,
+  type IssueAutomationFinishConnectorAuthResult,
   type IssueAutomationSaveProfileInput,
   type IssueAutomationScanProfileIssuesInput,
   type IssueAutomationScanProfileIssuesResult,
@@ -352,10 +353,10 @@ export class IssueAutomationService extends Context.Service<
     ) => Effect.Effect<IssueAutomationStartConnectorAuthResult, IssueAutomationError>;
     readonly finishConnectorAuth: (
       input: IssueAutomationFinishConnectorAuthInput,
-    ) => Effect.Effect<IssueAutomationConnector, IssueAutomationError>;
+    ) => Effect.Effect<IssueAutomationFinishConnectorAuthResult, IssueAutomationError>;
     readonly handleConnectorAuthCallback: (
       callback: URL,
-    ) => Effect.Effect<IssueAutomationConnector, IssueAutomationError>;
+    ) => Effect.Effect<IssueAutomationFinishConnectorAuthResult, IssueAutomationError>;
     readonly deleteConnector: (
       input: IssueAutomationDeleteConnectorInput,
     ) => Effect.Effect<void, IssueAutomationError>;
@@ -492,9 +493,30 @@ const make = Effect.gen(function* () {
     yield* publishSnapshot;
   });
 
+  const canRunProfile = (profile: IssueAutomationProfile) =>
+    getConnector(profile.connectorId).pipe(
+      Effect.map(
+        (connector) =>
+          connector !== undefined &&
+          connector.status !== "disconnected" &&
+          connector.scopes.some((scope) => scope.id === profile.scopeId),
+      ),
+    );
+
+  const requireProduct = (connector: IssueAutomationConnector, scopeId: string) =>
+    connector.scopes.some((scope) => scope.id === scopeId)
+      ? Effect.void
+      : Effect.fail(
+          new IssueAutomationError({
+            operation: "checkProductAccess",
+            detail: "绑定产品不可访问，请同步产品或编辑规则重新选择产品。",
+          }),
+        );
+
   const credentialsFor = (
     connector: IssueAutomationConnector,
     mcpUrl: string,
+    scopeId?: string,
   ): PlatformCredentials => ({
     baseUrl: connector.baseUrl,
     withClient: (operation, run) =>
@@ -512,6 +534,7 @@ const make = Effect.gen(function* () {
               detail: "禅道 MCP 连接已变更或未授权，请刷新页面或重新授权。",
             });
           }
+          if (scopeId !== undefined) yield* requireProduct(current, scopeId);
           const secretKey = connectorSecretKey(connector.id);
           const stored = yield* secrets
             .get(secretKey)
@@ -548,7 +571,7 @@ const make = Effect.gen(function* () {
   });
 
   const readConnectorCredentials = Effect.fn("IssueAutomationService.readConnectorCredentials")(
-    function* (connectorId: IssueAutomationConnectorId) {
+    function* (connectorId: IssueAutomationConnectorId, scopeId?: string) {
       const connector = yield* getConnector(connectorId);
       if (!connector?.mcpUrl || connector.status === "disconnected") {
         return yield* new IssueAutomationError({
@@ -557,7 +580,12 @@ const make = Effect.gen(function* () {
         });
       }
       const plugin = yield* plugins.requirePlugin(connector.platform);
-      return { connector, plugin, credentials: credentialsFor(connector, connector.mcpUrl) };
+      if (scopeId !== undefined) yield* requireProduct(connector, scopeId);
+      return {
+        connector,
+        plugin,
+        credentials: credentialsFor(connector, connector.mcpUrl, scopeId),
+      };
     },
   );
 
@@ -949,7 +977,8 @@ const make = Effect.gen(function* () {
         !profile?.enabled ||
         !canPauseAutomaticDiagnosis(profile.policy) ||
         profile.connectorId !== latest.connectorId ||
-        profile.scopeId !== latest.scopeId
+        profile.scopeId !== latest.scopeId ||
+        !(yield* canRunProfile(profile))
       )
         return;
 
@@ -1905,10 +1934,13 @@ const make = Effect.gen(function* () {
     if (!scan) return { enqueuedCount: 0, skippedCount: 0 };
     const { profile, generation } = scan;
     const polledAt = yield* nowIso;
-    const credResult = yield* Effect.result(readConnectorCredentials(profile.connectorId));
+    const credResult = yield* Effect.result(
+      readConnectorCredentials(profile.connectorId, profile.scopeId),
+    );
     if (pollGenerations.get(profile.id) !== generation)
       return { enqueuedCount: 0, skippedCount: 0 };
     if (credResult._tag === "Failure") {
+      if (credResult.failure.operation === "checkProductAccess") return yield* credResult.failure;
       yield* repo
         .recordProfilePoll(profile.id, polledAt, credResult.failure.detail)
         .pipe(Effect.ignore);
@@ -2034,6 +2066,7 @@ const make = Effect.gen(function* () {
       const enqueued = yield* taskStarts.withPermits(1)(
         Effect.gen(function* () {
           if (pollGenerations.get(profile.id) !== generation) return false;
+          if (!(yield* canRunProfile(profile))) return false;
           if ((yield* issueTasks).some(blocksPoll)) return false;
           yield* repo.upsertTask(task).pipe(Effect.mapError(mapRepoErr("enqueuePollTask")));
           yield* spawnTaskExecution(
@@ -2067,14 +2100,17 @@ const make = Effect.gen(function* () {
       repo.listProfiles.pipe(Effect.orElseSucceed(() => [])),
       repo.listConnectors.pipe(Effect.orElseSucceed(() => [])),
     ]);
-    const available = new Set(
+    const available = new Map(
       connectors
         .filter((connector) => connector.status !== "disconnected")
-        .map((connector) => connector.id),
+        .map(
+          (connector) =>
+            [connector.id, new Set(connector.scopes.map((scope) => scope.id))] as const,
+        ),
     );
     const nowMs = yield* Clock.currentTimeMillis;
     for (const profile of profiles) {
-      if (!profile.enabled || !available.has(profile.connectorId)) continue;
+      if (!profile.enabled || !available.get(profile.connectorId)?.has(profile.scopeId)) continue;
       const lastMs = profile.lastPolledAt ? Date.parse(profile.lastPolledAt) : 0;
       const intervalMs = profile.filter.pollIntervalMinutes * 60 * 1000;
       if (!Number.isFinite(lastMs) || nowMs - lastMs >= intervalMs) {
@@ -2086,11 +2122,19 @@ const make = Effect.gen(function* () {
   interface AuthorizationAttempt {
     readonly input: IssueAutomationStartConnectorAuthInput;
     readonly connectorId: IssueAutomationConnectorId;
-    readonly previousMcpUrl: string | null;
+    readonly previousUpdatedAt: string | undefined;
+    pending?: {
+      connector: IssueAutomationConnector;
+      ruleIds: string[];
+      token: string;
+    };
     readonly expiresAt: number;
     readonly session: McpAuthorization;
     readonly automatic: boolean;
-    readonly result: Deferred.Deferred<IssueAutomationConnector, IssueAutomationError>;
+    readonly result: Deferred.Deferred<
+      IssueAutomationFinishConnectorAuthResult,
+      IssueAutomationError
+    >;
     started: boolean;
   }
 
@@ -2159,11 +2203,14 @@ const make = Effect.gen(function* () {
     authorizationAttempts.set(attemptId, {
       input: { ...input, mcpUrl: normalized.mcpUrl.href, baseUrl: normalized.baseUrl },
       connectorId: input.id ?? IssueAutomationConnectorId.make(NodeCrypto.randomUUID()),
-      previousMcpUrl: existing?.mcpUrl ?? null,
+      previousUpdatedAt: existing?.updatedAt,
       expiresAt: now + 10 * 60_000,
       session,
       automatic: callback !== undefined,
-      result: yield* Deferred.make<IssueAutomationConnector, IssueAutomationError>(),
+      result: yield* Deferred.make<
+        IssueAutomationFinishConnectorAuthResult,
+        IssueAutomationError
+      >(),
       started: false,
     });
     return {
@@ -2173,9 +2220,9 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const saveAuthorizedConnector = Effect.fn("IssueAutomationService.saveAuthorizedConnector")(
+  const probeAuthorizedConnector = Effect.fn("IssueAutomationService.probeAuthorizedConnector")(
     function* (attempt: AuthorizationAttempt, code: string) {
-      const { input, connectorId, previousMcpUrl, session } = attempt;
+      const { input, connectorId, session } = attempt;
       const plugin = yield* plugins.requirePlugin(input.platform);
       const probe = yield* plugin.probeAndListScopes({
         baseUrl: input.baseUrl,
@@ -2185,59 +2232,70 @@ const make = Effect.gen(function* () {
             catch: (cause) => mcpError(operation, cause),
           }),
       });
-      const oauth = session.credentials;
+      return {
+        id: connectorId,
+        platform: input.platform,
+        name: input.name,
+        baseUrl: input.baseUrl,
+        mcpUrl: input.mcpUrl,
+        writeActions: [...probe.writeActions],
+        status: "connected",
+        viewerName: null,
+        serverVersion: null,
+        statusDetail: null,
+        scopes: [...probe.scopes],
+        updatedAt: yield* nowIso,
+      } satisfies IssueAutomationConnector;
+    },
+  );
+
+  const saveAuthorizedConnector = Effect.fn("IssueAutomationService.saveAuthorizedConnector")(
+    function* (
+      attempt: AuthorizationAttempt,
+      connector: IssueAutomationConnector,
+      confirmationToken?: string,
+    ) {
+      const { connectorId, input } = attempt;
+      const oauth = attempt.session.credentials;
       if (!oauth) {
         return yield* new IssueAutomationError({
           operation: "finishConnectorAuth",
           detail: "禅道 MCP 未返回可用的 OAuth 凭据。",
         });
       }
-
       return yield* withConnectorLock(
         connectorId,
         Effect.gen(function* () {
-          const previous = input.id === undefined ? undefined : yield* getConnector(connectorId);
-          if (input.id !== undefined && (!previous || previous.mcpUrl !== previousMcpUrl)) {
+          if (confirmationToken !== undefined && attempt.pending?.token !== confirmationToken) {
+            return yield* expiredAuthorization();
+          }
+          const previous = yield* getConnector(connectorId);
+          if (previous?.updatedAt !== attempt.previousUpdatedAt) {
             return yield* new IssueAutomationError({
               operation: "finishConnectorAuth",
               detail: "连接已被修改或删除，请重新授权。",
             });
           }
-          if (
-            previous &&
-            (previous.mcpUrl !== input.mcpUrl || previous.status === "disconnected")
-          ) {
-            const profiles = yield* repo.listProfiles.pipe(
-              Effect.mapError(mapRepoErr("listProfiles")),
-            );
-            const accessibleProductIds = new Set(probe.scopes.map((scope) => scope.id));
-            if (
-              profiles.some(
-                (profile) =>
-                  profile.connectorId === connectorId && !accessibleProductIds.has(profile.scopeId),
+          const profiles = previous
+            ? (yield* repo.listProfiles.pipe(Effect.mapError(mapRepoErr("listProfiles")))).filter(
+                (profile) => profile.connectorId === connectorId,
               )
+            : [];
+          const accessible = new Set(connector.scopes.map((scope) => scope.id));
+          const missing = profiles.filter((profile) => !accessible.has(profile.scopeId));
+          if (missing.length > 0 && missing.length === profiles.length) {
+            const ruleIds = missing.map((profile) => profile.id).sort();
+            if (
+              !confirmationToken ||
+              !attempt.pending ||
+              ruleIds.length !== attempt.pending.ruleIds.length ||
+              ruleIds.some((id, i) => id !== attempt.pending?.ruleIds[i])
             ) {
-              return yield* new IssueAutomationError({
-                operation: "finishConnectorAuth",
-                detail: "此授权无法访问原有规则绑定的禅道产品，未切换连接。",
-              });
+              const token = NodeCrypto.randomUUID();
+              attempt.pending = { connector, ruleIds, token };
+              return { confirmationToken: token, affectedRuleCount: missing.length };
             }
           }
-
-          const connector: IssueAutomationConnector = {
-            id: connectorId,
-            platform: input.platform,
-            name: input.name,
-            baseUrl: input.baseUrl,
-            mcpUrl: input.mcpUrl,
-            writeActions: [...probe.writeActions],
-            status: "connected",
-            viewerName: null,
-            serverVersion: null,
-            statusDetail: null,
-            scopes: [...probe.scopes],
-            updatedAt: yield* nowIso,
-          };
           const key = connectorSecretKey(connectorId);
           const previousSecret = yield* secrets
             .get(key)
@@ -2255,11 +2313,14 @@ const make = Effect.gen(function* () {
               );
             }),
           );
+          delete attempt.pending;
+          for (const profile of missing) pollGenerations.set(profile.id, Symbol());
           yield* publishSnapshot;
-          return connector;
+          return missing.length ? { ...connector, pausedRuleCount: missing.length } : connector;
         }),
       );
     },
+    profileWrites.withPermits(1),
   );
 
   const redeemAuthorization = Effect.fn("IssueAutomationService.redeemAuthorization")(function* (
@@ -2284,7 +2345,9 @@ const make = Effect.gen(function* () {
               detail: "已取消禅道授权，请重新授权。",
             }),
           )
-        : saveAuthorizedConnector(attempt, code);
+        : probeAuthorizedConnector(attempt, code).pipe(
+            Effect.flatMap((connector) => saveAuthorizedConnector(attempt, connector)),
+          );
     yield* complete.pipe(
       Effect.onExit((outcome) => Deferred.done(attempt.result, outcome).pipe(Effect.asVoid)),
       Effect.ignoreCause,
@@ -2304,8 +2367,12 @@ const make = Effect.gen(function* () {
 
   const finishConnectorAuth: IssueAutomationService["Service"]["finishConnectorAuth"] = Effect.fn(
     "IssueAutomationService.finishConnectorAuth",
-  )(function* ({ attemptId, callbackUrl }) {
+  )(function* ({ attemptId, callbackUrl, confirmationToken }) {
     const { attempt, remainingMs } = yield* getAuthorizationAttempt(attemptId);
+    if (confirmationToken !== undefined) {
+      if (!attempt.pending || callbackUrl !== undefined) return yield* expiredAuthorization();
+      return yield* saveAuthorizedConnector(attempt, attempt.pending.connector, confirmationToken);
+    }
     if (attempt.automatic && callbackUrl === undefined) {
       return yield* Deferred.await(attempt.result).pipe(
         Effect.timeoutOrElse({
@@ -2394,7 +2461,10 @@ const make = Effect.gen(function* () {
   const listRemoteIssues: IssueAutomationService["Service"]["listRemoteIssues"] = Effect.fn(
     "IssueAutomationService.listRemoteIssues",
   )(function* (input) {
-    const { connector, plugin, credentials } = yield* readConnectorCredentials(input.connectorId);
+    const { connector, plugin, credentials } = yield* readConnectorCredentials(
+      input.connectorId,
+      input.scopeId,
+    );
     const page = yield* plugin.listIssues({
       credentials,
       scopeId: input.scopeId,
@@ -2424,7 +2494,10 @@ const make = Effect.gen(function* () {
         detail: "未找到对应的自动分析策略配置",
       });
     }
-    const { connector, plugin, credentials } = yield* readConnectorCredentials(profile.connectorId);
+    const { connector, plugin, credentials } = yield* readConnectorCredentials(
+      profile.connectorId,
+      profile.scopeId,
+    );
     const { items, hasNextPage } = yield* scanIssueAutomationPage(
       input.page ?? 1,
       profile.filter,
@@ -2499,13 +2572,15 @@ const make = Effect.gen(function* () {
         ? `issue-automation-feishu-${NodeCrypto.randomUUID()}`
         : null;
       const feishuWebhookSecretId = replacementSecretId ?? prevSecretId;
+      const connector = yield* getConnector(input.connectorId);
+      const boundScope = connector?.scopes.find((scope) => scope.id === input.scopeId);
       const profile: IssueAutomationRepository.StoredProfile = {
         id: input.id ?? IssueAutomationProfileId.make(NodeCrypto.randomUUID()),
         connectorId: input.connectorId,
         name: input.name.trim(),
         enabled: input.enabled,
         scopeId: input.scopeId,
-        scopeName: input.scopeName,
+        scopeName: boundScope?.name ?? input.scopeName,
         repositories: input.repositories,
         models: input.models,
         filter: input.filter,
@@ -2614,7 +2689,7 @@ const make = Effect.gen(function* () {
   const analyzeIssues: IssueAutomationService["Service"]["analyzeIssues"] = Effect.fn(
     "IssueAutomationService.analyzeIssues",
   )(function* (input, canCommitRepairs = true) {
-    const { connector } = yield* readConnectorCredentials(input.connectorId);
+    const { connector } = yield* readConnectorCredentials(input.connectorId, input.scopeId);
     const sourceId = input.retryTaskId ?? input.repairFromTaskId;
     const previous =
       sourceId === undefined
@@ -3039,7 +3114,8 @@ const make = Effect.gen(function* () {
             !profile.enabled ||
             !canPauseAutomaticDiagnosis(profile.policy) ||
             task.lastError !== null ||
-            (yield* Ref.get(activeTaskFibers)).has(task.id)
+            (yield* Ref.get(activeTaskFibers)).has(task.id) ||
+            !(yield* canRunProfile(profile))
           )
             return;
           yield* spawnTaskExecution(

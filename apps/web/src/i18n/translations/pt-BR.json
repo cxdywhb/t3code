@@ -13986,5 +13986,14 @@
   "7f2c29b2312bd297": "Agent resources",
   "d78d554a0b3b95b1": "Share enabled Codex skills and MCP servers with other agents on this environment. Applies to new sessions. Native plugins, account authorization, and host-specific tools are not copied.",
   "7246238530fb78c3": "Share Codex skills and MCP servers",
-  "dd6f4e7545812a7e": "plugins skills mcp codex claude antigravity share sync"
+  "dd6f4e7545812a7e": "plugins skills mcp codex claude antigravity share sync",
+  "bf38a22fdcb7bd7b": "Conectado ao ZenTao",
+  "beddb9003a3e180c": "Regra pausada porque o produto vinculado está inacessível. Edite a regra para selecionar outro produto.",
+  "50af62da9faf327e": "Regras que serão pausadas se você continuar: {count}.",
+  "d7cd86040e93e2a6": "Nenhum produto vinculado está acessível",
+  "060c129bddfc04d1": "Substituir conexão",
+  "f64fd825f7afefab": "Ver regras",
+  "8133518966db0446": "Regras pausadas por falta de acesso ao produto: {count}.",
+  "a9ae4f0152f0d515": "Verifique a conta e a instância do ZenTao antes de substituir a conexão.",
+  "ee2e4562ff3c6874": "Aguardando"
 }

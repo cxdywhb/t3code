@@ -230,6 +230,8 @@ export function IssueAutomationRulesView({
           </Empty>
         ) : (
           profiles.map((prof) => {
+            const connector = connectors.find((item) => item.id === prof.connectorId);
+            const unavailable = !connector?.scopes.some((scope) => scope.id === prof.scopeId);
             const primaryRepo =
               projects.find((p) => p.id === prof.repositories.primaryProjectId)?.title ??
               prof.repositories.primaryProjectId;
@@ -253,6 +255,13 @@ export function IssueAutomationRulesView({
                 }
                 description={
                   <span className="flex flex-col gap-1">
+                    {unavailable ? (
+                      <span className="text-warning-foreground">
+                        {gt(
+                          "Rule paused because the bound product is inaccessible. Edit the rule to select another product.",
+                        )}
+                      </span>
+                    ) : null}
                     <span>
                       <T>Codebases</T>:{" "}
                       <strong className="font-medium text-foreground">{primaryRepo}</strong>
@@ -296,7 +305,11 @@ export function IssueAutomationRulesView({
                       <Button
                         size="xs"
                         variant="outline"
-                        disabled={scanningProfileId !== null}
+                        disabled={
+                          unavailable ||
+                          connector?.status === "disconnected" ||
+                          scanningProfileId !== null
+                        }
                         onClick={() => onScanProfile(prof)}
                       >
                         <SearchIcon className="size-3" />

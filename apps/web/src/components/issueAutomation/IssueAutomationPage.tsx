@@ -2223,7 +2223,17 @@ export function IssueAutomationPage() {
           environmentId={environmentId}
           platforms={snapshot.platforms}
           initial={editingConnector}
-          onSaved={(saved) => {
+          onSaved={(saved, pausedRuleCount) => {
+            if (pausedRuleCount > 0) {
+              toastManager.add({
+                type: "warning",
+                title: gt("Connected to ZenTao"),
+                description: gt("Rules paused because their products are inaccessible: {count}.", {
+                  count: pausedRuleCount,
+                }),
+                actionProps: { children: gt("View rules"), onClick: () => setActiveTab("rules") },
+              });
+            }
             if (!editingConnector) {
               handleSelectConnector(saved.id);
             } else if (saved.id === activeConnector?.id) {

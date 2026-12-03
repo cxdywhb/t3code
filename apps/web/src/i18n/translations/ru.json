@@ -13984,5 +13984,14 @@
   "7f2c29b2312bd297": "Agent resources",
   "d78d554a0b3b95b1": "Share enabled Codex skills and MCP servers with other agents on this environment. Applies to new sessions. Native plugins, account authorization, and host-specific tools are not copied.",
   "7246238530fb78c3": "Share Codex skills and MCP servers",
-  "dd6f4e7545812a7e": "plugins skills mcp codex claude antigravity share sync"
+  "dd6f4e7545812a7e": "plugins skills mcp codex claude antigravity share sync",
+  "bf38a22fdcb7bd7b": "Подключение к ZenTao установлено",
+  "beddb9003a3e180c": "Правило приостановлено: связанный продукт недоступен. Выберите другой продукт в настройках правила.",
+  "50af62da9faf327e": "Количество правил, которые будут приостановлены при продолжении: {count}.",
+  "d7cd86040e93e2a6": "Все связанные продукты недоступны",
+  "060c129bddfc04d1": "Заменить подключение",
+  "f64fd825f7afefab": "Посмотреть правила",
+  "8133518966db0446": "Количество приостановленных правил из-за недоступности продуктов: {count}.",
+  "a9ae4f0152f0d515": "Перед заменой подключения проверьте учётную запись и экземпляр ZenTao.",
+  "ee2e4562ff3c6874": "Ожидает"
 }

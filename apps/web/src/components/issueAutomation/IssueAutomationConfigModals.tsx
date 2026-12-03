@@ -16,6 +16,7 @@ import {
   type IssueAutomationProfile,
   type IssueAutomationRemoteScope,
   type IssueAutomationStartConnectorAuthResult,
+  type IssueAutomationFinishConnectorAuthResult,
   type ModelSelection,
   type ProjectId,
 } from "@t3tools/contracts";
@@ -580,7 +581,9 @@ export function ConnectorModal({
   readonly environmentId: EnvironmentId;
   readonly platforms: ReadonlyArray<IssueAutomationPlatformDescriptor>;
   readonly initial: IssueAutomationConnector | null;
-  readonly onSaved?: ((connector: IssueAutomationConnector) => void) | undefined;
+  readonly onSaved?:
+    | ((connector: IssueAutomationConnector, pausedRuleCount: number) => void)
+    | undefined;
 }) {
   const gt = useGT();
   const callbackBaseUrl = Option.getOrUndefined(usePreparedConnection(environmentId))?.httpBaseUrl;
@@ -605,6 +608,10 @@ export function ConnectorModal({
   const [mcpUrl, setMcpUrl] = useState(initial?.mcpUrl ?? "");
   const [authorization, setAuthorization] =
     useState<IssueAutomationStartConnectorAuthResult | null>(null);
+  const [confirmation, setConfirmation] = useState<Extract<
+    IssueAutomationFinishConnectorAuthResult,
+    { confirmationToken: string }
+  > | null>(null);
   const [callbackUrl, setCallbackUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -615,13 +622,23 @@ export function ConnectorModal({
 
   const selectedPlatformDesc = platforms.find((p) => p.platform === platform) ?? platforms[0];
 
+  const handleAuthorized = (result: IssueAutomationFinishConnectorAuthResult) => {
+    if ("confirmationToken" in result) {
+      setConfirmation(result);
+      setCallbackUrl("");
+      return;
+    }
+    onSaved?.(result, result.pausedRuleCount ?? 0);
+    onOpenChange(false);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (
       !canAuthorize ||
       busy ||
       (authorization
-        ? authorization.automatic || !callbackUrl.trim()
+        ? !confirmation && (authorization.automatic || !callbackUrl.trim())
         : !mcpUrl.trim() || !name.trim())
     )
       return;
@@ -632,13 +649,14 @@ export function ConnectorModal({
         environmentId,
         input: {
           attemptId: authorization.attemptId,
-          callbackUrl: Redacted.make(callbackUrl.trim()),
+          ...(confirmation
+            ? { confirmationToken: confirmation.confirmationToken }
+            : { callbackUrl: Redacted.make(callbackUrl.trim()) }),
         },
       });
       setBusy(false);
       if (result._tag === "Success") {
-        onSaved?.(result.value);
-        onOpenChange(false);
+        handleAuthorized(result.value);
       } else {
         const error = squashAtomCommandFailure(result);
         setErrorText(
@@ -677,9 +695,8 @@ export function ConnectorModal({
     if (controller.signal.aborted) return;
     pendingCallback.current = null;
     if (completed._tag === "Success") {
-      onSaved?.(completed.value);
+      handleAuthorized(completed.value);
       void window.desktopBridge?.revealWindow?.().catch(() => undefined);
-      onOpenChange(false);
     } else {
       setAuthorization(null);
       const error = squashAtomCommandFailure(completed);
@@ -702,7 +719,9 @@ export function ConnectorModal({
             {initial ? <T>Edit platform connection</T> : <T>Connect issue platform</T>}
           </DialogTitle>
           <DialogDescription>
-            {authorization?.automatic ? (
+            {confirmation ? (
+              <T>Check the ZenTao account and instance before replacing this connection.</T>
+            ) : authorization?.automatic ? (
               <T>T3 Code completes the connection after you approve access in your browser.</T>
             ) : authorization ? (
               <T>
@@ -723,7 +742,16 @@ export function ConnectorModal({
             className="min-w-0 space-y-4"
             onSubmit={(e) => void handleSubmit(e)}
           >
-            {authorization ? (
+            {confirmation ? (
+              <Alert variant="warning">
+                <AlertTitle>{gt("No bound products are accessible")}</AlertTitle>
+                <AlertDescription>
+                  {gt("Rules that will be paused if you continue: {count}.", {
+                    count: confirmation.affectedRuleCount,
+                  })}
+                </AlertDescription>
+              </Alert>
+            ) : authorization ? (
               <div className="grid gap-4">
                 <Button
                   type="button"
@@ -846,6 +874,7 @@ export function ConnectorModal({
               onClick={() => {
                 pendingCallback.current?.abort();
                 setAuthorization(null);
+                setConfirmation(null);
                 setCallbackUrl("");
                 setErrorText(null);
               }}
@@ -853,7 +882,7 @@ export function ConnectorModal({
               <T>Start over</T>
             </Button>
           ) : null}
-          {!authorization?.automatic ? (
+          {confirmation || !authorization?.automatic ? (
             <DialogAction
               form="issue-automation-connector-form"
               type="submit"
@@ -861,6 +890,8 @@ export function ConnectorModal({
             >
               {busy ? (
                 <T>Verifying…</T>
+              ) : confirmation ? (
+                <T>Replace connection</T>
               ) : authorization ? (
                 <T>Verify & save</T>
               ) : (
@@ -1197,7 +1228,7 @@ export function ProfileModal({
     }
 
     const scopeObj = activeConnector.scopes.find((s) => s.id === scopeId);
-    const scopeName = scopeObj?.name ?? scopeId;
+    const scopeName = scopeObj?.name ?? initial?.scopeName ?? scopeId;
     const notification = supportsFeishuNotifications
       ? { enabled: notifyFeishu, ...(webhook ? { webhook: Redacted.make(webhook) } : {}) }
       : undefined;

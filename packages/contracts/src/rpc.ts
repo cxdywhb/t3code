@@ -241,6 +241,7 @@ import {
   IssueAutomationStartConnectorAuthInput,
   IssueAutomationStartConnectorAuthResult,
   IssueAutomationFinishConnectorAuthInput,
+  IssueAutomationFinishConnectorAuthResult,
   IssueAutomationSaveProfileInput,
   IssueAutomationScanProfileIssuesInput,
   IssueAutomationScanProfileIssuesResult,
@@ -1658,7 +1659,7 @@ const WsIssueAutomationFinishConnectorAuthRpc = Rpc.make(
   WS_METHODS.issueAutomationFinishConnectorAuth,
   {
     payload: IssueAutomationFinishConnectorAuthInput,
-    success: IssueAutomationConnector,
+    success: IssueAutomationFinishConnectorAuthResult,
     error: IssueAutomationRpcError,
   },
 );

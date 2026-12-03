@@ -43,7 +43,7 @@ it.effect("returns through the HTTP callback and saves the connection only once"
       normalizeBaseUrl: (url) => url,
       probeAndListScopes: ({ withClient }) =>
         withClient("fixture.probe", async () => ({ writeActions: [], scopes: visibleScopes })),
-      listIssues: () => Effect.die("unexpected issue listing"),
+      listIssues: () => Effect.succeed({ items: [], page: 1, pageSize: 25, total: 0 }),
       getIssueDetail: () => Effect.die("unexpected issue detail"),
       writeBack: () => Effect.die("unexpected write-back"),
     } satisfies IssuePlatformPlugin;
@@ -129,6 +129,8 @@ it.effect("returns through the HTTP callback and saves the connection only once"
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(yield* Effect.promise(() => response.text())).not.toContain("fixture-code");
       const connector = yield* service.finishConnectorAuth({ attemptId: attempt.attemptId });
+      if ("confirmationToken" in connector)
+        return yield* Effect.die("Unexpected confirmation for a new connector");
       expect(connector).toMatchObject({ status: "connected", scopes: [scope] });
       expect((yield* service.getState).connectors).toEqual([connector]);
       expect((yield* Effect.promise(() => handler(request(callback)))).status).toBe(400);
@@ -190,20 +192,66 @@ it.effect("returns through the HTTP callback and saves the connection only once"
         const url = new URL(new URL(auth.authorizationUrl).searchParams.get("redirect_uri")!);
         url.searchParams.set("state", auth.attemptId);
         url.searchParams.set("code", "fixture-code");
-        return yield* service.handleConnectorAuthCallback(url);
+        const result = yield* service.handleConnectorAuthCallback(url);
+        return { attemptId: auth.attemptId, result };
       });
       visibleScopes = [{ ...scope, id: "6" }];
-      expect((yield* Effect.flip(reauthorize)).detail).toContain("无法访问原有规则绑定的禅道产品");
+      const { attemptId, result } = yield* reauthorize;
+      if (!("confirmationToken" in result))
+        return yield* Effect.die("Expected replacement confirmation");
+      expect(result.affectedRuleCount).toBe(1);
+      expect(yield* service.finishConnectorAuth({ attemptId })).toEqual(result);
+      expect(
+        (yield* Effect.flip(
+          service.finishConnectorAuth({ attemptId, confirmationToken: "invalid" }),
+        )).operation,
+      ).toBe("finishConnectorAuth");
       expect(yield* repository.getConnector(connector.id)).toEqual(legacy);
+      const confirm = service.finishConnectorAuth({
+        attemptId,
+        confirmationToken: result.confirmationToken,
+      });
+      expect(yield* confirm).toMatchObject({ status: "connected", scopes: visibleScopes });
+      expect((yield* Effect.flip(confirm)).operation).toBe("finishConnectorAuth");
+      expect(
+        (yield* Effect.flip(service.scanProfileIssues({ profileId: rule.id }))).operation,
+      ).toBe("checkProductAccess");
+      expect((yield* Effect.flip(service.triggerPoll({ profileId: rule.id }))).operation).toBe(
+        "checkProductAccess",
+      );
+      const second = yield* service.saveProfile({
+        ...rule,
+        id: undefined,
+        enabled: true,
+        scopeId: "6",
+      });
       visibleScopes = [{ ...scope, name: "Renamed App" }];
-      expect(yield* reauthorize).toMatchObject({
+      expect((yield* reauthorize).result).toMatchObject({
         id: connector.id,
         status: "connected",
         scopes: visibleScopes,
+        pausedRuleCount: 1,
       });
       expect((yield* service.getState).profiles).toContainEqual(
-        expect.objectContaining({ id: rule.id, scopeId: scope.id }),
+        expect.objectContaining({
+          id: rule.id,
+          scopeId: scope.id,
+          scopeName: "Renamed App",
+          enabled: false,
+        }),
       );
+      expect((yield* repository.getProfile(second.id))?.enabled).toBe(true);
+      expect(
+        (yield* Effect.flip(service.scanProfileIssues({ profileId: second.id }))).operation,
+      ).toBe("checkProductAccess");
+      expect(yield* service.scanProfileIssues({ profileId: rule.id })).toMatchObject({
+        issues: [],
+      });
+      const rebound = yield* service.saveProfile({ ...second, scopeId: scope.id });
+      expect(rebound).toMatchObject({ enabled: true, scopeName: "Renamed App" });
+      expect(yield* service.scanProfileIssues({ profileId: second.id })).toMatchObject({
+        issues: [],
+      });
     }).pipe(Effect.provide(IssueAutomationService.layer.pipe(Layer.provideMerge(dependencies))));
   }),
 );

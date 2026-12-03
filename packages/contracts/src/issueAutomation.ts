@@ -356,12 +356,26 @@ export type IssueAutomationStartConnectorAuthResult =
 
 export const IssueAutomationFinishConnectorAuthInput = Schema.Struct({
   attemptId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  confirmationToken: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
   callbackUrl: Schema.optionalKey(
     Schema.RedactedFromValue(TrimmedNonEmptyString.check(Schema.isMaxLength(16_384))),
   ),
 });
 export type IssueAutomationFinishConnectorAuthInput =
   typeof IssueAutomationFinishConnectorAuthInput.Type;
+
+export const IssueAutomationFinishConnectorAuthResult = Schema.Union([
+  Schema.Struct({
+    ...IssueAutomationConnector.fields,
+    pausedRuleCount: Schema.optionalKey(Schema.Int),
+  }),
+  Schema.Struct({
+    confirmationToken: TrimmedNonEmptyString,
+    affectedRuleCount: Schema.Int,
+  }),
+]);
+export type IssueAutomationFinishConnectorAuthResult =
+  typeof IssueAutomationFinishConnectorAuthResult.Type;
 
 export const IssueAutomationDeleteConnectorInput = Schema.Struct({
   connectorId: IssueAutomationConnectorId,

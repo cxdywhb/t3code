@@ -13922,5 +13922,14 @@
   "7f2c29b2312bd297": "Agent resources",
   "d78d554a0b3b95b1": "Share enabled Codex skills and MCP servers with other agents on this environment. Applies to new sessions. Native plugins, account authorization, and host-specific tools are not copied.",
   "7246238530fb78c3": "Share Codex skills and MCP servers",
-  "dd6f4e7545812a7e": "plugins skills mcp codex claude antigravity share sync"
+  "dd6f4e7545812a7e": "plugins skills mcp codex claude antigravity share sync",
+  "bf38a22fdcb7bd7b": "ZenTao に接続しました",
+  "beddb9003a3e180c": "対象製品にアクセスできないため、ルールを一時停止しました。ルールを編集して別の製品を選択できます。",
+  "50af62da9faf327e": "続行すると {count} 件のルールが一時停止されます。",
+  "d7cd86040e93e2a6": "対象製品のすべてにアクセスできません",
+  "060c129bddfc04d1": "接続を置き換える",
+  "f64fd825f7afefab": "ルールを表示",
+  "8133518966db0446": "対象製品にアクセスできないため、{count} 件のルールを一時停止しました。",
+  "a9ae4f0152f0d515": "接続を置き換える前に、ZenTao のアカウントとインスタンスを確認してください。",
+  "ee2e4562ff3c6874": "待機中"
 }
