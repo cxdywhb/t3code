@@ -2,7 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { IssueAutomationPlatformKind } from "@t3tools/contracts";
+import { IssueAutomationPlatformKind, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -28,6 +28,7 @@ it.effect("returns through the HTTP callback and saves the connection only once"
   Effect.gen(function* () {
     const platform = IssueAutomationPlatformKind.make("zentao");
     const scope = { id: "5", name: "Example App" };
+    let visibleScopes = [scope];
     const plugin = {
       kind: platform,
       descriptor: {
@@ -41,7 +42,7 @@ it.effect("returns through the HTTP callback and saves the connection only once"
       },
       normalizeBaseUrl: (url) => url,
       probeAndListScopes: ({ withClient }) =>
-        withClient("fixture.probe", async () => ({ writeActions: [], scopes: [scope] })),
+        withClient("fixture.probe", async () => ({ writeActions: [], scopes: visibleScopes })),
       listIssues: () => Effect.die("unexpected issue listing"),
       getIssueDetail: () => Effect.die("unexpected issue detail"),
       writeBack: () => Effect.die("unexpected write-back"),
@@ -104,13 +105,14 @@ it.effect("returns through the HTTP callback and saves the connection only once"
         ({ dispose }) => Effect.promise(dispose),
       );
       const request = (url: URL) => new Request(url, { headers: { host: url.host } });
-      const start = service.startConnectorAuth({
+      const authInput = {
         name: "Fixture",
         platform,
         mcpUrl: "https://mcp.example.test/zentao/mcp",
         baseUrl: "",
         callbackBaseUrl: "http://127.0.0.1:5734",
-      });
+      };
+      const start = service.startConnectorAuth(authInput);
       const attempt = yield* start;
       const callback = new URL(new URL(attempt.authorizationUrl).searchParams.get("redirect_uri")!);
       expect(attempt.automatic).toBe(true);
@@ -145,6 +147,63 @@ it.effect("returns through the HTTP callback and saves the connection only once"
         failure: { detail: "已取消禅道授权，请重新授权。" },
       });
       expect((yield* service.getState).connectors).toEqual([connector]);
-    }).pipe(Effect.provide(IssueAutomationService.layer.pipe(Layer.provide(dependencies))));
+
+      const repository = yield* IssueAutomationRepository.IssueAutomationRepository;
+      const legacy = { ...connector, status: "disconnected" as const, mcpUrl: null };
+      yield* repository.upsertConnector(legacy);
+      const rule = yield* service.saveProfile({
+        connectorId: connector.id,
+        name: "Legacy rule",
+        enabled: false,
+        scopeId: scope.id,
+        scopeName: scope.name,
+        repositories: {
+          primaryProjectId: ProjectId.make("app"),
+          linkedProjectIds: [],
+          moduleMappings: [],
+        },
+        models: {
+          primaryModel: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+          fallbackModel: null,
+          highSeverityModel: null,
+          reviewModel: null,
+          triageModel: null,
+        },
+        filter: {
+          browseType: "unresolved",
+          onlyUnconfirmed: false,
+          assignedToAccount: null,
+          maxSeverity: null,
+          keyword: null,
+          pollIntervalMinutes: 5,
+          maxConcurrency: 2,
+        },
+        policy: {
+          actionMode: "diagnose_only",
+          autoWriteComment: false,
+          baseBranch: null,
+          customPromptInstructions: null,
+        },
+      });
+      const reauthorize = Effect.gen(function* () {
+        const auth = yield* service.startConnectorAuth({ ...authInput, id: connector.id });
+        const url = new URL(new URL(auth.authorizationUrl).searchParams.get("redirect_uri")!);
+        url.searchParams.set("state", auth.attemptId);
+        url.searchParams.set("code", "fixture-code");
+        return yield* service.handleConnectorAuthCallback(url);
+      });
+      visibleScopes = [{ ...scope, id: "6" }];
+      expect((yield* Effect.flip(reauthorize)).detail).toContain("无法访问原有规则绑定的禅道产品");
+      expect(yield* repository.getConnector(connector.id)).toEqual(legacy);
+      visibleScopes = [{ ...scope, name: "Renamed App" }];
+      expect(yield* reauthorize).toMatchObject({
+        id: connector.id,
+        status: "connected",
+        scopes: visibleScopes,
+      });
+      expect((yield* service.getState).profiles).toContainEqual(
+        expect.objectContaining({ id: rule.id, scopeId: scope.id }),
+      );
+    }).pipe(Effect.provide(IssueAutomationService.layer.pipe(Layer.provideMerge(dependencies))));
   }),
 );

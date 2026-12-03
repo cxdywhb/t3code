@@ -2210,18 +2210,17 @@ const make = Effect.gen(function* () {
             const profiles = yield* repo.listProfiles.pipe(
               Effect.mapError(mapRepoErr("listProfiles")),
             );
-            const probesById = new Map(probe.scopes.map((scope) => [scope.id, scope.name]));
-            for (const profile of profiles) {
-              if (profile.connectorId !== connectorId) continue;
-              const expectedName =
-                previous.scopes.find((scope) => scope.id === profile.scopeId)?.name ??
-                profile.scopeName;
-              if (probesById.get(profile.scopeId) !== expectedName) {
-                return yield* new IssueAutomationError({
-                  operation: "finishConnectorAuth",
-                  detail: "此授权无法访问原有规则绑定的禅道产品，未切换连接。",
-                });
-              }
+            const accessibleProductIds = new Set(probe.scopes.map((scope) => scope.id));
+            if (
+              profiles.some(
+                (profile) =>
+                  profile.connectorId === connectorId && !accessibleProductIds.has(profile.scopeId),
+              )
+            ) {
+              return yield* new IssueAutomationError({
+                operation: "finishConnectorAuth",
+                detail: "此授权无法访问原有规则绑定的禅道产品，未切换连接。",
+              });
             }
           }
 
