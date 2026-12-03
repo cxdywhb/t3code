@@ -406,7 +406,7 @@ describe("DesktopUpdates", () => {
         assert.equal(harness.quitAndInstalls(), 0);
 
         published = "1.2.4";
-        yield* TestClock.adjust("4 hours");
+        yield* TestClock.adjust("1 hour");
 
         assert.equal((yield* updates.getState).downloadedVersion, "1.2.5");
         assert.equal(harness.checkCount(), 2);

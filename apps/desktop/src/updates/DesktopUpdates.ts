@@ -1119,7 +1119,11 @@ export const make = Effect.gen(function* () {
     allowDowngrade = false,
   ) {
     const checked = yield* checkForUpdates(reason, "acquire", allowDowngrade);
-    if (checked && (yield* Ref.get(updateStateRef)).status === "available") {
+    if (
+      checked &&
+      !(yield* Ref.get(lastCheckFailedRef)) &&
+      (yield* Ref.get(updateStateRef)).status === "available"
+    ) {
       yield* downloadAvailableUpdate(false).pipe(Effect.forkIn(scope, { startImmediately: true }));
     }
     return checked;
