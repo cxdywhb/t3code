@@ -8016,6 +8016,52 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect("uses only model and tool progress belonging to the watched task", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const thread = ThreadId.make("thread:progress");
+      const child = ThreadId.make("thread:progress:child");
+      const run = RunId.make("run:progress");
+      const other = RunId.make("run:unrelated");
+      const stamp = (minute: number) => DateTime.formatIso(DateTime.makeUnsafe(minute * 60_000));
+      const latest = () =>
+        store
+          .getLatestRunProgressAt(thread, [run])
+          .pipe(Effect.map((at) => at && DateTime.formatIso(at)));
+      for (const [id, owner, ordinal, metadata] of [
+        [run, thread, 1, {}],
+        [other, thread, 2, {}],
+        ["child-run", child, 1, { delegatedTaskId: "child-task" }],
+        ["other-child-run", child, 2, { delegatedTaskId: "other-task" }],
+      ] as const) {
+        yield* sql`INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+          VALUES (${id}, ${owner}, ${ordinal}, 'codex', 'running', ${stamp(0)}, ${JSON.stringify({ startedAt: stamp(1), ...metadata })})`;
+      }
+      const item = (owner: ThreadId, id: string, type: string, minute: number) =>
+        sql`INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+          VALUES (${"item:" + minute}, ${owner}, ${id}, ${minute}, ${type}, 'running', ${stamp(minute)}, '{}')`;
+      yield* item(thread, run, "command_execution", 10);
+      yield* item(thread, run, "user_input_request", 40);
+      yield* item(thread, run, "system_notice", 41);
+      yield* item(thread, other, "file_change", 42);
+      assert.equal(yield* latest(), stamp(10));
+      yield* sql`INSERT INTO orchestration_v2_projection_messages
+        (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES ('assistant-progress', ${thread}, ${run}, 'assistant', 1, ${stamp(15)}, ${stamp(20)}, '{}')`;
+      assert.equal(yield* latest(), stamp(20));
+      yield* sql`INSERT INTO orchestration_v2_projection_subagents
+        (subagent_id, thread_id, run_id, parent_node_id, provider, child_thread_id, origin, status, updated_at, payload_json)
+        VALUES ('child-task', ${thread}, ${run}, 'root', 'codex', ${child}, 'app_owned', 'running', ${stamp(21)}, '{}')`;
+      yield* item(child, "child-run", "reasoning", 30);
+      yield* item(child, "other-child-run", "command_execution", 43);
+      assert.equal(yield* latest(), stamp(30));
+      assert.isNull(yield* store.getLatestRunProgressAt(child, [run]));
+    }),
+  );
+
   it.effect("dates thread activity by a run event and leaves the rest of the thread alone", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;

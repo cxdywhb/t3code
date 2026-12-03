@@ -24,6 +24,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -1305,5 +1306,177 @@ it.effect(
         expect((yield* Fiber.join(f)).threadId).toBe("f");
         expect(yield* Queue.size(started)).toBe(0);
       }).pipe(Effect.provide(layerTest));
+    }),
+);
+
+it.effect.each([
+  { delivery: "no question", answerStatus: "running" },
+  { delivery: "new turn", answerStatus: "completed" },
+  { delivery: "new turn", answerStatus: "running" },
+  { delivery: "live", answerStatus: "completed" },
+  { delivery: "steered", answerStatus: "completed" },
+] as const)(
+  "a task times out only after 25 minutes without progress outside pending input ($delivery, $answerStatus)",
+  ({ delivery, answerStatus }) =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:input");
+      const threadId = ThreadId.make("thread:input");
+      const runId = RunId.make("run:question");
+      const otherId = RunId.make("run:other");
+      const answerId = RunId.make("run:answer");
+      const minute = 60_000;
+      const run = (
+        id: RunId,
+        ordinal: number,
+        status: OrchestrationV2Run["status"],
+        message: string,
+      ) => ({ id, ordinal, status, userMessageId: MessageId.make(message) }) as OrchestrationV2Run;
+      const runs = [run(runId, 1, "running", "start"), run(otherId, 2, "running", "other")];
+      const request = {
+        id: "question",
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: delivery === "live" ? "live" : "message" },
+        createdAt: DateTime.makeUnsafe(60 * minute),
+        resolvedAt: null,
+      };
+      let runtimeRequests: object[] = [];
+      const messages: object[] = [];
+      const progressAt = new Map<RunId, number>();
+      let sequence = 0;
+      const subscribed = yield* Deferred.make<void>();
+      const notified = yield* Deferred.make<void>();
+      const events = yield* PubSub.unbounded<OrchestrationV2StoredEvent>({ replay: 16 });
+      const notify = (
+        type: "run.updated" | "runtime-request.updated" | "message.updated",
+        payload: object,
+      ) =>
+        PubSub.publish(events, {
+          sequence: ++sequence,
+          event: { type, payload },
+        } as unknown as OrchestrationV2StoredEvent);
+      const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+        Effect.provide(
+          ThreadManagementService.layer.pipe(
+            Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+            Layer.provide(
+              Layer.mock(Orchestrator.OrchestratorV2)({
+                getThreadEventSequence: () => Effect.sync(() => sequence),
+                getLatestRunProgressAt: (_threadId, runIds) =>
+                  Effect.sync(() => {
+                    const latest = Math.max(...runIds.map((id) => progressAt.get(id) ?? 0));
+                    return latest ? DateTime.makeUnsafe(latest) : null;
+                  }),
+                restartContinuationPending: () => Effect.succeed(false),
+                streamStoredEventsFrom: (input) =>
+                  Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
+                    Stream.drain,
+                    Stream.concat(
+                      Stream.fromPubSub(events).pipe(
+                        Stream.filter(
+                          (stored) =>
+                            stored.event.type === input?.eventType &&
+                            stored.sequence > (input?.afterSequence ?? 0),
+                        ),
+                      ),
+                    ),
+                  ),
+                getThreadRecords: () =>
+                  Effect.sync(
+                    () =>
+                      ({
+                        thread: { id: threadId, projectId, deletedAt: null },
+                        runs,
+                        runtimeRequests,
+                        messages,
+                        turnItems: [{ type: "user_input_request", runId, requestId: "question" }],
+                      }) as unknown as OrchestrationV2ThreadProjection,
+                  ),
+              }),
+            ),
+            Layer.provide(ServerSettings.layerTest()),
+            Layer.provide(layerReceiptsTest),
+          ),
+        ),
+      );
+      let notifications = 0;
+      const options = {
+        projectId,
+        threadId,
+        timeoutMs: 25 * minute,
+        onUserInputPending: () =>
+          Effect.sync(() => {
+            notifications++;
+          }).pipe(Effect.andThen(Deferred.succeed(notified, undefined)), Effect.asVoid),
+      };
+      const task = yield* service.waitForThread({ ...options, runId }).pipe(Effect.forkChild);
+      yield* Deferred.await(subscribed);
+      yield* TestClock.adjust("20 minutes");
+      progressAt.set(runId, 20 * minute);
+      yield* TestClock.adjust("20 minutes");
+      expect(task.pollUnsafe()).toBeUndefined();
+      progressAt.set(runId, 40 * minute);
+      yield* TestClock.adjust("20 minutes");
+      expect(task.pollUnsafe()).toBeUndefined();
+      if (delivery === "no question") {
+        progressAt.set(otherId, 60 * minute);
+        yield* TestClock.adjust("4 minutes");
+        expect(task.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust("1 minute");
+        expect(yield* Fiber.join(task)).toMatchObject({ timedOut: true, run: { id: runId } });
+        expect(notifications).toBe(0);
+        return;
+      }
+      runtimeRequests = [request];
+      yield* notify("runtime-request.updated", request);
+      yield* Deferred.await(notified);
+      yield* TestClock.adjust("1 minute");
+      expect(notifications).toBe(1);
+      if (delivery === "new turn") {
+        runs[0] = run(runId, 1, answerStatus === "running" ? "interrupted" : "completed", "start");
+        yield* notify("run.updated", runs[0]);
+      }
+      yield* TestClock.adjust("59 minutes");
+      expect(task.pollUnsafe()).toBeUndefined();
+      expect(notifications).toBe(1);
+      const other = yield* service
+        .waitForThread({ ...options, runId: otherId })
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("25 minutes");
+      expect((yield* Fiber.join(other)).timedOut).toBe(true);
+      expect(notifications).toBe(1);
+      runtimeRequests = [
+        {
+          ...request,
+          status: "resolved",
+          decision: "accept",
+          resolvedAt: DateTime.makeUnsafe(145 * minute),
+        },
+      ];
+      yield* notify("runtime-request.updated", runtimeRequests[0]!);
+      yield* TestClock.adjust("1 minute");
+      expect(task.pollUnsafe()).toBeUndefined();
+      if (delivery === "new turn") {
+        const answer = run(answerId, 3, answerStatus, "async-answer:question");
+        runs.push(answer);
+        yield* notify("run.updated", answer);
+      } else {
+        if (delivery === "steered") {
+          const answer = { id: MessageId.make("async-answer:question"), runId };
+          messages.push(answer);
+          yield* notify("message.updated", answer);
+        }
+        runs[0] = run(runId, 1, answerStatus, "start");
+        yield* notify("run.updated", runs[0]);
+      }
+      progressAt.set(otherId, 146 * minute);
+      yield* TestClock.adjust("3 minutes");
+      if (answerStatus === "running") expect(task.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust("1 minute");
+      expect(task.pollUnsafe()).toBeDefined();
+      expect(yield* Fiber.join(task)).toMatchObject({
+        timedOut: answerStatus === "running",
+        run: { id: delivery === "new turn" ? answerId : runId },
+      });
     }),
 );

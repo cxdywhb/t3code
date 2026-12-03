@@ -64,6 +64,7 @@ import {
   ISSUE_AUTOMATION_COMMENT_INSTRUCTIONS,
   ISSUE_AUTOMATION_COMMENT_MARKER,
 } from "@t3tools/shared/issueAutomationWriteBack";
+import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -115,10 +116,15 @@ import type {
 } from "./plugin/IssuePlatformPlugin.ts";
 import * as PluginRegistry from "./plugin/PluginRegistry.ts";
 
-const THREAD_WAIT_TIMEOUT_MS = 25 * 60 * 1000;
-// Existing task rows store the formatted error as their only timeout marker.
-const MODEL_WAIT_TIMEOUT_DETAIL = "模型执行超时（超过 25 分钟）";
-const MODEL_WAIT_TIMEOUT_MESSAGE = `runModelTurn: ${MODEL_WAIT_TIMEOUT_DETAIL}`;
+const MODEL_INACTIVITY_TIMEOUT_MS = 25 * 60 * 1000;
+const WAIT_FOR_MODEL_RESULT = "waitForModelResult";
+function isModelWaitTimeout(message: string | null) {
+  // Older task rows stored timeouts under the generic runModelTurn operation.
+  return (
+    message === "runModelTurn: 模型执行超时（超过 25 分钟）" ||
+    message?.startsWith(`${WAIT_FOR_MODEL_RESULT}: `) === true
+  );
+}
 const POLL_TICK_INTERVAL = Duration.seconds(30);
 const isIssueAutomationError = Schema.is(IssueAutomationError);
 const encoder = new TextEncoder();
@@ -562,9 +568,10 @@ const make = Effect.gen(function* () {
     Effect.ignore,
   );
 
-  const notifyTaskEnded = Effect.fn("IssueAutomationService.notifyTaskEnded")(function* (
+  const notifyTask = Effect.fn("IssueAutomationService.notifyTask")(function* (
     task: IssueAutomationTask,
     hasConfirmedRepair: boolean,
+    awaitingUserInput = false,
   ) {
     if (!task.profileId) return;
     const profileId = task.profileId;
@@ -583,6 +590,7 @@ const make = Effect.gen(function* () {
     const delivered = yield* sendFeishuTaskNotification(httpClient, getWebhook, task, {
       appDisplayName: config.desktopAppDisplayName ?? T3_APP_BASE_NAME,
       hasConfirmedRepair,
+      awaitingUserInput,
     });
     if (!delivered) {
       yield* repo
@@ -715,6 +723,7 @@ const make = Effect.gen(function* () {
       readonly summary: IssueAutomationMessageSummary;
       readonly existingThreadId?: ThreadId | undefined;
       readonly automaticDiagnosisId?: IssueAutomationTaskId | undefined;
+      readonly onUserInputPending: () => Effect.Effect<void>;
       readonly onStarted: (
         threadId: ThreadId,
         runId: RunId,
@@ -787,6 +796,7 @@ const make = Effect.gen(function* () {
         projectId: input.projectId,
         threadId,
         runId,
+        onUserInputPending: input.onUserInputPending,
         ...(input.existingThreadId === undefined ? {} : { messageId }),
       });
     },
@@ -798,27 +808,33 @@ const make = Effect.gen(function* () {
       readonly threadId: ThreadId;
       readonly runId: RunId;
       readonly messageId?: MessageId;
-      readonly requireCompleted?: boolean;
+      readonly onUserInputPending: () => Effect.Effect<void>;
     }) {
       const { threadId, runId } = input;
       const waited = yield* threadManagement.waitForThread({
         projectId: input.projectId,
         threadId,
         runId,
-        timeoutMs: THREAD_WAIT_TIMEOUT_MS,
+        timeoutMs: MODEL_INACTIVITY_TIMEOUT_MS,
+        onUserInputPending: input.onUserInputPending,
         untilDelegatedWorkSettled: true,
       });
 
       const projection = yield* threadManagement.getThreadProjection(threadId);
+      const source = projection.runs.find((run) => run.id === runId);
+      const progress = source
+        ? ThreadManagementService.userInputProgress(projection, source)
+        : undefined;
+      const taskRunIds = progress?.runIds ?? new Set([runId]);
       const result = waited.resultRun;
       const resultMessage = projection.messages.find(
         (message) => message.id === result?.userMessageId,
       );
       const terminalRun =
         result &&
-        (input.messageId === undefined ||
+        ((input.messageId === undefined && !progress?.questions.length) ||
           result.userMessageId === input.messageId ||
-          (input.requireCompleted && result.restartContinuationOfRunId === runId) ||
+          taskRunIds.has(result.id) ||
           resultMessage?.delegatedCompletion?.parentRunId === runId)
           ? result
           : waited.run;
@@ -827,23 +843,19 @@ const make = Effect.gen(function* () {
       );
       const latestText = assistantMessages.at(-1)?.text.trim() ?? "";
 
+      const providerFailure = latestRootProviderFailure(terminalRun ?? null, projection.turnItems);
       if (waited.timedOut) {
+        const timeout = `连续 ${MODEL_INACTIVITY_TIMEOUT_MS / 60_000} 分钟未检测到任务进展`;
         return yield* new IssueAutomationError({
-          operation: "runModelTurn",
-          detail: MODEL_WAIT_TIMEOUT_DETAIL,
+          operation: WAIT_FOR_MODEL_RESULT,
+          detail: providerFailure ? `${timeout}，会话报错：${providerFailure.message}` : timeout,
         });
       }
-      if (
-        (input.requireCompleted && terminalRun?.status !== "completed") ||
-        (terminalRun &&
-          (terminalRun.status === "failed" ||
-            terminalRun.status === "cancelled" ||
-            terminalRun.status === "interrupted") &&
-          latestText.length === 0)
-      ) {
+      if (providerFailure !== null || terminalRun?.status !== "completed") {
         return yield* new IssueAutomationError({
           operation: "runModelTurn",
-          detail: `模型会话以状态 ${terminalRun?.status ?? "unknown"} 结束`,
+          detail:
+            providerFailure?.message ?? `模型会话以状态 ${terminalRun?.status ?? "unknown"} 结束`,
         });
       }
       return {
@@ -851,14 +863,13 @@ const make = Effect.gen(function* () {
         worktreePath: projection.thread.worktreePath,
         branch: projection.thread.branch,
         reportText: latestText || "（模型已完成运行，请点击关联会话查看详细操作记录）",
-        hasConfirmedChanges:
-          terminalRun?.status === "completed" &&
-          projection.checkpoints.some(
-            (checkpoint) =>
-              checkpoint.runId === terminalRun.id &&
-              checkpoint.status === "ready" &&
-              (checkpoint.filesTotal?.count ?? checkpoint.files.length) > 0,
-          ),
+        hasConfirmedChanges: projection.checkpoints.some(
+          (checkpoint) =>
+            (checkpoint.runId === terminalRun.id ||
+              (checkpoint.runId !== null && taskRunIds.has(checkpoint.runId))) &&
+            checkpoint.status === "ready" &&
+            (checkpoint.filesTotal?.count ?? checkpoint.files.length) > 0,
+        ),
       };
     },
   );
@@ -1021,6 +1032,7 @@ const make = Effect.gen(function* () {
     );
 
     let current = initialTask;
+    const onUserInputPending = () => notifyTask(current, false, true);
     const recordPrimaryRun = Effect.fn("IssueAutomationService.recordPrimaryRun")(function* (
       threadId: ThreadId,
       runId: RunId,
@@ -1043,7 +1055,10 @@ const make = Effect.gen(function* () {
             if (!resumed) return current;
             current = resumed.task;
             if (resumed.run) {
-              const result = yield* collectModelResult({ ...resumed.run, requireCompleted: true });
+              const result = yield* collectModelResult({
+                ...resumed.run,
+                onUserInputPending,
+              });
               const connector = yield* getConnector(current.connectorId).pipe(
                 Effect.orElseSucceed(() => undefined),
               );
@@ -1230,6 +1245,7 @@ const make = Effect.gen(function* () {
               summary,
               existingThreadId: retry?.threadId ?? undefined,
               automaticDiagnosisId,
+              onUserInputPending,
               onStarted: recordPrimaryRun,
             }),
           );
@@ -1240,7 +1256,7 @@ const make = Effect.gen(function* () {
             models.fallbackModel !== null &&
             !(
               isIssueAutomationError(primaryOutcome.failure) &&
-              primaryOutcome.failure.message === MODEL_WAIT_TIMEOUT_MESSAGE
+              primaryOutcome.failure.operation === WAIT_FOR_MODEL_RESULT
             )
           ) {
             const fallbackLabel = formatModelLabel(models.fallbackModel);
@@ -1280,6 +1296,7 @@ const make = Effect.gen(function* () {
                 summary,
                 existingThreadId: retry?.threadId ?? undefined,
                 automaticDiagnosisId,
+                onUserInputPending,
                 onStarted: recordPrimaryRun,
               }),
             );
@@ -1355,6 +1372,7 @@ const make = Effect.gen(function* () {
                   diagnosisReport: solved.reportText,
                 }),
                 summary: { ...summary, mode: "review" },
+                onUserInputPending,
                 onStarted: recordReviewRun,
               }),
             );
@@ -1499,7 +1517,7 @@ const make = Effect.gen(function* () {
       ),
     );
     if (Option.isSome(finishedTask) && isTerminalStage(finishedTask.value.stage)) {
-      yield* notifyTaskEnded(finishedTask.value, hasConfirmedRepair);
+      yield* notifyTask(finishedTask.value, hasConfirmedRepair);
     }
   });
 
@@ -1654,8 +1672,7 @@ const make = Effect.gen(function* () {
       const blocksPoll = (task: IssueAutomationTask) => {
         if (blocksNewTask(task)) return true;
         const sameVersion = task.remoteUpdatedMarker === item.updatedAt;
-        if (task.stage === "failed")
-          return sameVersion && task.lastError === MODEL_WAIT_TIMEOUT_MESSAGE;
+        if (task.stage === "failed") return sameVersion && isModelWaitTimeout(task.lastError);
         return (
           (task.stage === "completed" || task.stage === "needs_human") &&
           (sameVersion || task.commentSyncedAt !== null)
@@ -2544,10 +2561,7 @@ const make = Effect.gen(function* () {
           ? undefined
           : continuationMessageId(resumableTaskId, source.id);
       const accepted = projection.runs.find((run) => run.userMessageId === resumeMessageId);
-      const run =
-        resumableTaskId === undefined
-          ? source
-          : ThreadManagementService.latestRestartContinuation(projection.runs, accepted ?? source);
+      const run = ThreadManagementService.userInputProgress(projection, accepted ?? source).run;
       const runId = run.id;
       const commandId = CommandId.make(`issue-automation-cancel:${NodeCrypto.randomUUID()}`);
       const reason = "Cancelled from Issue Automation workbench";

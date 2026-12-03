@@ -14,6 +14,7 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  TurnItemId,
   type IssueAutomationSaveProfileInput,
   type IssueAutomationConnector,
   IssueAutomationTaskId,
@@ -187,6 +188,8 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     const runWaiting = yield* Deferred.make<void>();
     const stopRequested = yield* Deferred.make<void>();
     const confirmStop = yield* Deferred.make<void>();
+    const repairWaiting = yield* Deferred.make<void>();
+    const answerRepair = yield* Deferred.make<void>();
     const pauseRunWaiting = yield* Deferred.make<void>();
     const pauseRequested = yield* Deferred.make<void>();
     const confirmPause = yield* Deferred.make<void>();
@@ -216,6 +219,8 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     const repairThreadId = ThreadId.make("thread:repair-2849");
     const repairRunId = RunId.make("run:repair-2849");
     const timeoutRunId = RunId.make("run:issue-2846:timeout");
+    let failedModelRun: OrchestrationV2Run | undefined;
+    const providerError = "Selected model is at capacity. Please try a different model.";
     let repairMessageId = MessageId.make("repair-message");
     let repairBranch = "";
     const at = DateTime.makeUnsafe("2026-11-24T00:00:00Z");
@@ -299,6 +304,33 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     ].join("\n");
     const projection = () => ({
       ...baseProjection,
+      turnItems: failedModelRun
+        ? [
+            {
+              type: "error" as const,
+              id: TurnItemId.make("capacity-error"),
+              runId: failedModelRun.id,
+              threadId,
+              nodeId: failedModelRun.rootNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "failed" as const,
+              title: null,
+              startedAt: at,
+              completedAt: at,
+              updatedAt: at,
+              failure: {
+                class: "unknown" as const,
+                message: providerError,
+                code: null,
+                retryable: null,
+              },
+            },
+          ]
+        : [],
       thread: oldPermissions
         ? { ...baseProjection.thread, runtimeMode: "full-access" as const }
         : baseProjection.thread,
@@ -477,6 +509,21 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({
         launch: (input) => {
           if (input.initialMessage) startedMessages.push(input.initialMessage);
+          if (
+            input.initialMessage?.context?.issueAutomation?.issueKey === "#2846" &&
+            input.workspaceStrategy?.type === "worktree"
+          ) {
+            failedModelRun = makeRun(
+              RunId.make("capacity-failure"),
+              input.initialMessage.messageId!,
+              "failed",
+            );
+            return Effect.succeed({
+              threadId,
+              projection: { ...projection(), runs: [failedModelRun] },
+              resumed: false,
+            });
+          }
           if (input.initialMessage?.context?.issueAutomation?.issueKey === "#2846") {
             const run = makeRun(timeoutRunId, input.initialMessage.messageId!, "running");
             return Effect.succeed({
@@ -521,7 +568,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       }),
       Layer.mock(ThreadManagementService.ThreadManagementService)({
         getThreadProjection: (id) =>
-          Effect.sync(id === repairThreadId ? repairProjection : projection),
+          Effect.sync(() => (id === repairThreadId ? repairProjection() : projection())),
         interruptThread: (input) =>
           Effect.gen(function* () {
             expect(input).toMatchObject({ threadId, runId: oldRunId });
@@ -534,9 +581,14 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           }),
         waitForThread: (input) =>
           Effect.gen(function* () {
+            if (failedModelRun && input.runId === failedModelRun.id)
+              return { threadId, run: failedModelRun, timedOut: false };
             if (input.runId === timeoutRunId) return { threadId, run: null, timedOut: true };
             if (input.threadId === repairThreadId) {
               expect(input.runId).toBe(repairRunId);
+              yield* input.onUserInputPending!();
+              yield* Deferred.succeed(repairWaiting, undefined);
+              yield* Deferred.await(answerRepair);
               return { threadId: repairThreadId, run: repairRun(), timedOut: false };
             }
             expect(input.threadId).toBe(threadId);
@@ -725,10 +777,14 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
 
       expect(afterPoll.tasks[0]).toMatchObject({
         stage: "failed",
-        lastError: "runModelTurn: 模型执行超时（超过 25 分钟）",
+        lastError: "waitForModelResult: 连续 25 分钟未检测到任务进展",
       });
       const pollAgain = service.triggerPoll({ profileId: rule.id });
       expect((yield* pollAgain).enqueuedCount).toBe(0);
+      yield* repository.upsertTask({
+        ...afterPoll.tasks[0]!,
+        lastError: "runModelTurn: 模型执行超时（超过 25 分钟）",
+      });
       expect((yield* pollAgain).enqueuedCount).toBe(0);
       expect(startedMessages).toHaveLength(1);
       detail = { ...detail, updatedAt: "2026-11-25T00:00:00.000Z" };
@@ -785,6 +841,23 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           },
         },
       ]);
+
+      const repairFailure = yield* service.analyzeIssues({
+        connectorId: connector.id,
+        scopeId: scope.id,
+        scopeName: scope.name,
+        issueKeys: [detail.key],
+        overridePolicy: { ...input.policy, actionMode: "fix_worktree_review" },
+      });
+      const failedRepairId = repairFailure.tasks[0]!.id;
+      const failed = yield* whenSettled(failedRepairId);
+      expect(failed.tasks.find((task) => task.id === failedRepairId)?.lastError).toContain(
+        providerError,
+      );
+      expect(JSON.stringify(outbound.at(-1)?.body)).toContain(
+        `任务状态：修复任务失败：${providerError}`,
+      );
+      outbound.pop();
 
       const rejectedId = yield* run("2848");
       const afterRejection = yield* whenSettled(rejectedId);
@@ -873,6 +946,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         issueKeys: ["2849"],
         repairFromTaskId: restarted.id,
       };
+      yield* service.saveProfile({ ...enable, policy: diagnosticPolicy });
       const repair = (yield* service.analyzeIssues(repairInput)).tasks[0]!;
       expect(repair).toMatchObject({
         issueKey: "2849",
@@ -880,9 +954,20 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         repairOfTaskId: restarted.id,
       });
       expect((yield* Effect.result(service.analyzeIssues(repairInput)))._tag).toBe("Failure");
+      yield* Deferred.await(repairWaiting);
+      expect(yield* repository.getTask(repair.id)).toMatchObject({
+        stage: "diagnosing",
+        completedAt: null,
+        primaryThreadId: repairThreadId,
+      });
+      expect(JSON.stringify(outbound.at(-1)?.body)).toContain("任务状态：修复任务待输入");
+      expect(writeBacks).toEqual([]);
+      yield* Deferred.succeed(answerRepair, undefined);
       const reviewed = yield* whenSettled(repair.id);
       const repairPrompt = startedMessages.find(
-        (message) => message.context?.issueAutomation?.mode === "repair",
+        (message) =>
+          message.context?.issueAutomation?.mode === "repair" &&
+          message.context.issueAutomation.issueKey === "#2849",
       )?.text;
       expect(repairPrompt).toContain("New diagnosis");
       expect(repairPrompt).not.toContain("请先定位根本原因");
@@ -1029,35 +1114,75 @@ it.effect.each([
     actionMode: "diagnose_only",
     stage: "completed",
     hasConfirmedRepair: false,
+    lastError: null,
     expectedStatus: "诊断完成",
   },
   {
     actionMode: "fix_worktree_review",
     stage: "completed",
     hasConfirmedRepair: true,
+    lastError: null,
     expectedStatus: "修复完成",
   },
   {
     actionMode: "auto_resolve",
     stage: "completed",
     hasConfirmedRepair: false,
+    lastError: null,
     expectedStatus: "修复任务结束，待确认",
+  },
+  {
+    actionMode: "auto_resolve",
+    stage: "diagnosing",
+    hasConfirmedRepair: false,
+    lastError: null,
+    expectedStatus: "修复任务待输入",
   },
   {
     actionMode: "fix_worktree_review",
     stage: "needs_human",
     hasConfirmedRepair: true,
+    lastError: null,
     expectedStatus: "修复待人工复核",
   },
   {
     actionMode: "auto_resolve",
     stage: "failed",
     hasConfirmedRepair: false,
+    lastError: null,
     expectedStatus: "修复任务失败",
+  },
+  {
+    actionMode: "fix_worktree_review",
+    stage: "failed",
+    hasConfirmedRepair: false,
+    lastError: "waitForModelResult: 连续 25 分钟未检测到任务进展",
+    expectedStatus: "修复任务失败：连续 25 分钟未检测到任务进展",
+  },
+  {
+    actionMode: "auto_resolve",
+    stage: "failed",
+    hasConfirmedRepair: false,
+    lastError: "runModelTurn: 模型会话以状态 interrupted 结束",
+    expectedStatus: "修复任务失败：模型会话以状态 interrupted 结束",
+  },
+  {
+    actionMode: "fix_worktree_review",
+    stage: "failed",
+    hasConfirmedRepair: false,
+    lastError: "未检测到本次修复产生的代码变更",
+    expectedStatus: "修复任务失败：未检测到本次修复产生的代码变更",
+  },
+  {
+    actionMode: "auto_resolve",
+    stage: "failed",
+    hasConfirmedRepair: false,
+    lastError: "Error: 请求被拒绝 (HTTP 403), token=example-secret\n    at provider",
+    expectedStatus: "修复任务失败：请求被拒绝 (HTTP 403), token=[REDACTED]",
   },
 ] as const)(
   "formats the Feishu result for $actionMode / $stage / repair evidence $hasConfirmedRepair",
-  ({ actionMode, stage, hasConfirmedRepair, expectedStatus }) =>
+  ({ actionMode, stage, hasConfirmedRepair, lastError, expectedStatus }) =>
     Effect.gen(function* () {
       const http = yield* HttpClient.HttpClient;
       const sent = yield* sendFeishuTaskNotification(
@@ -1067,6 +1192,7 @@ it.effect.each([
           platform: IssueAutomationPlatformKind.make("zentao"),
           stage,
           actionMode,
+          lastError,
           displayKey: "#2846",
           issueTitle: "Pairing screen stays blank",
           issueUrl: "https://zentao.example.com/bug-view-2846.html",
@@ -1074,7 +1200,11 @@ it.effect.each([
           scopeName: "Example App",
           assignee: null,
         },
-        { appDisplayName: "Example T3 (Dev)", hasConfirmedRepair },
+        {
+          appDisplayName: "Example T3 (Dev)",
+          hasConfirmedRepair,
+          awaitingUserInput: stage === "diagnosing",
+        },
       ).pipe(
         Effect.provideService(FetchHttpClient.Fetch, async (_url, init) => {
           const payload = JSON.parse(String(init?.body));

@@ -203,6 +203,8 @@ export interface ThreadManagementWaitInput {
    * its agent waits to be woken, and submit it from a later turn.
    */
   readonly untilOutput?: boolean;
+  /** Use a run-scoped inactivity timeout and pause it while waiting for user input. */
+  readonly onUserInputPending?: () => Effect.Effect<void>;
 }
 
 export interface ThreadManagementWaitResult {
@@ -602,7 +604,7 @@ export function latestRun(
   return projection.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
 }
 
-export function latestRestartContinuation(
+function latestRestartContinuation(
   runs: ReadonlyArray<OrchestrationV2Run>,
   run: OrchestrationV2Run,
 ): OrchestrationV2Run {
@@ -613,6 +615,64 @@ export function latestRestartContinuation(
     current = next;
   }
   return current;
+}
+
+export function userInputProgress(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "runs" | "runtimeRequests" | "turnItems" | "messages"
+  >,
+  source: OrchestrationV2Run,
+) {
+  const { runs, runtimeRequests, turnItems, messages } = projection;
+  const knownRuns = new Set(runs.map((run) => run.id));
+  const answerRuns = new Map(runs.map((run) => [run.userMessageId, run.id]));
+  for (const message of messages) {
+    if (message.runId !== null) answerRuns.set(message.id, message.runId);
+  }
+  const requestRuns = new Map(
+    turnItems
+      .filter((item) => item.type === "user_input_request")
+      .map((item) => [item.requestId, item.runId]),
+  );
+  const questionsByRun = Map.groupBy(
+    runtimeRequests.filter((request) => request.kind === "user_input"),
+    (request) => requestRuns.get(request.id),
+  );
+  const restarts = Map.groupBy(runs, (run) => run.restartContinuationOfRunId);
+  const deliveries = Map.groupBy(
+    messages.filter((m) => m.delegatedCompletion),
+    (m) => m.delegatedCompletion?.parentRunId,
+  );
+  const runIds = new Set([source.id]);
+  const questions = [];
+  let awaitingDispatch = false;
+  // Set iteration follows newly discovered runs, including questions asked after an earlier answer.
+  for (const id of runIds) {
+    for (const run of restarts.get(id) ?? []) runIds.add(run.id);
+    for (const message of deliveries.get(id) ?? []) {
+      if (message.runId) runIds.add(message.runId);
+    }
+    for (const request of questionsByRun.get(id) ?? []) {
+      questions.push(request);
+      if (
+        request.status !== "resolved" ||
+        request.responseCapability.type !== "message" ||
+        request.decision === "cancel" ||
+        request.decision === "decline"
+      )
+        continue;
+      const answerRun = answerRuns.get(MessageId.make(`async-answer:${request.id}`));
+      if (answerRun && knownRuns.has(answerRun)) runIds.add(answerRun);
+      else awaitingDispatch = true;
+    }
+  }
+  return {
+    run: latestRun({ runs: runs.filter((run) => runIds.has(run.id)) }) ?? source,
+    runIds,
+    questions,
+    awaitingDispatch,
+  };
 }
 
 export function latestActiveRun(
@@ -1139,12 +1199,15 @@ const make = Effect.gen(function* () {
     // A restart cuts a run and continues it as a new run. Follow that chain,
     // so a cut run is not the answer while its continuation is pending.
     // Runs per matching event and is already covered by the waitForThread span.
-    const outcome = Effect.fnUntraced(function* (runs: ReadonlyArray<OrchestrationV2Run>) {
-      const current = runs.find((candidate) => candidate.id === selectedRun.id);
+    const outcome = Effect.fnUntraced(function* (
+      runs: ReadonlyArray<OrchestrationV2Run>,
+      runId: RunId,
+    ) {
+      const current = runs.find((candidate) => candidate.id === runId);
       if (current === undefined) {
         return yield* new ThreadManagementRunNotFoundError({
           threadId: input.threadId,
-          runId: selectedRun.id,
+          runId,
         });
       }
       const run = latestRestartContinuation(runs, current);
@@ -1180,8 +1243,9 @@ const make = Effect.gen(function* () {
     });
     const evaluate = Effect.fn("orchestrationV2.threadManagement.evaluate")(function* (
       runs: ReadonlyArray<OrchestrationV2Run>,
+      runId = selectedRun.id,
     ) {
-      const current = yield* outcome(runs);
+      const current = yield* outcome(runs, runId);
       if (!current.settled || !untilDelegatedWorkSettled) {
         return { ...current, resultRun: undefined };
       }
@@ -1194,46 +1258,150 @@ const make = Effect.gen(function* () {
       timedOut: !current.settled,
       ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
     });
+    const changes = (
+      sequence: number,
+      pending: boolean,
+      run: OrchestrationV2Run,
+      awaitingDispatch = false,
+    ) =>
+      Stream.merge(
+        Stream.mergeAll(
+          (
+            [
+              "run.updated",
+              "thread.deleted",
+              ...(input.onUserInputPending ? (["runtime-request.updated"] as const) : []),
+              ...(awaitingDispatch ? (["message.updated"] as const) : []),
+              ...(input.untilOutput === true ? (["run.output-submitted"] as const) : []),
+              // What delegated work reads besides runs: tasks and their
+              // deliveries, and a provider thread's background tasks.
+              ...(untilDelegatedWorkSettled
+                ? (["subagent.updated", "provider-thread.updated"] as const)
+                : []),
+            ] as const
+          ).map((eventType) =>
+            orchestrator.streamStoredEventsFrom({
+              threadId: input.threadId,
+              afterSequence: sequence,
+              eventType,
+            }),
+          ),
+          { concurrency: "unbounded" },
+        ).pipe(
+          Stream.mapError(loadError),
+          Stream.filter(
+            (stored) =>
+              (stored.event.type !== "message.updated" ||
+                stored.event.payload.id.startsWith("async-answer:")) &&
+              (input.onUserInputPending !== undefined ||
+                untilDelegatedWorkSettled ||
+                stored.event.type !== "run.updated" ||
+                stored.event.payload.id === selectedRun.id ||
+                stored.event.payload.restartContinuationOfRunId !== undefined),
+          ),
+        ),
+        pending ? Stream.fromEffect(orchestrator.awaitRestartContinuation(run)) : Stream.empty,
+      );
+
+    if (input.onUserInputPending) {
+      let lastProgressAt = yield* Clock.currentTimeMillis;
+      let sequence = afterSequence;
+      let wasPending = false;
+      while (true) {
+        const records = yield* getProjectThreadRecords(
+          input,
+          ["runs", "turnItems", "runtimeRequests"],
+          {
+            turnItemTypes: ["user_input_request"],
+          },
+        );
+        const answerIds = records.runtimeRequests
+          .filter(
+            (request) =>
+              request.kind === "user_input" &&
+              request.status === "resolved" &&
+              request.responseCapability.type === "message",
+          )
+          .map((request) => MessageId.make(`async-answer:${request.id}`));
+        const messages = answerIds.length
+          ? (yield* getProjectThreadRecords(input, ["messages"], { messageIds: answerIds }))
+              .messages
+          : [];
+        const deliveries =
+          untilDelegatedWorkSettled && records.runs.length > 1
+            ? (yield* getProjectThreadRecords(input, ["messages"], {
+                delegatedTaskMessagesOnly: true,
+              })).messages
+            : [];
+        const progress = userInputProgress(
+          { ...records, messages: [...deliveries, ...messages] },
+          selectedRun,
+        );
+        const current = yield* evaluate(records.runs, progress.run.id);
+        const pending = progress.questions.some((request) => request.status === "pending");
+        if (!pending && !progress.awaitingDispatch && current.settled)
+          return settledResult(current);
+        if (pending && !wasPending) yield* input.onUserInputPending();
+        wasPending = pending;
+
+        const wake = changes(
+          sequence,
+          current.pending,
+          current.run,
+          progress.awaitingDispatch,
+        ).pipe(Stream.runHead);
+        if (pending) {
+          yield* wake;
+        } else {
+          const now = yield* Clock.currentTimeMillis;
+          const remainingSince = (at: number) => {
+            let coveredUntil = at;
+            let pausedMs = 0;
+            for (const question of progress.questions.toSorted(
+              (a, b) => DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt),
+            )) {
+              if (!question.resolvedAt) continue;
+              const from = Math.max(coveredUntil, DateTime.toEpochMillis(question.createdAt));
+              const to = Math.min(now, DateTime.toEpochMillis(question.resolvedAt));
+              pausedMs += Math.max(0, to - from);
+              coveredUntil = Math.max(coveredUntil, to);
+            }
+            return input.timeoutMs - (now - at - pausedMs);
+          };
+          let remaining = remainingSince(lastProgressAt);
+          if (remaining <= 0) {
+            // Read progress at the deadline so streamed output never causes a read per token.
+            const latest = yield* orchestrator
+              .getLatestRunProgressAt(input.threadId, [...progress.runIds])
+              .pipe(Effect.mapError(loadError));
+            if (latest)
+              lastProgressAt = Math.max(
+                lastProgressAt,
+                Math.min(now, DateTime.toEpochMillis(latest)),
+              );
+            remaining = remainingSince(lastProgressAt);
+            if (remaining <= 0) {
+              // A question or completion may have arrived during the progress read.
+              const latestSequence = yield* orchestrator
+                .getThreadEventSequence(input.threadId)
+                .pipe(Effect.mapError(loadError));
+              if (latestSequence === sequence)
+                return { threadId: input.threadId, run: current.run, timedOut: true };
+              sequence = latestSequence;
+              continue;
+            }
+          }
+          yield* wake.pipe(Effect.timeoutOption(Duration.millis(remaining)));
+        }
+        // Capture the cursor before the next read so changes during the read replay.
+        sequence = yield* orchestrator
+          .getThreadEventSequence(input.threadId)
+          .pipe(Effect.mapError(loadError));
+      }
+    }
     const initial = yield* evaluate(target.runs);
     if (initial.settled) return settledResult(initial);
-
-    // A declined continuation records no event, so its effect settling wakes
-    // the wait too.
-    const wait = Stream.merge(
-      Stream.mergeAll(
-        (
-          [
-            "run.updated",
-            "thread.deleted",
-            ...(input.untilOutput === true ? (["run.output-submitted"] as const) : []),
-            // What delegated work reads besides runs: tasks and their
-            // deliveries, and a provider thread's background tasks.
-            ...(untilDelegatedWorkSettled
-              ? (["subagent.updated", "provider-thread.updated"] as const)
-              : []),
-          ] as const
-        ).map((eventType) =>
-          orchestrator.streamStoredEventsFrom({
-            threadId: input.threadId,
-            afterSequence,
-            eventType,
-          }),
-        ),
-        { concurrency: "unbounded" },
-      ).pipe(
-        Stream.mapError(loadError),
-        Stream.filter(
-          (stored) =>
-            untilDelegatedWorkSettled ||
-            stored.event.type !== "run.updated" ||
-            stored.event.payload.id === selectedRun.id ||
-            stored.event.payload.restartContinuationOfRunId !== undefined,
-        ),
-      ),
-      initial.pending
-        ? Stream.fromEffect(orchestrator.awaitRestartContinuation(initial.run))
-        : Stream.empty,
-    ).pipe(
+    const wait = changes(afterSequence, initial.pending, initial.run).pipe(
       Stream.mapEffect(() =>
         getProjectThreadRecords(input, ["runs"]).pipe(
           Effect.flatMap((current) => evaluate(current.runs)),
