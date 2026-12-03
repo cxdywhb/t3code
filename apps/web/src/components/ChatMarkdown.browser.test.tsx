@@ -643,7 +643,7 @@ describe("ChatMarkdown workspace file opens", () => {
     await act(async () => other!.click());
     await act(async () => resolvePending(result));
 
-    expect(openFile).toHaveBeenCalledExactlyOnceWith(threadRef, "/elsewhere/b.md", 9);
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(threadRef, "/elsewhere/b.md", 9, true);
     expect(workspaceSearch).toHaveBeenCalledOnce();
   });
 
@@ -664,6 +664,7 @@ describe("ChatMarkdown workspace file opens", () => {
         scratchThread,
         "/repo-a/packages/state/filesystem.ts",
         undefined,
+        false,
       ),
     );
   });
@@ -776,7 +777,12 @@ describe("ChatMarkdown skill chips", () => {
     await expect.element(page.getByText("Reviews the current branch.")).toBeVisible();
     await userEvent.click(page.getByRole("button", { name: "View instructions" }));
 
-    expect(openFile).toHaveBeenCalledExactlyOnceWith(threadRef, "/skills/review/SKILL.md");
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(
+      threadRef,
+      "/skills/review/SKILL.md",
+      undefined,
+      true,
+    );
     await expect.element(page.getByText("Reviews the current branch.")).not.toBeInTheDocument();
   });
 

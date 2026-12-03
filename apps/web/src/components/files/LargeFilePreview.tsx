@@ -80,6 +80,8 @@ function MarkdownText(
 ) {
   return (
     <ChunkedMarkdown
+      key={props.revealRequestId}
+      revealLine={props.revealLine}
       {...useFullFileMarkdown(props.src, props.file.text)}
       loading={!props.file.done}
       cwd={props.markdownCwd}

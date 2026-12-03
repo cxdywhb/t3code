@@ -1,6 +1,6 @@
 import { expect } from "e2e";
 
-import { test, WEB } from "./t3.ts";
+import { test, waitForReplayModel, WEB } from "./t3.ts";
 
 test(
   "A Markdown preview uses the first reference destination",
@@ -12,6 +12,7 @@ test(
       "Background for this release. ".repeat(180) +
       "\n\n## Appendix\n\n[release]: https://example.com/previous\n";
     const project = await t3.project("documentation", { "release.md": markdown });
+    await waitForReplayModel(app.baseUrl!);
     const thread = await t3.thread({
       project,
       title: "Release",
@@ -19,9 +20,8 @@ test(
     });
     await t3.open(thread);
 
-    await screen.getByRole("button", /^Agent See/).tap();
+    await screen.getByRole("button", /See :codex-file-citation/).tap();
     await screen.getByRole("link", /^release\.md/).tap();
-    await screen.getByRole("button", "Show rendered markdown").tap();
     const link = screen.getByRole("link", "Release notes");
     await link.waitFor();
     await app.screenshot("first-reference");

@@ -6,6 +6,8 @@ import { normalizeMarkdownFragmentId } from "~/components/chat/markdownFragments
 import { Spinner } from "~/components/ui/spinner";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";
 import { FileMarkdownPreview } from "./FileMarkdownPreview";
+import { parseMarkdownWithMath } from "@t3tools/shared/markdownMath";
+import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
 import { createPositionMemory, previewPositionKey } from "./previewPosition";
 import {
@@ -60,8 +62,26 @@ function findScopedFragmentTarget(
   return null;
 }
 
+// Words supplies offsets for inline links and list items, but not headings, paragraphs or table rows.
+function citedMarkdownBlock(root: HTMLElement, text: string, line: number): Element {
+  if (text.length > LARGE_MARKDOWN_CHUNK_MAX_CHARS) return root;
+  const blocks = parseMarkdownWithMath(maskMarkdownFrontmatter(text)).children.filter(
+    (node) => node.type !== "definition" && node.type !== "footnoteDefinition",
+  );
+  const index = blocks.findIndex((node) => (node.position?.end.line ?? 0) >= line);
+  const block = blocks[index];
+  const element = root.querySelector(".chat-markdown")?.children[index];
+  if (!element || !block) return root;
+  if (block.type === "table") {
+    const row = block.children.findIndex((node) => (node.position?.end.line ?? 0) >= line);
+    return element.querySelectorAll("tr")[row] ?? element;
+  }
+  return element;
+}
+
 /** Renders Markdown pieces in a virtualized list; task offsets are file offsets. */
 export function ChunkedMarkdown(props: {
+  readonly revealLine?: number | null;
   readonly chunks: readonly MarkdownChunk[];
   /** Link definitions from the whole file, so references resolve across pieces. */
   readonly definitions: string;
@@ -81,8 +101,16 @@ export function ChunkedMarkdown(props: {
   const items: ChunkItem[] = [];
   let start = 0;
   let lines = 0;
+  let revealChunk: { index: number; line: number } | undefined;
   for (const [index, chunk] of chunks.entries()) {
     items.push({ kind: "chunk", index, start, chunk });
+    if (
+      props.revealLine &&
+      props.revealLine > lines &&
+      (props.revealLine <= lines + chunk.lines || (!props.loading && index === chunks.length - 1))
+    ) {
+      revealChunk = { index, line: Math.min(props.revealLine - lines, chunk.lines) };
+    }
     lines += chunk.lines;
     start += chunk.text.length + 1;
   }
@@ -99,7 +127,13 @@ export function ChunkedMarkdown(props: {
     props.cwd,
     props.relativePath,
   );
-  const saved = savedPositions.get(positionKey);
+  const saved = props.revealLine ? undefined : savedPositions.get(positionKey);
+  const initialScrollIndex = revealChunk
+    ? { index: revealChunk.index }
+    : saved && {
+        index: Math.min(saved.index, Math.max(items.length - 1, 0)),
+        viewOffset: saved.viewOffset,
+      };
   // The list applies its initial index once, so wait for the saved chunk to stream in.
   const awaitingSaved = props.loading && saved !== undefined && saved.index >= items.length;
   const spinner = (
@@ -107,7 +141,7 @@ export function ChunkedMarkdown(props: {
       <Spinner size="md" tone="muted" />
     </div>
   );
-  if (awaitingSaved) return spinner;
+  if (awaitingSaved || (props.loading && props.revealLine && !revealChunk)) return spinner;
 
   const handleFragmentClickCapture = (event: ReactMouseEvent<HTMLDivElement>) => {
     // Without shared footnotes each piece keeps its own section, which ChatMarkdown resolves.
@@ -215,7 +249,7 @@ export function ChunkedMarkdown(props: {
         ref={containerRef}
         // Clicking the text focuses the preview, so Select All stays inside it.
         tabIndex={-1}
-        className="flex min-h-0 flex-1 flex-col outline-none"
+        className="flex min-h-0 flex-1 flex-col outline-none [&_[data-file-link-reveal]]:bg-accent"
         onClickCapture={handleFragmentClickCapture}
         onKeyDown={selectRenderedContentOnSelectAll}
         onCopy={(event) => {
@@ -244,12 +278,18 @@ export function ChunkedMarkdown(props: {
           key={positionKey}
           ref={listRef}
           data={items}
-          {...(saved && {
-            initialScrollIndex: {
-              index: Math.min(saved.index, Math.max(items.length - 1, 0)),
-              viewOffset: saved.viewOffset,
-            },
-          })}
+          {...(initialScrollIndex && { initialScrollIndex })}
+          onLoad={() => {
+            if (!revealChunk) return;
+            const root = containerRef.current?.querySelector<HTMLElement>(
+              `[data-preview-chunk="${revealChunk.index}"]`,
+            );
+            if (!root) return;
+            const chunk = chunks[revealChunk.index]!;
+            const target = citedMarkdownBlock(root, chunk.text, revealChunk.line);
+            target.setAttribute("data-file-link-reveal", "");
+            target.scrollIntoView({ block: "center" });
+          }}
           onScroll={() => {
             const list = listRef.current?.getState();
             if (!list) return;

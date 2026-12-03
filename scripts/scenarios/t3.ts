@@ -22,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import {
   Cookies,
   FetchHttpClient,
@@ -350,3 +351,28 @@ export const test = base.extend<{ t3: T3 }>({
 
 /** Test option for a web scenario: the iOS target skips it. */
 export const WEB = { platforms: ["web"] } as const;
+
+/** The server can accept requests before the replay provider lists its models. */
+export function waitForReplayModel(baseUrl: string) {
+  return runPromise(
+    Effect.gen(function* () {
+      const client = yield* rpcClient(T3_HOME, baseUrl);
+      yield* client.subscribeServerConfig({}).pipe(
+        Stream.filter((event) => {
+          const providers =
+            event.type === "snapshot"
+              ? event.config.providers
+              : event.type === "providerStatuses"
+                ? event.payload.providers
+                : [];
+          return providers.some(
+            (provider) =>
+              provider.instanceId === "devReplay" &&
+              provider.models?.some((model) => model.slug === "multi-turn"),
+          );
+        }),
+        Stream.runHead,
+      );
+    }).pipe(Effect.scoped, Effect.timeout("30 seconds")),
+  );
+}
