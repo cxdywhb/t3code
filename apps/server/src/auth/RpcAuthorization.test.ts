@@ -1,5 +1,6 @@
 import {
   AuthEnvironmentMaintainScope,
+  clientRpcRequiredScopes,
   AuthDiagnosticsReadScope,
   AuthFilesystemReadScope,
   AuthProvidersManageScope,
@@ -74,6 +75,12 @@ describe("RPC authorization scopes", () => {
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.issueAutomationConfirmRepair, {
+        taskId: "test",
+        workspaceBranch: "main",
+      }),
+    ).toEqual([AuthOrchestrationOperateScope, AuthSourceControlWriteScope]);
     expect(requiredScopeForRpcMethod(WS_METHODS.issueAutomationWriteBack)).toBe(
       AuthSourceControlWriteScope,
     );

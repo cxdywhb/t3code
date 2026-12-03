@@ -134,6 +134,7 @@ describe("V2 preview upgrade", () => {
         [123, "IssueAutomationRepair"],
         [124, "IssueAutomationMcp"],
         [125, "WorkflowRunSubject"],
+        [126, "IssueAutomationWorkspaceSync"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -282,6 +283,7 @@ describe("V2 preview upgrade", () => {
         [123, "IssueAutomationRepair"],
         [124, "IssueAutomationMcp"],
         [125, "WorkflowRunSubject"],
+        [126, "IssueAutomationWorkspaceSync"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

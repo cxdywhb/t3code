@@ -31,6 +31,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient, HttpClient } from "effect/http";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -218,6 +219,10 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     const newRunId = RunId.make("run:issue-2849:2");
     const repairThreadId = ThreadId.make("thread:repair-2849");
     const repairRunId = RunId.make("run:repair-2849");
+    const resolutionId = ThreadId.make("thread:resolve");
+    let resolutionBranch = "";
+    let resolutionMessageId = MessageId.make("resolution");
+    let waitForEdits = false;
     const timeoutRunId = RunId.make("run:issue-2846:timeout");
     let failedModelRun: OrchestrationV2Run | undefined;
     const providerError = "Selected model is at capacity. Please try a different model.";
@@ -380,6 +385,25 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         },
       ],
     });
+    const resolutionProjection = () => {
+      const original = repairProjection();
+      return {
+        ...original,
+        thread: {
+          ...original.thread,
+          id: resolutionId,
+          branch: resolutionBranch,
+          worktreePath: "/repos/resolver",
+        },
+        runs: [{ ...repairRun(), threadId: resolutionId, userMessageId: resolutionMessageId }],
+        messages: [
+          {
+            ...reply(repairRunId, "Verified both changes\n【冲突验证通过】"),
+            threadId: resolutionId,
+          },
+        ],
+      };
+    };
     let detail: PlatformIssueDetail = {
       key: "2846",
       displayKey: "#2846",
@@ -502,7 +526,35 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
       ),
       Layer.mock(ProjectService.ProjectService)({ listShells: () => Effect.succeed([project]) }),
-      Layer.mock(GitWorkflow.GitWorkflowService)({ currentBranch: () => Effect.succeed("main") }),
+      Layer.mock(GitWorkflow.GitWorkflowService)({
+        currentBranch: () => Effect.succeed("main"),
+        resolveRepairBase: () => Effect.succeed("base"),
+        prepareWorkspaceRepair: () => Effect.succeed("repair"),
+        finishRepairResolution: (_cwd, source, branch, conflict) => {
+          expect(source).toBe("/repos/resolver");
+          expect({ branch, conflict }).toMatchObject({
+            branch: resolutionBranch,
+            conflict: { head: "main-head" },
+          });
+          return Effect.succeed("resolved");
+        },
+        repairPathsBusy: () => Effect.succeed(waitForEdits),
+        syncWorkspaceRepair: (_cwd, sync, _message, confirmed) => {
+          if (sync.repair === "repair")
+            return Effect.succeed({
+              status: "pending" as const,
+              message: "conflict",
+              conflict: { head: "main-head", start: "candidate", paths: ["file"] },
+            });
+          if (sync.branch === "feature" && !waitForEdits)
+            return Effect.succeed({ status: "committed" as const, message: "resumed" });
+          return Effect.succeed(
+            confirmed
+              ? { status: "committed" as const, message: "committed" }
+              : { status: "pending" as const, message: "main requires confirmation" },
+          );
+        },
+      }),
       Layer.mock(ThreadIssueService.ThreadIssueService)({
         link: () => Effect.succeed({ alreadyLinked: false }),
       }),
@@ -532,11 +584,24 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
               resumed: false,
             });
           }
+          if (
+            input.workspaceStrategy?.type === "worktree" &&
+            input.workspaceStrategy.baseRef === "candidate"
+          ) {
+            resolutionBranch = input.workspaceStrategy.branch!;
+            resolutionMessageId = input.initialMessage!.messageId!;
+            expect(input.initialMessage!.text).toContain('["file"]');
+            return Effect.succeed({
+              threadId: resolutionId,
+              projection: resolutionProjection(),
+              resumed: false,
+            });
+          }
           if (input.workspaceStrategy?.type === "worktree") {
             expect(input.initialMessage?.text).toContain("New diagnosis");
             expect(input.initialMessage?.context?.issueAutomation?.mode).toBe("repair");
             expect(input.workspaceStrategy).toMatchObject({
-              baseRef: "main",
+              baseRef: "base",
               startFromOrigin: false,
             });
             repairMessageId = input.initialMessage!.messageId!;
@@ -568,7 +633,13 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       }),
       Layer.mock(ThreadManagementService.ThreadManagementService)({
         getThreadProjection: (id) =>
-          Effect.sync(() => (id === repairThreadId ? repairProjection() : projection())),
+          Effect.sync(() =>
+            id === resolutionId
+              ? resolutionProjection()
+              : id === repairThreadId
+                ? repairProjection()
+                : projection(),
+          ),
         interruptThread: (input) =>
           Effect.gen(function* () {
             expect(input).toMatchObject({ threadId, runId: oldRunId });
@@ -584,6 +655,12 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
             if (failedModelRun && input.runId === failedModelRun.id)
               return { threadId, run: failedModelRun, timedOut: false };
             if (input.runId === timeoutRunId) return { threadId, run: null, timedOut: true };
+            if (input.threadId === resolutionId)
+              return {
+                threadId: resolutionId,
+                run: resolutionProjection().runs[0]!,
+                timedOut: false,
+              };
             if (input.threadId === repairThreadId) {
               expect(input.runId).toBe(repairRunId);
               yield* input.onUserInputPending!();
@@ -947,6 +1024,8 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         repairFromTaskId: restarted.id,
       };
       yield* service.saveProfile({ ...enable, policy: diagnosticPolicy });
+      const denied = yield* Effect.result(service.analyzeIssues(repairInput, false));
+      expect(denied._tag === "Failure" && denied.failure.detail).toContain("权限");
       const repair = (yield* service.analyzeIssues(repairInput)).tasks[0]!;
       expect(repair).toMatchObject({
         issueKey: "2849",
@@ -976,6 +1055,12 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         stage: "needs_human",
         primaryThreadId: repairThreadId,
         diagnosisReport: repairReport,
+        workspaceSync: {
+          status: "pending",
+          base: "main-head",
+          repair: "resolved",
+          resolutionThreadId: resolutionId,
+        },
       });
       const sync = (writeComment: boolean, resolvedBuild?: string) =>
         service.writeBack({
@@ -989,7 +1074,10 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         });
       expect((yield* Effect.result(sync(true)))._tag).toBe("Failure");
       expect(writeBacks).toEqual([]);
-      yield* service.confirmRepair({ taskId: repair.id });
+      expect((yield* Effect.result(service.confirmRepair({ taskId: repair.id })))._tag).toBe(
+        "Failure",
+      );
+      yield* service.confirmRepair({ taskId: repair.id, workspaceBranch: "main" });
       expect((yield* Effect.result(sync(false)))._tag).toBe("Failure");
       expect((yield* Effect.result(sync(false, "unknown")))._tag).toBe("Failure");
       expect(writeBacks).toEqual([]);
@@ -1026,6 +1114,42 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       expect(persisted.profiles.find((profile) => profile.id === rule.id)?.policy).toEqual(
         diagnosticPolicy,
       );
+
+      const waitingId = IssueAutomationTaskId.make("waiting-workspace");
+      const {
+        repairOfTaskId: _source,
+        repairConfirmedAt: _confirmed,
+        ...ordinary
+      } = (yield* repository.getTask(repair.id))!;
+      waitForEdits = true;
+      yield* repository.upsertTask({
+        ...ordinary,
+        id: waitingId,
+        stage: "needs_human",
+        workspaceSync: {
+          branch: "feature",
+          base: "main-head",
+          repair: "resolved",
+          status: "pending",
+          waitingOn: { head: "base", tree: "tree", approved: false },
+        },
+      });
+      const cancelledWaitId = IssueAutomationTaskId.make("cancel-waiting-workspace");
+      yield* repository.upsertTask({
+        ...(yield* repository.getTask(waitingId))!,
+        id: cancelledWaitId,
+      });
+      yield* service.cancelTask({ taskId: cancelledWaitId });
+      yield* TestClock.adjust("30 seconds");
+      expect((yield* repository.getTask(waitingId))?.stage).toBe("needs_human");
+      waitForEdits = false;
+      yield* TestClock.adjust("30 seconds");
+      expect((yield* repository.getTask(waitingId))?.workspaceSync).toMatchObject({
+        status: "committed",
+        message: "resumed",
+      });
+      expect((yield* repository.getTask(waitingId))?.stage).toBe("completed");
+      expect((yield* repository.getTask(cancelledWaitId))?.stage).toBe("cancelled");
 
       testRulePause = true;
       runs.length = 0;

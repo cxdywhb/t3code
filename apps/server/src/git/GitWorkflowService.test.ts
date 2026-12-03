@@ -57,6 +57,130 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
     ),
   );
 
+  it.effect("commits only the repair and publishes a verified isolated conflict resolution", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-repair-sync-" });
+      const cwd = `${dir}/root`;
+      const source = `${dir}/repair`;
+      yield* fs.makeDirectory(cwd);
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const workflow = yield* GitWorkflowService.GitWorkflowService;
+      const git = (args: string[]) =>
+        driver
+          .execute({ operation: "repair.test", cwd, args })
+          .pipe(Effect.map((r) => r.stdout.trimEnd()));
+      yield* git(["init", "-b", "main"]);
+      yield* git(["config", "user.name", "Test"]);
+      yield* git(["config", "user.email", "test@example.com"]);
+      yield* fs.writeFileString(`${cwd}/file`, "original\n");
+      yield* git(["add", "file"]);
+      yield* git(["commit", "-m", "original"]);
+      const base = yield* workflow.resolveRepairBase(cwd, "HEAD");
+      yield* git(["worktree", "add", "-b", "fix/issue", source, base]);
+      yield* fs.writeFileString(`${source}/file`, "fixed\n");
+      yield* fs.writeFile(`${source}/new.bin`, Uint8Array.from([0, 1, 255]));
+      const repair = yield* workflow.prepareWorkspaceRepair(
+        cwd,
+        source,
+        "fix/issue",
+        base,
+        "fix issue",
+      );
+      assert.isNotNull(repair);
+      const sync = (branch: string, confirmed = false) =>
+        workflow.syncWorkspaceRepair(
+          cwd,
+          { branch, base, repair: repair!, status: "pending" },
+          "fix issue",
+          confirmed,
+        );
+      assert.equal((yield* sync("main")).status, "pending");
+      assert.equal(yield* git(["rev-parse", "HEAD"]), base);
+      yield* git(["switch", "-c", "feature"]);
+      assert.equal((yield* sync("main", true)).status, "pending");
+      yield* fs.writeFileString(`${cwd}/unrelated`, "staged");
+      yield* git(["add", "unrelated"]);
+      yield* fs.writeFileString(`${cwd}/unrelated`, "unstaged");
+      yield* fs.writeFileString(`${cwd}/file`, "my local edit");
+      const waiting = yield* sync("feature");
+      if (!("waitingOn" in waiting) || !waiting.waitingOn)
+        return assert.fail("expected busy files");
+      assert.isTrue(
+        yield* workflow.repairPathsBusy(cwd, waiting.waitingOn.head, waiting.waitingOn.tree),
+      );
+      assert.equal(yield* fs.readFileString(`${cwd}/file`), "my local edit");
+      assert.equal(yield* git(["rev-parse", "HEAD"]), base);
+      yield* git(["restore", "--", "file"]);
+      assert.isFalse(
+        yield* workflow.repairPathsBusy(cwd, waiting.waitingOn.head, waiting.waitingOn.tree),
+      );
+      assert.equal((yield* sync("feature")).status, "committed");
+      assert.deepEqual(yield* fs.readFile(`${cwd}/new.bin`), Uint8Array.from([0, 1, 255]));
+      assert.equal(yield* git(["diff", "--name-only", "HEAD^", "HEAD"]), "file\nnew.bin");
+      assert.equal(yield* git(["show", ":unrelated"]), "staged");
+      assert.equal(yield* fs.readFileString(`${cwd}/unrelated`), "unstaged");
+      const published = yield* git(["rev-parse", "HEAD"]);
+      assert.equal((yield* sync("feature", true)).status, "committed");
+      assert.equal(yield* git(["rev-parse", "HEAD"]), published);
+      yield* git(["remote", "add", "origin", cwd]);
+      yield* git(["update-ref", "refs/remotes/origin/feature", base]);
+      yield* git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature"]);
+      assert.equal((yield* sync("feature")).status, "pending");
+      yield* git(["switch", "main"]);
+      assert.equal((yield* sync("main", true)).status, "committed");
+      yield* git(["switch", "-c", "diverged", base]);
+      yield* fs.writeFileString(`${cwd}/file`, "other commit\n");
+      yield* git(["commit", "--only", "-m", "other", "--", "file"]);
+      const outcome = yield* sync("diverged");
+      assert.equal(outcome.status, "pending");
+      if (!("conflict" in outcome) || !outcome.conflict) return assert.fail("expected conflict");
+      const { conflict } = outcome;
+      assert.deepEqual(conflict.paths, ["file"]);
+      const resolver = `${dir}/resolution`;
+      yield* git(["worktree", "add", "-b", "fix/resolve", resolver, conflict.start]);
+      assert.equal(yield* fs.readFileString(`${cwd}/file`), "other commit\n");
+      assert.equal(yield* git(["ls-files", "-u"]), "");
+      const finish = () =>
+        workflow.finishRepairResolution(cwd, resolver, "fix/resolve", conflict, "resolve");
+      assert.equal((yield* Effect.result(finish()))._tag, "Failure");
+      yield* fs.writeFileString(`${resolver}/file`, "other commit and repair\n");
+      const combined = yield* finish();
+      const ready = {
+        branch: "diverged",
+        base: conflict.head,
+        repair: combined,
+        status: "pending" as const,
+      };
+      assert.equal(
+        (yield* workflow.syncWorkspaceRepair(cwd, ready, "resolved repair", false)).status,
+        "committed",
+      );
+      assert.equal(yield* fs.readFileString(`${cwd}/file`), "other commit and repair\n");
+      assert.deepEqual(yield* fs.readFile(`${cwd}/new.bin`), Uint8Array.from([0, 1, 255]));
+      assert.equal(yield* git(["show", ":unrelated"]), "staged");
+      assert.equal(yield* fs.readFileString(`${cwd}/unrelated`), "unstaged");
+      yield* fs.writeFileString(`${resolver}/extraneous`, "unrelated");
+      assert.equal((yield* Effect.result(finish()))._tag, "Failure");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        GitWorkflowService.layer.pipe(
+          Layer.provide(Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({})),
+          Layer.provide(Layer.mock(GitManager.GitManager)({})),
+          Layer.provideMerge(GitVcsDriver.layer),
+          Layer.provideMerge(VcsProcess.layer),
+          Layer.provideMerge(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-repair-sync-" }).pipe(
+              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+  );
+
   it.effect("reads no HEAD path from a removed worktree without spawning Git", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

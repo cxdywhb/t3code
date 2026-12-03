@@ -202,7 +202,9 @@ export function IssueAutomationInspectorContent({
   readonly dispatching: boolean;
   readonly onDispatchIssue: (issueKey: string) => void;
   readonly onStartRepair?: (() => void) | undefined;
-  readonly onConfirmRepair?: ((taskId: IssueAutomationTask["id"]) => void) | undefined;
+  readonly onConfirmRepair?:
+    | ((taskId: IssueAutomationTask["id"], workspaceBranch?: string) => void)
+    | undefined;
   readonly canWriteBack: boolean;
   readonly writingBack: boolean;
   readonly onManualWriteBack: (payload: ManualWriteBackPayload) => Promise<boolean>;
@@ -859,10 +861,7 @@ export function IssueAutomationInspectorContent({
                   { idx: 6, label: gt("Done") },
                 ].map((step) => {
                   const currentIdx = stageStepIndex(activeTask.stage);
-                  const done =
-                    currentIdx > step.idx ||
-                    activeTask.stage === "completed" ||
-                    activeTask.stage === "needs_human";
+                  const done = currentIdx > step.idx || activeTask.stage === "completed";
                   const current = currentIdx === step.idx && isStageActive(activeTask.stage);
                   return (
                     <div key={step.idx} className="flex min-w-0 items-center gap-1.5">
@@ -892,6 +891,21 @@ export function IssueAutomationInspectorContent({
                 })}
               </div>
 
+              {activeTask.workspaceSync?.message ? (
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+                  <p>{activeTask.workspaceSync.message}</p>
+                  {activeTask.workspaceSync.resolutionThreadId ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => onOpenThread(activeTask.workspaceSync!.resolutionThreadId!)}
+                    >
+                      <MessageSquareIcon className="size-3.5" />
+                      <T>Open thread</T>
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
               {activeTask.lastError ? (
                 <div className="mt-3">
                   <Alert variant="error">
@@ -915,7 +929,22 @@ export function IssueAutomationInspectorContent({
                 }
                 keepMounted
                 actions={
-                  onStartRepair ? (
+                  activeTask.workspaceSync?.status === "pending" &&
+                  activeTask.stage === "needs_human" ? (
+                    activeTask.workspaceSync.waitingOn ? null : (
+                      <Button
+                        size="xs"
+                        disabled={dispatching || !canWriteBack || !onConfirmRepair}
+                        onClick={() =>
+                          onConfirmRepair?.(activeTask.id, activeTask.workspaceSync?.branch)
+                        }
+                      >
+                        {gt("Confirm commit to {branch}", {
+                          branch: activeTask.workspaceSync.branch,
+                        })}
+                      </Button>
+                    )
+                  ) : onStartRepair ? (
                     <Button size="xs" disabled={dispatching} onClick={onStartRepair}>
                       {activeTask.repairOfTaskId !== undefined ? (
                         <T>Retry repair</T>

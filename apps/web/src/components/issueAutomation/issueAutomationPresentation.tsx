@@ -54,6 +54,7 @@ export function isStageActive(stage: IssueAutomationStage): boolean {
 export function isTaskCancellable(task: IssueAutomationTask): boolean {
   return (
     task.stage === "paused" ||
+    (task.stage === "needs_human" && task.workspaceSync?.waitingOn !== undefined) ||
     (isStageActive(task.stage) &&
       task.stage !== "pausing" &&
       (task.stage !== "cancelling" || task.lastError !== null))
@@ -249,6 +250,12 @@ export function StageBadge({
         </Badge>
       );
     case "needs_human":
+      if (task?.workspaceSync?.waitingOn)
+        return (
+          <Badge variant="info" size={size}>
+            <T>Waiting</T>
+          </Badge>
+        );
       return (
         <Badge variant="warning" size={size}>
           {task?.repairOfTaskId !== undefined ? <T>Repair awaiting review</T> : <T>Needs review</T>}

@@ -34,6 +34,7 @@ import {
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
   AuthOrchestrationOperateScope,
+  AuthSourceControlWriteScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
   type AuthEnvironmentScope,
@@ -1670,6 +1671,7 @@ export const layerWsRpc = (
         currentSession.scopes.includes(AuthTerminalOperateScope)
           ? "permitted"
           : "request-not-permitted";
+      const canCommitRepairs = currentSession.scopes.includes(AuthSourceControlWriteScope);
       const authorizeEffect = <A, E, R>(
         requiredScope: AuthEnvironmentScope,
         effect: Effect.Effect<A, E, R>,
@@ -2086,12 +2088,15 @@ export const layerWsRpc = (
           issueAutomation.scanProfileIssues(input),
         [WS_METHODS.issueAutomationGetRemoteIssueDetail]: (input) =>
           issueAutomation.getRemoteIssueDetail(input),
-        [WS_METHODS.issueAutomationSaveProfile]: (input) => issueAutomation.saveProfile(input),
+        [WS_METHODS.issueAutomationSaveProfile]: (input) =>
+          issueAutomation.saveProfile(input, canCommitRepairs),
         [WS_METHODS.issueAutomationDeleteProfile]: (input) => issueAutomation.deleteProfile(input),
         [WS_METHODS.issueAutomationSetProfileEnabled]: (input) =>
-          issueAutomation.setProfileEnabled(input),
-        [WS_METHODS.issueAutomationTriggerPoll]: (input) => issueAutomation.triggerPoll(input),
-        [WS_METHODS.issueAutomationAnalyzeIssues]: (input) => issueAutomation.analyzeIssues(input),
+          issueAutomation.setProfileEnabled(input, canCommitRepairs),
+        [WS_METHODS.issueAutomationTriggerPoll]: (input) =>
+          issueAutomation.triggerPoll(input, canCommitRepairs),
+        [WS_METHODS.issueAutomationAnalyzeIssues]: (input) =>
+          issueAutomation.analyzeIssues(input, canCommitRepairs),
         [WS_METHODS.issueAutomationCancelTask]: (input) => issueAutomation.cancelTask(input),
         [WS_METHODS.issueAutomationConfirmRepair]: (input) => issueAutomation.confirmRepair(input),
         [WS_METHODS.issueAutomationWriteBack]: (input) => issueAutomation.writeBack(input),

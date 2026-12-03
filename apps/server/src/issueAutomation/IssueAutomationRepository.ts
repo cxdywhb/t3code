@@ -13,6 +13,7 @@ import {
   IssueAutomationStepLog,
   IssueAutomationTask,
   IssueAutomationTaskId,
+  IssueAutomationWorkspaceSync,
   ProjectId,
   RunId,
   ThreadId,
@@ -38,6 +39,9 @@ const FilterJson = Schema.fromJsonString(IssueAutomationProfile.fields.filter);
 const PolicyJson = Schema.fromJsonString(IssueAutomationProfile.fields.policy);
 const ProjectIdsJson = Schema.fromJsonString(Schema.Array(ProjectId));
 const StepsJson = Schema.fromJsonString(Schema.Array(IssueAutomationStepLog));
+const WorkspaceSyncJson = Schema.fromJsonString(IssueAutomationWorkspaceSync);
+const decodeWorkspaceSync = Schema.decodeUnknownEffect(WorkspaceSyncJson);
+const encodeWorkspaceSync = Schema.encodeEffect(WorkspaceSyncJson);
 const encodeStep = Schema.encodeEffect(Schema.fromJsonString(IssueAutomationStepLog));
 
 const decodeScopes = Schema.decodeUnknownEffect(ScopesJson);
@@ -132,6 +136,7 @@ interface TaskRow {
   readonly repair_of_task_id: string | null;
   readonly repair_confirmed_at: string | null;
   readonly assigned_model_label: string;
+  readonly workspace_sync_json: string | null;
   readonly worktree_branch: string | null;
   readonly diagnosis_report: string | null;
   readonly review_report: string | null;
@@ -174,6 +179,14 @@ export class IssueAutomationRepository extends Context.Service<
       stopAutomaticDiagnosis?: boolean,
     ) => Effect.Effect<ReadonlyArray<IssueAutomationTaskId>, IssueAutomationRepositoryError>;
     readonly listPauseRelatedTasks: Effect.Effect<
+      ReadonlyArray<IssueAutomationTask>,
+      IssueAutomationRepositoryError
+    >;
+    readonly listWaitingWorkspaceSyncs: Effect.Effect<
+      ReadonlyArray<IssueAutomationTask>,
+      IssueAutomationRepositoryError
+    >;
+    readonly listInterruptedWorkspaceSyncs: Effect.Effect<
       ReadonlyArray<IssueAutomationTask>,
       IssueAutomationRepositoryError
     >;
@@ -303,6 +316,9 @@ const make = Effect.gen(function* () {
       ...(row.repair_confirmed_at === null ? {} : { repairConfirmedAt: row.repair_confirmed_at }),
       assignedModelLabel: row.assigned_model_label,
       worktreeBranch: row.worktree_branch,
+      ...(row.workspace_sync_json == null
+        ? {}
+        : { workspaceSync: yield* decodeWorkspaceSync(row.workspace_sync_json) }),
       diagnosisReport: row.diagnosis_report,
       reviewReport: row.review_report,
       commentSyncedAt: row.comment_synced_at,
@@ -517,6 +533,22 @@ const make = Effect.gen(function* () {
     Effect.mapError(toRepoError("listPauseRelatedIssueAutomationTasks", "IssueAutomationTask")),
   );
 
+  const listWaitingWorkspaceSyncs = sql<TaskRow>`
+    SELECT * FROM issue_automation_tasks WHERE stage = 'needs_human'
+    AND json_type(workspace_sync_json, '$.waitingOn') = 'object'
+  `.pipe(
+    Effect.flatMap((rows) => Effect.forEach(rows, rowToTask)),
+    Effect.mapError(toRepoError("listWaitingWorkspaceSyncs", "IssueAutomationTask")),
+  );
+
+  const listInterruptedWorkspaceSyncs = sql<TaskRow>`
+    SELECT * FROM issue_automation_tasks
+    WHERE workspace_sync_json IS NOT NULL AND stage IN ('diagnosing', 'reviewing', 'writing_back')
+  `.pipe(
+    Effect.flatMap((rows) => Effect.forEach(rows, rowToTask)),
+    Effect.mapError(toRepoError("listInterruptedWorkspaceSyncs", "IssueAutomationTask")),
+  );
+
   const hasPendingResume = Effect.fn("IssueAutomationRepository.hasPendingResume")(
     function* (id: IssueAutomationProfileId) {
       const rows = yield* sql`
@@ -565,7 +597,7 @@ const make = Effect.gen(function* () {
           primary_thread_id, review_thread_id, primary_run_id, review_run_id, assigned_model_label, worktree_branch,
           diagnosis_report, review_report, comment_synced_at, state_synced_at,
           remote_updated_marker, last_error, steps_json, created_at, updated_at, completed_at,
-          repair_of_task_id, repair_confirmed_at
+          repair_of_task_id, repair_confirmed_at, workspace_sync_json
         ) VALUES (
           ${task.id}, ${task.profileId}, ${task.connectorId}, ${task.platform},
           ${task.scopeId}, ${task.scopeName}, ${task.issueKey}, ${task.displayKey},
@@ -578,7 +610,8 @@ const make = Effect.gen(function* () {
           ${task.reviewReport}, ${task.commentSyncedAt}, ${task.stateSyncedAt},
           ${task.remoteUpdatedMarker}, ${task.lastError}, ${stepsJson},
           ${task.createdAt}, ${task.updatedAt}, ${task.completedAt},
-          ${task.repairOfTaskId ?? null}, ${task.repairConfirmedAt ?? null}
+          ${task.repairOfTaskId ?? null}, ${task.repairConfirmedAt ?? null},
+          ${task.workspaceSync ? yield* encodeWorkspaceSync(task.workspaceSync) : null}
         )
         ON CONFLICT (task_id) DO UPDATE SET
           profile_id = excluded.profile_id,
@@ -606,6 +639,7 @@ const make = Effect.gen(function* () {
           remote_updated_marker = excluded.remote_updated_marker,
           last_error = excluded.last_error,
           repair_confirmed_at = excluded.repair_confirmed_at,
+          workspace_sync_json = excluded.workspace_sync_json,
           steps_json = excluded.steps_json,
           updated_at = excluded.updated_at,
           completed_at = excluded.completed_at
@@ -623,6 +657,8 @@ const make = Effect.gen(function* () {
     getProfile,
     upsertProfile,
     listPauseRelatedTasks,
+    listInterruptedWorkspaceSyncs,
+    listWaitingWorkspaceSyncs,
     hasPendingResume,
     recordProfilePoll,
     deleteProfile,

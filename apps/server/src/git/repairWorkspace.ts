@@ -1,0 +1,275 @@
+import { GitCommandError, type IssueAutomationWorkspaceSync } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+
+import type { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
+
+export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem.FileSystem) => {
+  const run = (cwd: string, args: string[], allowNonZeroExit = false) =>
+    git.execute({ operation: "repairWorkspace", cwd, args, allowNonZeroExit });
+  const read = (cwd: string, args: string[]) =>
+    run(cwd, args).pipe(Effect.map((r) => r.stdout.trimEnd()));
+  const failure = (cwd: string, detail: string) =>
+    new GitCommandError({ operation: "repairWorkspace", cwd, command: "git", detail });
+  const resolveRepairBase = (cwd: string, ref: string) =>
+    read(cwd, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]);
+  const pending = (message: string) => ({ status: "pending" as const, message });
+
+  const hasUnfinishedOperation = Effect.fn(function* (cwd: string) {
+    const markers = [
+      "MERGE_HEAD",
+      "CHERRY_PICK_HEAD",
+      "REVERT_HEAD",
+      "rebase-merge",
+      "rebase-apply",
+      "sequencer",
+      "BISECT_START",
+    ];
+    const paths = yield* read(cwd, [
+      "rev-parse",
+      "--path-format=absolute",
+      ...markers.flatMap((marker) => ["--git-path", marker]),
+    ]);
+    for (const path of paths.split("\n")) {
+      if (
+        yield* fs.exists(path).pipe(Effect.mapError(() => failure(cwd, "无法检查当前 Git 操作。")))
+      )
+        return true;
+    }
+    return (yield* read(cwd, ["ls-files", "--unmerged"])) !== "";
+  });
+
+  const prepareWorkspaceRepair = Effect.fn("GitWorkflowService.prepareWorkspaceRepair")(function* (
+    cwd: string,
+    source: string,
+    expectedBranch: string,
+    base: string,
+    message: string,
+  ) {
+    const dirs = ["rev-parse", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir"];
+    const [targetCommon, targetDir] = (yield* read(cwd, dirs)).split("\n");
+    const [sourceCommon, sourceDir] = (yield* read(source, dirs)).split("\n");
+    if (
+      targetCommon !== sourceCommon ||
+      targetDir === sourceDir ||
+      (yield* read(source, ["symbolic-ref", "HEAD"])) !== `refs/heads/${expectedBranch}` ||
+      (yield* run(source, ["merge-base", "--is-ancestor", base, "HEAD"], true)).exitCode !== 0
+    ) {
+      return yield* failure(cwd, "修复工作区或分支已改变，请在修复会话中核对改动。");
+    }
+    if (yield* hasUnfinishedOperation(source))
+      return yield* failure(source, "修复工作区有未完成的 Git 操作，请在修复会话中处理后重试。");
+    // Anchor uncommitted fixes on their own branch so a later confirmation retries the exact repair.
+    yield* run(source, ["add", "-A", "--", ":/"]);
+    const diff = yield* run(source, ["diff", "--cached", "--quiet", "HEAD"], true);
+    if (diff.exitCode === 1) yield* run(source, ["commit", "-m", message]);
+    else if (diff.exitCode !== 0) return yield* failure(source, "无法读取修复工作区的暂存内容。");
+    const repair = yield* resolveRepairBase(source, "HEAD");
+    const changed = yield* run(source, ["diff", "--quiet", base, repair], true);
+    if (changed.exitCode > 1) return yield* failure(source, "无法读取修复差异。");
+    return changed.exitCode === 0 ? null : repair;
+  });
+
+  const repairPathsBusy = Effect.fn("GitWorkflowService.repairPathsBusy")(function* (
+    cwd: string,
+    head: string,
+    tree: string,
+  ) {
+    const changed = yield* run(
+      cwd,
+      ["diff", "--name-only", "--no-renames", "-z", head, tree],
+      true,
+    );
+    if (changed.exitCode !== 0) {
+      // An unreferenced merge tree may expire while a file stays dirty. Recompute it on retry.
+      if ((yield* run(cwd, ["cat-file", "-e", tree], true)).exitCode !== 0) return false;
+      return yield* failure(cwd, "无法检查修复涉及的文件。");
+    }
+    if (changed.stdoutTruncated)
+      return yield* failure(cwd, "修复文件列表不完整，保留修复等待重试。");
+    const paths = changed.stdout.split("\0").filter(Boolean);
+    // Query only paths that obstructed the fast-forward. An unrelated edit can stay dirty indefinitely.
+    for (let i = 0; i < paths.length; i += 64) {
+      const status = yield* run(cwd, [
+        "--literal-pathspecs",
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=normal",
+        "--ignored=matching",
+        "--",
+        ...paths.slice(i, i + 64),
+      ]);
+      if (status.stdout.length > 0) return true;
+    }
+    return false;
+  });
+  const syncWorkspaceRepair = Effect.fn("GitWorkflowService.syncWorkspaceRepair")(function* (
+    cwd: string,
+    sync: IssueAutomationWorkspaceSync,
+    message: string,
+    confirmed: boolean,
+    reviewRequired = false,
+  ) {
+    const root = yield* read(cwd, ["rev-parse", "--show-toplevel"]);
+    return yield* withWorkspaceLease(
+      root,
+      Effect.gen(function* () {
+        const branchRef = `refs/heads/${sync.branch}`;
+        const branchMatches = () =>
+          run(root, ["symbolic-ref", "-q", "HEAD"], true).pipe(
+            Effect.map((r) => r.exitCode === 0 && r.stdout.trimEnd() === branchRef),
+          );
+        if (!(yield* branchMatches()))
+          return pending(`请切回任务开始时的分支 ${sync.branch}，再确认同步。`);
+        if (yield* hasUnfinishedOperation(root))
+          return pending("当前工作区有未完成的 Git 操作。请处理后确认同步。");
+
+        const head = yield* resolveRepairBase(root, "HEAD");
+        const alreadyApplied =
+          (yield* run(root, ["merge-base", "--is-ancestor", sync.repair, head], true)).exitCode ===
+          0;
+        // Compute the repair on the current tip without touching its real index or leaving conflict markers.
+        const merged =
+          alreadyApplied || head === sync.base
+            ? {
+                exitCode: 0,
+                stdout: yield* read(root, [
+                  "rev-parse",
+                  `${alreadyApplied ? head : sync.repair}^{tree}`,
+                ]),
+              }
+            : yield* run(
+                root,
+                [
+                  "merge-tree",
+                  "--write-tree",
+                  "--name-only",
+                  "--no-messages",
+                  "-z",
+                  `--merge-base=${sync.base}`,
+                  head,
+                  sync.repair,
+                ],
+                true,
+              );
+        if ("stdoutTruncated" in merged && merged.stdoutTruncated)
+          return yield* failure(root, "冲突文件列表不完整，保留修复等待重试。");
+        const [tree, ...names] = merged.stdout.split("\0");
+        if (merged.exitCode === 1 && tree) {
+          const paths = names.filter(Boolean);
+          if (!paths.length) return yield* failure(root, "Git 未提供冲突文件。");
+          // Seed an isolated resolver with all clean merges and Git's conflict markers.
+          const start = yield* read(root, [
+            "commit-tree",
+            tree,
+            "-p",
+            head,
+            "-m",
+            "Prepare workspace repair conflicts",
+          ]);
+          return { ...pending("正在准备自动处理修复冲突。"), conflict: { head, start, paths } };
+        }
+        if (merged.exitCode !== 0 || !tree)
+          return yield* failure(root, "无法计算修复差异，请检查 Git merge-tree 支持和仓库状态。");
+        if (reviewRequired) return pending("交叉审查建议人工复核。请检查差异后确认同步。");
+        if (!confirmed) {
+          const remotes = (yield* read(root, ["remote"])).split("\n").filter(Boolean);
+          const remote = remotes.includes("origin") ? "origin" : remotes[0];
+          const defaultBranch = remote ? yield* git.resolveDefaultBranchName(root, remote) : null;
+          const initial = yield* run(root, ["config", "--get", "init.defaultBranch"], true);
+          if (
+            ["main", "master", "trunk", defaultBranch, initial.stdout.trim()].includes(sync.branch)
+          )
+            return pending(`${sync.branch} 是主分支，等待确认后同步并提交。`);
+          if (remote && !defaultBranch)
+            return pending("无法确定远程仓库的默认分支，请确认目标分支后同步。");
+          if (!defaultBranch) {
+            const candidates = ["main", "master", "trunk", initial.stdout.trim()].filter(Boolean);
+            const refs = yield* read(root, [
+              "for-each-ref",
+              "--format=%(refname:short)",
+              ...candidates.map((b) => `refs/heads/${b}`),
+            ]);
+            if (!refs) return pending("无法确定仓库主分支，请确认目标分支后同步。");
+          }
+        }
+        if (tree === (yield* read(root, ["rev-parse", `${head}^{tree}`])))
+          return {
+            status: "committed" as const,
+            message: `${sync.branch} 已包含该修复，无需重复提交。`,
+          };
+        const waitingOn = { head, tree, approved: confirmed };
+        if (yield* repairPathsBusy(root, head, tree))
+          return {
+            ...pending("修复涉及的文件有未提交的编辑，已保留。文件空闲后将自动重试同步。"),
+            waitingOn,
+          };
+        // A single-parent commit includes only the repair. Git fast-forwards the checkout and
+        // index together, preserving unrelated staged edits and rejecting obstructing local files.
+        const commit = yield* read(root, ["commit-tree", tree, "-p", head, "-m", message]);
+        if (!(yield* branchMatches()) || (yield* resolveRepairBase(root, "HEAD")) !== head)
+          return pending("当前工作区的分支或提交已改变，请核对后确认同步。");
+        const applied = yield* run(
+          root,
+          [
+            "merge",
+            "--no-squash",
+            "--commit",
+            "--ff-only",
+            "--no-autostash",
+            "--no-overwrite-ignore",
+            "--no-edit",
+            commit,
+          ],
+          true,
+        );
+        if (applied.exitCode !== 0) {
+          if (yield* repairPathsBusy(root, head, tree))
+            return { ...pending("同步期间检测到新的编辑，文件空闲后将自动重试。"), waitingOn };
+          return pending(`Git 同步失败，可重试。${applied.stderr.trim().slice(-400)}`);
+        }
+        return {
+          status: "committed" as const,
+          message: `修复已同步到 ${sync.branch} 并提交 ${commit.slice(0, 12)}，合并由你决定。`,
+        };
+      }),
+    );
+  });
+  const finishRepairResolution = Effect.fn("GitWorkflowService.finishRepairResolution")(function* (
+    cwd: string,
+    source: string,
+    branch: string,
+    conflict: { head: string; start: string; paths: readonly string[] },
+    message: string,
+  ) {
+    const repair =
+      (yield* prepareWorkspaceRepair(cwd, source, branch, conflict.start, message)) ??
+      conflict.start;
+    const changed = yield* run(source, [
+      "diff",
+      "--no-renames",
+      "--name-only",
+      "-z",
+      conflict.start,
+      repair,
+    ]);
+    const allowed = new Set(conflict.paths);
+    if (
+      changed.stdoutTruncated ||
+      changed.stdout.split("\0").some((name) => name && !allowed.has(name))
+    )
+      return yield* failure(source, "冲突处理修改了范围外的文件，已保留结果待重试。");
+    const checked = yield* run(source, ["diff", "--check", conflict.head, repair], true);
+    if (checked.exitCode !== 0)
+      return yield* failure(source, "冲突处理结果仍有差异检查错误，已保留结果待重试。");
+    return repair;
+  });
+  return {
+    resolveRepairBase,
+    prepareWorkspaceRepair,
+    syncWorkspaceRepair,
+    finishRepairResolution,
+    repairPathsBusy,
+  };
+};

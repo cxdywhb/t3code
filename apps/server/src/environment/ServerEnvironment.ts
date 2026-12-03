@@ -236,6 +236,7 @@ export const make = Effect.gen(function* () {
       issueAutomationRuleScan: true,
       issueAutomationRetry: true,
       issueAutomationRepair: true,
+      issueAutomationWorkspaceSync: true,
       prReview: true,
       issueTrackerAccounts: true,
       sideChats: true,

@@ -1070,7 +1070,7 @@ export function ProfileModal({
       case "fix_worktree_review":
         return autoWriteComment
           ? gt("Post the diagnosis and repair report as a bug comment.")
-          : gt("The fix stays in the worktree. The ZenTao bug stays unchanged.");
+          : gt("Keep the repair report in X Code.");
       case "diagnose_only":
         return autoWriteComment
           ? gt("Post the root cause report as a bug comment.")
@@ -1644,6 +1644,15 @@ export function ProfileModal({
               <p id="issue-rule-write-back-description" className="text-xs text-muted-foreground">
                 {writeBackDescription()}
               </p>
+              {actionMode === "fix_worktree_review" &&
+              serverConfig?.environment.capabilities.issueAutomationWorkspaceSync ? (
+                <p className="text-xs text-muted-foreground">
+                  <T>
+                    The agent resolves conflicts in an isolated workspace, verifies the fix, and
+                    commits it to the current branch. The default branch requires your confirmation.
+                  </T>
+                </p>
+              ) : null}
               <RuleSection title={gt("More execution settings")}>
                 <RuleField title={gt("Worktree base branch")}>
                   <Input

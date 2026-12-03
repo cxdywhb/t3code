@@ -822,10 +822,16 @@ export function IssueAutomationPage() {
     if (attempt) selectRun(attempt);
   };
 
-  const handleConfirmRepair = async (taskId: IssueAutomationTask["id"]) => {
+  const handleConfirmRepair = async (
+    taskId: IssueAutomationTask["id"],
+    workspaceBranch?: string,
+  ) => {
     if (!environmentId || dispatching || !canConfirmRepair) return;
     setDispatching(true);
-    const result = await confirmRepairCmd({ environmentId, input: { taskId } });
+    const result = await confirmRepairCmd({
+      environmentId,
+      input: { taskId, ...(workspaceBranch ? { workspaceBranch } : {}) },
+    });
     setDispatching(false);
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);
@@ -972,7 +978,7 @@ export function IssueAutomationPage() {
             ? () => void handleRunFromTask(repairSource, "repair")
             : undefined
         }
-        onConfirmRepair={canConfirmRepair ? (id) => void handleConfirmRepair(id) : undefined}
+        onConfirmRepair={canConfirmRepair ? handleConfirmRepair : undefined}
         canWriteBack={canWriteBack}
         writingBack={writingBack}
         onManualWriteBack={handleManualWriteBack}

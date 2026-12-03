@@ -136,6 +136,7 @@ import Migration0122 from "./Migrations/122_IssueAutomationRunLinks.ts";
 import Migration0123 from "./Migrations/123_IssueAutomationRepair.ts";
 import Migration0124 from "./Migrations/124_IssueAutomationMcp.ts";
 import Migration0125 from "./Migrations/125_WorkflowRunSubject.ts";
+import Migration0126 from "./Migrations/126_IssueAutomationWorkspaceSync.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -264,6 +265,7 @@ const migrationEntries = [
   [123, "IssueAutomationRepair", Migration0123],
   [124, "IssueAutomationMcp", Migration0124],
   [125, "WorkflowRunSubject", Migration0125],
+  [126, "IssueAutomationWorkspaceSync", Migration0126],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

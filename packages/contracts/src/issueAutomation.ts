@@ -216,6 +216,20 @@ export const IssueAutomationStepLog = Schema.Struct({
 });
 export type IssueAutomationStepLog = typeof IssueAutomationStepLog.Type;
 
+export const IssueAutomationWorkspaceSync = Schema.Struct({
+  resolutionThreadId: Schema.optionalKey(ThreadId),
+  resolutionRunId: Schema.optionalKey(RunId),
+  waitingOn: Schema.optionalKey(
+    Schema.Struct({ head: Schema.String, tree: Schema.String, approved: Schema.Boolean }),
+  ),
+  branch: Schema.String,
+  base: Schema.String,
+  repair: Schema.String,
+  message: Schema.optionalKey(Schema.String),
+  status: Schema.Literals(["pending", "committed"]),
+});
+export type IssueAutomationWorkspaceSync = typeof IssueAutomationWorkspaceSync.Type;
+
 /** Durable execution record of an automated diagnosis/resolution run for one issue. */
 export const IssueAutomationTask = Schema.Struct({
   id: IssueAutomationTaskId,
@@ -246,6 +260,7 @@ export const IssueAutomationTask = Schema.Struct({
   repairConfirmedAt: Schema.optionalKey(IsoDateTime),
   assignedModelLabel: Schema.String,
   worktreeBranch: Schema.NullOr(Schema.String),
+  workspaceSync: Schema.optionalKey(IssueAutomationWorkspaceSync),
   diagnosisReport: Schema.NullOr(Schema.String),
   reviewReport: Schema.NullOr(Schema.String),
   commentSyncedAt: Schema.NullOr(IsoDateTime),
@@ -474,6 +489,7 @@ export type IssueAutomationCancelTaskInput = typeof IssueAutomationCancelTaskInp
 
 export const IssueAutomationConfirmRepairInput = Schema.Struct({
   taskId: IssueAutomationTaskId,
+  workspaceBranch: Schema.optionalKey(Schema.String),
 });
 export type IssueAutomationConfirmRepairInput = typeof IssueAutomationConfirmRepairInput.Type;
 

@@ -224,13 +224,25 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
       "解决方案：保存成功后会刷新列表。",
     ].join("\n"),
     worktreeBranch: "fix/zentao-312",
+    workspaceSync: {
+      branch: "main",
+      base: "base",
+      repair: "repair",
+      status: "pending",
+      message: "Waiting for approval on main",
+    },
   } satisfies IssueAutomationTask;
-  const publish = (task: IssueAutomationTask) =>
-    Effect.sync(() => {
-      current = { ...snapshot, tasks: [task, ...snapshot.tasks] };
-    });
+  const updates = new EventTarget();
+  const publish = (task: IssueAutomationTask) => {
+    current = { ...snapshot, tasks: [task, ...snapshot.tasks] };
+    updates.dispatchEvent(new CustomEvent("snapshot", { detail: current }));
+  };
   using _state = answerRpc(WS_METHODS.issueAutomationGetState, () => Effect.sync(() => current));
-  using _subscribe = answerRpc(WS_METHODS.issueAutomationSubscribe, () => Stream.never);
+  using _subscribe = answerRpc(WS_METHODS.issueAutomationSubscribe, () =>
+    Stream.fromEventListener<CustomEvent<IssueAutomationStateSnapshot>>(updates, "snapshot").pipe(
+      Stream.map((event) => event.detail),
+    ),
+  );
   const matchingIssue: IssueAutomationRemoteIssue = {
     connectorId,
     platform,
@@ -291,15 +303,36 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   using _scan = answerRpc(WS_METHODS.issueAutomationScanProfileIssues, unsupportedScan);
   const dispatch = vi.fn((input: IssueAutomationAnalyzeIssuesInput) =>
     input.repairFromTaskId === diagnosis.id
-      ? publish(repair).pipe(Effect.as({ tasks: [repair] }))
+      ? Effect.sync(() =>
+          publish({
+            ...repair,
+            workspaceSync: {
+              ...repair.workspaceSync,
+              message: "Waiting for local edits",
+              waitingOn: { head: "old", tree: "tree", approved: true },
+            },
+          }),
+        ).pipe(Effect.as({ tasks: [repair] }))
       : Effect.die("Expected a repair launched from the diagnosis report"),
   );
   using _dispatch = answerRpc(WS_METHODS.issueAutomationAnalyzeIssues, dispatch);
   const legacyPoll = vi.fn(() => Effect.die("The scan must not trigger polling"));
   using _legacyPoll = answerRpc(WS_METHODS.issueAutomationTriggerPoll, legacyPoll);
-  using _confirm = answerRpc(WS_METHODS.issueAutomationConfirmRepair, () =>
-    publish({ ...repair, stage: "completed", repairConfirmedAt: updatedAt }).pipe(Effect.asVoid),
+  const confirm = vi.fn(() =>
+    Effect.sync(() =>
+      publish({
+        ...repair,
+        workspaceSync: {
+          ...repair.workspaceSync,
+          status: "committed",
+          message: "Committed to main",
+        },
+        stage: "completed",
+        repairConfirmedAt: updatedAt,
+      }),
+    ),
   );
+  using _confirm = answerRpc(WS_METHODS.issueAutomationConfirmRepair, confirm);
   const writeBack = vi.fn(() => Effect.succeed({ ok: true }));
   using _writeBack = answerRpc(WS_METHODS.issueAutomationWriteBack, writeBack);
 
@@ -439,7 +472,15 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   await expect
     .element(page.getByRole("button", { name: "Sync repair to ZenTao" }))
     .not.toBeInTheDocument();
-  await page.getByRole("button", { name: "Confirm repair" }).click();
+  await expect.element(page.getByText("Waiting for local edits")).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Confirm commit to main" }))
+    .not.toBeInTheDocument();
+  publish(repair);
+  await expect.element(page.getByText("Waiting for approval on main")).toBeVisible();
+  await page.getByRole("button", { name: "Confirm commit to main" }).click();
+  await expect.element(page.getByText("Committed to main")).toBeVisible();
+  expect(confirm).toHaveBeenCalledWith({ taskId: repair.id, workspaceBranch: "main" });
   expect(writeBack).not.toHaveBeenCalled();
   await page.getByRole("button", { name: "Sync repair to ZenTao" }).click();
   const dialog = page.getByRole("dialog", { name: "Sync repair to ZenTao" });
