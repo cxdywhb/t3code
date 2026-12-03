@@ -177,7 +177,7 @@ it("labels Codex accounts with their instance name, email prefix and preferred d
 function antigravityAccount(
   instanceId: string,
   displayName: string,
-  credentialFingerprint: string,
+  accountEmailPrefix: string | undefined,
   usedPercent: number,
   resetsAt: string,
 ): ServerProvider {
@@ -187,7 +187,7 @@ function antigravityAccount(
     displayName,
     usageLimits: {
       checkedAt,
-      credentialFingerprint,
+      ...(accountEmailPrefix ? { accountEmailPrefix } : {}),
       windows: [
         {
           id: "gemini-5h",
@@ -211,15 +211,15 @@ it("shows each Antigravity account's own remaining quota and reset time", async 
           providers: [
             antigravityAccount(
               "antigravity",
-              "Antigravity",
-              "fp-account-1",
+              "personal@example.invalid",
+              "personal",
               15,
               "2026-10-25T17:00:00.000Z",
             ),
             antigravityAccount(
               "antigravity_work",
               "Work",
-              "fp-account-2",
+              undefined,
               55,
               "2026-10-25T18:00:00.000Z",
             ),
@@ -231,7 +231,7 @@ it("shows each Antigravity account's own remaining quota and reset time", async 
   await using screen = await render(
     <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
   );
-  const primary = screen.getByRole("region", { name: "Antigravity #1 Desk" });
+  const primary = screen.getByRole("region", { name: "Antigravity personal Desk" });
   const work = screen.getByRole("region", { name: "Work Desk" });
   await expect.element(primary.getByRole("button", { name: /85% left.*1h/ })).toBeVisible();
   await expect.element(work.getByRole("button", { name: /45% left.*2h/ })).toBeVisible();

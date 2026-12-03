@@ -284,21 +284,31 @@ export function antigravityUsageEnvironment(
       : {}),
     HOME: home,
     USERPROFILE: home,
-    // Keeps the CLI on the copied token file instead of the keyring entry every profile shares.
+    // Use the instance's profile instead of the OS keyring shared by every CLI instance.
     SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
     AGY_ACP_FORCE_FILE_STORAGE: "1",
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
   };
 }
 
-class AntigravitySkillLinkError extends Schema.TaggedError<AntigravitySkillLinkError>()(
-  "AntigravitySkillLinkError",
+class AntigravityProfileLinkError extends Schema.TaggedError<AntigravityProfileLinkError>()(
+  "AntigravityProfileLinkError",
   { link: Schema.String, cause: Schema.Defect() },
 ) {
   override get message(): string {
     return `Could not link Antigravity user configuration at ${this.link}.`;
   }
 }
+
+export const linkAntigravityProfilePath = (
+  target: string,
+  link: string,
+  type: "dir" | "junction" | "file",
+) =>
+  Effect.tryPromise({
+    try: () => NodeFSP.symlink(target, link, type),
+    catch: (cause) => new AntigravityProfileLinkError({ link, cause }),
+  });
 
 const antigravityUserConfigFiles = [
   ["AGENTS.md"],
@@ -356,7 +366,7 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
               if (info.isFile() && info.size === 0) return NodeFSP.unlink(link);
               return NodeFSP.rmdir(link);
             },
-            catch: (cause) => new AntigravitySkillLinkError({ link, cause }),
+            catch: (cause) => new AntigravityProfileLinkError({ link, cause }),
           }).pipe(
             Effect.as(undefined),
             Effect.mapError(() => error),
@@ -368,10 +378,7 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
         yield* fs.remove(link);
       }
       yield* fs.makeDirectory(path.dirname(link), { recursive: true });
-      yield* Effect.tryPromise({
-        try: () => NodeFSP.symlink(target, link, type),
-        catch: (cause) => new AntigravitySkillLinkError({ link, cause }),
-      });
+      yield* linkAntigravityProfilePath(target, link, type);
     }).pipe(
       Effect.catch((error) =>
         Effect.logWarning("Antigravity user configuration is not linked into the profile.", {

@@ -27,6 +27,18 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 export function dashboardLimitWindowLabel(pool: LimitPoolWindow, resolve: M): string {
+  if (pool.members[0]?.account.driver === "antigravity") {
+    switch (pool.id) {
+      case "gemini-5h":
+        return resolve(msg("Gemini · 5-hour limit"));
+      case "gemini-weekly":
+        return resolve(msg("Gemini · Weekly limit"));
+      case "3p-5h":
+        return resolve(msg("GPT / Claude (shared) · 5-hour limit"));
+      case "3p-weekly":
+        return resolve(msg("GPT / Claude (shared) · Weekly limit"));
+    }
+  }
   if (pool.kind === "weekly" && pool.label === "Weekly") {
     return resolve(msg({ context: "weekly usage quota window" })`Weekly`);
   }
@@ -52,8 +64,12 @@ export function limitDashboardAccountTitle(
 ) {
   const account = isPerAccountDashboardDriver(pool.driver) ? pool.accounts[0] : undefined;
   const email = account?.email?.trim();
-  const emailPrefix = email?.match(/^([^@]+)@[^@]+$/)?.[1];
-  const displayName = account?.displayName;
+  const emailPrefix = account?.limits.accountEmailPrefix ?? email?.match(/^([^@]+)@[^@]+$/)?.[1];
+  const configuredName = account?.displayName;
+  const displayName =
+    pool.driver === "antigravity"
+      ? (configuredName?.match(/^([^@\s]+)@[^@\s]+$/u)?.[1] ?? configuredName)
+      : configuredName;
   const alias =
     displayName === providerLabel || displayName === email || displayName === emailPrefix
       ? undefined
@@ -79,6 +95,9 @@ export function limitDashboardHeading(
   const environments = showEnvironments
     ? collectLimitPoolEnvironments(pool).map(({ label }) => label)
     : [];
+  if (pool.driver === "antigravity") {
+    return [alias ?? title, emailPrefix, ...environments].filter(Boolean).join(" · ");
+  }
   return [title, alias, ...environments, emailPrefix].filter(Boolean).join(" · ");
 }
 

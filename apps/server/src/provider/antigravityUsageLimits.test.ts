@@ -54,7 +54,7 @@ const USAGE_OUTPUT = {
 
 const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
-const probeWith = Effect.fn("probeWith")(function* (input: {
+const setupProbe = Effect.fn("setupProbe")(function* (input: {
   readonly script: string;
   readonly version?: string | null;
   readonly signedIn?: boolean;
@@ -82,8 +82,11 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
       version: input.version === undefined ? "1.5.22" : input.version,
     }),
   });
-  return yield* usage.probe;
+  return { ...usage, profileDirectory };
 });
+
+const probeWith = (input: Parameters<typeof setupProbe>[0]) =>
+  setupProbe(input).pipe(Effect.flatMap(({ probe }) => probe));
 
 // The fake agy is a POSIX shell script.
 describe("Antigravity usage limits", () => {
@@ -93,12 +96,19 @@ describe("Antigravity usage limits", () => {
         if (yield* HostProcess.isWindows) return;
         const limits = yield* probeWith({
           script: [
+            'if [ "$1" = "--settings" ]; then',
+            '  printf \'%s\' \'{"email":"work.dev@example.org"}\' | "$T3_AGY_NODE" "$T3_AGY_SCRIPT"',
+            "  exit",
+            "fi",
             `[ "$1 $2" = "usage --json" ] || exit 9`,
+            `[ -L "$HOME/.gemini/antigravity-cli" ] || exit 7`,
             `[ "$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")" = instance-token ] || exit 8`,
             `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
           ].join("\n"),
         });
         expect(limits.unavailable).toBeUndefined();
+        expect(limits.accountEmailPrefix).toBe("work.dev");
+        expect(JSON.stringify(limits)).not.toContain("example.org");
         expect(limits.windows).toEqual([
           {
             id: "3p-5h",
@@ -173,6 +183,50 @@ describe("Antigravity usage limits", () => {
           message: "Sign in with Google to see Antigravity limits.",
         });
       }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "drops the old prefix and removes only the legacy token copy when switching accounts",
+      () =>
+        Effect.gen(function* () {
+          if (yield* HostProcess.isWindows) return;
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const usage = yield* setupProbe({
+            script: [
+              'if [ "$1" = "--settings" ]; then',
+              '  "$T3_AGY_NODE" "$T3_AGY_SCRIPT" < "$HOME/.gemini/antigravity-cli/mock-status"',
+              "else",
+              `  printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+              "fi",
+            ].join("\n"),
+          });
+          const profile = path.join(usage.profileDirectory, "antigravity-acp");
+          const legacy = path.join(
+            usage.profileDirectory,
+            "usage-home",
+            ".gemini",
+            "antigravity-cli",
+          );
+          yield* fs.makeDirectory(legacy, { recursive: true });
+          const legacyToken = path.join(legacy, "antigravity-oauth-token");
+          yield* fs.writeFileString(legacyToken, "old-copy");
+          const status = path.join(profile, "mock-status");
+          yield* fs.writeFileString(status, '{"email":"first@example.org"}');
+          expect((yield* usage.probe).accountEmailPrefix).toBe("first");
+          expect(yield* fs.exists(legacyToken)).toBe(false);
+          expect(yield* fs.exists(path.join(profile, "antigravity-oauth-token"))).toBe(true);
+          yield* usage.clear;
+          yield* fs.writeFileString(status, '{"email":"second@example.net"}');
+          expect((yield* usage.probe).accountEmailPrefix).toBe("second");
+          yield* usage.clear;
+          yield* fs.writeFileString(status, "{}");
+          const anonymous = yield* usage.probe;
+          expect(anonymous.accountEmailPrefix).toBeUndefined();
+          expect(anonymous.windows.length).toBeGreaterThan(0);
+          yield* fs.writeFileString(status, '{"email":"restored@example.net"}');
+          expect((yield* usage.probe).accountEmailPrefix).toBe("restored");
+        }).pipe(Effect.scoped),
     );
   });
 });

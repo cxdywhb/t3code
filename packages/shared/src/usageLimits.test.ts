@@ -1446,7 +1446,13 @@ describe("pooled account columns", () => {
 
   it("splits Antigravity accounts into separate pools in dashboard view while keeping pooled view combined", () => {
     const first = {
-      ...account("ag-a", [{ ...window, id: "gemini-5h" }]),
+      ...account("ag-a", [
+        { ...weekly, id: "3p-weekly" },
+        { ...window, id: "3p-5h" },
+        { ...weekly, id: "gemini-weekly" },
+        { ...window, id: "gemini-5h" },
+        { ...window, id: "future-5h", label: "Future" },
+      ]),
       driver: ProviderDriverKind.make("antigravity"),
       displayName: "Antigravity",
     };
@@ -1464,6 +1470,13 @@ describe("pooled account columns", () => {
     expect(dashboard.map((pool) => pool.accounts.map((member) => member.key))).toEqual([
       ["ag-a"],
       ["ag-b"],
+    ]);
+    expect(displayLimitWindows(dashboard[0]!).map((row) => row.id)).toEqual([
+      "gemini-5h",
+      "gemini-weekly",
+      "3p-5h",
+      "3p-weekly",
+      "future-5h",
     ]);
   });
 });
