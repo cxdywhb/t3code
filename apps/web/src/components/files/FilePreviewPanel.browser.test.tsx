@@ -260,6 +260,7 @@ function filePreview(
   workspaceMutationId: string | null = null,
   reveal: { line: number; requestId: number } | null = null,
   thread = threadRef,
+  preferMarkdownPreview = false,
 ) {
   return (
     <FilePreviewPanel
@@ -272,6 +273,7 @@ function filePreview(
       keybindings={[]}
       availableEditors={[]}
       openInShortcutEnabled={false}
+      preferMarkdownPreview={preferMarkdownPreview}
       revealLine={reveal?.line ?? null}
       revealRequestId={reveal?.requestId ?? 0}
       onOpenFile={vi.fn()}
@@ -1878,6 +1880,32 @@ describe("rendered Markdown scroll position", () => {
       expect(position?.heading).toBe(saved?.heading);
       expect(Math.abs((position?.offset ?? 0) - (saved?.offset ?? 0))).toBeLessThanOrEqual(2);
     });
+
+  it("opens chat citations at the rendered block even after viewing source", async () => {
+    using _settings = setup();
+    using _style = withAppCss();
+    localStorage.setItem("t3code.renderMarkdown", "false");
+    markdownPreview(false, sections, "cited.md");
+    const open = (line: number, requestId: number) =>
+      sized(filePreview("cited.md", null, { line, requestId }, threadRef, true));
+    await using screen = await render(open(601, 1));
+    const expectSectionInView = (index: number) =>
+      vi.waitFor(() => {
+        const heading = screen
+          .getByRole("heading", { name: `Section ${index}`, exact: true })
+          .element();
+        const viewport = scroller().getBoundingClientRect();
+        expect(heading.getBoundingClientRect().top).toBeGreaterThanOrEqual(viewport.top - 1);
+        expect(heading.getBoundingClientRect().bottom).toBeLessThanOrEqual(viewport.bottom + 1);
+      });
+    await expectSectionInView(150);
+    await screen.getByRole("button", { name: "Show markdown source" }).click();
+    await expect
+      .element(screen.getByRole("button", { name: "Show rendered markdown" }))
+      .toBeVisible();
+    await screen.rerender(open(81, 2));
+    await expectSectionInView(20);
+  });
 
   it("restores each file's reading position after the preview remounts", async () => {
     using _settings = setup();

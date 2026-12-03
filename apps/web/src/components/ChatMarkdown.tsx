@@ -154,7 +154,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { cn } from "../lib/utils";
 import { resolveRemoteOpenState, useRemoteOpenResolution } from "../remoteOpen";
-import { rightPanelHostRef, useRightPanelStore } from "../rightPanelStore";
+import { openChatFile, rightPanelHostRef, useRightPanelStore } from "../rightPanelStore";
 import { useOpenIssueLink } from "../lib/openIssueLink";
 import { issueTrackerEnvironment } from "../state/issueTrackers";
 import { useEnvironmentQuery } from "../state/query";
@@ -979,15 +979,13 @@ function useChatMarkdownState(
         (project) => project.environmentId === environmentId && project.id === shell?.projectId,
       )?.workspaceRoot;
     const openAt = (path: string) =>
-      useRightPanelStore
-        .getState()
-        .openFile(
-          threadRef,
-          cwd && panelRoot !== undefined && cwd !== panelRoot
-            ? resolveWorkspaceFilePath(path, cwd)
-            : path,
-          fileLinkMeta.line,
-        );
+      openChatFile(
+        threadRef,
+        cwd && panelRoot !== undefined && cwd !== panelRoot
+          ? resolveWorkspaceFilePath(path, cwd)
+          : path,
+        fileLinkMeta.line,
+      );
     if (
       fileLinkMeta.workspaceLookupPath === null ||
       !cwd ||

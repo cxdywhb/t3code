@@ -5,7 +5,7 @@ import { T, useGT } from "gt-react";
 import { Children, cloneElement, isValidElement, type ReactNode } from "react";
 import { matchInlineSkills } from "@t3tools/shared/inlineSkills";
 
-import { useRightPanelStore } from "~/rightPanelStore";
+import { openChatFile } from "~/rightPanelStore";
 import { SKILL_CHIP_ICON_SVG } from "../composerInlineChip";
 import { ContextChipPopover } from "../contextChipParts";
 import { Button } from "../ui/button";
@@ -116,7 +116,7 @@ export function skillInstructionsOpener(
   skill: Pick<ServerProviderSkill, "path"> | undefined,
 ) {
   if (!threadRef || !skill?.path) return undefined;
-  return () => useRightPanelStore.getState().openFile(threadRef, skill.path);
+  return () => openChatFile(threadRef, skill.path);
 }
 
 export function SkillChipPopover(props: {

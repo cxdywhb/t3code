@@ -168,6 +168,7 @@ interface FilePreviewPanelProps {
   keybindings: ResolvedKeybindingsConfig;
   availableEditors: ReadonlyArray<EditorId>;
   openInShortcutEnabled: boolean;
+  preferMarkdownPreview?: boolean;
   revealLine: number | null;
   revealRequestId: number;
   onOpenFile: (relativePath: string) => void;
@@ -1240,19 +1241,16 @@ function RenderedMarkdownSurface({
   threadRef,
   workspaceMutationId,
   readOnly,
+  revealLine,
+  revealRequestId,
   onPendingChange,
 }: Omit<
   EditableFileSurfaceProps,
-  | "resolvedTheme"
-  | "composerDraftTarget"
-  | "revealLine"
-  | "revealRequestId"
-  | "wordWrap"
-  | "onPostRender"
-  | "onEditorChange"
+  "resolvedTheme" | "composerDraftTarget" | "wordWrap" | "onPostRender" | "onEditorChange"
 > & {
   threadRef: ScopedThreadRef;
   readOnly: boolean;
+  revealLine: number | null;
   workspaceMutationId: string | null;
 }) {
   const saveTarget = { environmentId, cwd, relativePath };
@@ -1270,6 +1268,8 @@ function RenderedMarkdownSurface({
 
   return (
     <ChunkedMarkdown
+      key={revealRequestId}
+      revealLine={revealLine}
       {...splitMarkdown(contents)}
       cwd={cwd}
       relativePath={relativePath}
@@ -1330,6 +1330,7 @@ function FilePreviewPanelContent({
   keybindings,
   availableEditors,
   openInShortcutEnabled,
+  preferMarkdownPreview,
   revealLine,
   revealRequestId,
   onOpenFile,
@@ -1436,7 +1437,6 @@ function FilePreviewPanelContent({
     true,
     Schema.Boolean,
   );
-  // Reveal ids restart at one per file; pair with the path so dismissal cannot swallow another file's reveal.
   const [handledReveal, setHandledReveal] = useState<{ path: string; requestId: number } | null>(
     null,
   );
@@ -1452,11 +1452,15 @@ function FilePreviewPanelContent({
   );
   const tableDelimiter =
     previewPath && attachment === undefined ? filePreviewDelimiter({ name: previewPath }) : null;
-  const revealHandled =
-    revealLine === null ||
-    (handledReveal?.path === relativePath && handledReveal.requestId === revealRequestId);
+  const toggledThisRequest =
+    handledReveal?.path === relativePath && handledReveal.requestId === revealRequestId;
+  const revealHandled = revealLine === null || toggledThisRequest;
   const markdownRenderable = isMarkdown && (file.data?.byteLength ?? 0) <= FULL_TEXT_MAX_BYTES;
-  const renderMarkdown = markdownRenderable && renderMarkdownPreferred && revealHandled;
+  const renderMarkdown =
+    markdownRenderable &&
+    (toggledThisRequest
+      ? renderMarkdownPreferred
+      : preferMarkdownPreview || (renderMarkdownPreferred && revealLine === null));
   const renderMermaid = isMermaid && renderMermaidPreferred && revealHandled;
   const renderBrowserFile = isPdf || (isHtml && renderBrowserFilePreferred && revealHandled);
   const renderTable = tableDelimiter !== null && renderTablePreferred && revealHandled;
@@ -1749,7 +1753,7 @@ function FilePreviewPanelContent({
                 const pressed = !rendered;
                 setRenderedPreferred(pressed);
                 setHandledReveal(
-                  pressed && relativePath !== null
+                  (pressed || preferMarkdownPreview) && relativePath !== null
                     ? { path: relativePath, requestId: revealRequestId }
                     : null,
                 );
@@ -2023,6 +2027,8 @@ function FilePreviewPanelContent({
                 relativePath={relativePath}
                 threadRef={threadRef}
                 contents={file.data.contents}
+                revealLine={revealLine}
+                revealRequestId={revealRequestId}
                 // A refresh re-mints embedded images too; their cached URLs keep the old bytes.
                 workspaceMutationId={withRefreshRevision(workspaceMutationId, fileRefreshRevision)}
                 readOnly={

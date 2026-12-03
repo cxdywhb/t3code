@@ -17,9 +17,8 @@ test(
     });
     await t3.open(thread);
 
-    await screen.getByRole("button", /^Agent See/).tap();
+    await screen.getByRole("button", /See :codex-file-citation/).tap();
     await screen.getByRole("link", /^release\.md/).tap();
-    await screen.getByRole("button", "Show rendered markdown").tap();
     await screen.getByText("Shared explanation.", { exact: false }).waitFor();
     await app.screenshot("footnote-backlinks");
     await expect(browser.locator("section[data-footnotes] a[data-footnote-backref]")).toHaveCount(

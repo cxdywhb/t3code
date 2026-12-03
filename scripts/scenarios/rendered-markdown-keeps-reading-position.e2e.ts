@@ -15,6 +15,9 @@ test(
   "Rendered Markdown returns to where each file was being read",
   WEB,
   async ({ t3, app, browser, screen }) => {
+    await browser.addInitScript(() => {
+      localStorage.setItem("t3code:client-settings:v1", JSON.stringify({ language: "en" }));
+    });
     const project = await t3.project("reading", {
       "long.md": sections("Long"),
       "other.md": sections("Other"),
@@ -52,7 +55,6 @@ test(
     await t3.open(first);
     await expandMessage();
     await openFile("long.md");
-    await screen.getByRole("button", "Show rendered markdown").tap();
     await expect.poll(reading).toBe("Long section 0");
     await scrollBy(3000);
     await expect.poll(reading).toMatch(/^Long section [1-9]/);
