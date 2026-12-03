@@ -63,10 +63,11 @@ test(
     await screen.getByRole("button", /^Runs/).tap();
     await expect(screen.getByText("Queued", { exact: true })).toBeVisible();
     await screen.getByRole("button", /^Automation/).tap();
-    const polling = screen.getByRole("switch", "Toggle unattended polling for Read-only diagnosis");
+    const polling = screen.getByRole("switch", "Automatic polling Read-only diagnosis");
     await expect(polling).toHaveAttribute("aria-checked", "true");
-    await polling.tap();
+    await screen.getByText("Automatic polling", { exact: true }).tap();
     await expect(polling).toHaveAttribute("aria-checked", "false");
+    await expect(screen.getByRole("button", "Scan now")).toBeEnabled();
 
     await screen.getByRole("button", /^Runs/).tap();
     await expect(screen.getByText("Cancelled", { exact: true })).toBeVisible();

@@ -27,6 +27,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "../ui/empty";
+import { Label } from "../ui/label";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Switch } from "../ui/switch";
 import type { SelectableProjectOption } from "./IssueAutomationConfigModals";
@@ -233,12 +234,15 @@ export function IssueAutomationRulesView({
               projects.find((p) => p.id === prof.repositories.primaryProjectId)?.title ??
               prof.repositories.primaryProjectId;
             const siblingCount = Math.max(0, prof.repositories.linkedProjectIds.length - 1);
+            const ruleNameId = `issue-rule-name-${prof.id}`;
+            const pollingId = `issue-rule-polling-${prof.id}`;
+            const pollingLabelId = `${pollingId}-label`;
             return (
               <SettingsRow
                 key={prof.id}
                 title={
                   <span className="inline-flex flex-wrap items-center gap-2">
-                    <span>{prof.name}</span>
+                    <span id={ruleNameId}>{prof.name}</span>
                     <Badge variant="secondary" size="sm">
                       #{prof.scopeId} · {prof.scopeName}
                     </Badge>
@@ -287,7 +291,7 @@ export function IssueAutomationRulesView({
                   </span>
                 }
                 control={
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {environmentId ? (
                       <Button
                         size="xs"
@@ -304,14 +308,22 @@ export function IssueAutomationRulesView({
                       <T>Edit</T>
                     </Button>
                     {environmentId ? (
-                      <Switch
-                        size="sm"
-                        checked={prof.enabled}
-                        aria-label={gt("Toggle unattended polling for {name}", {
-                          name: prof.name,
-                        })}
-                        onCheckedChange={(checked) => onToggleProfile(prof.id, checked)}
-                      />
+                      <div className="inline-flex items-center gap-2 border-l border-border pl-2">
+                        <Switch
+                          id={pollingId}
+                          size="sm"
+                          checked={prof.enabled}
+                          aria-labelledby={`${pollingLabelId} ${ruleNameId}`}
+                          onCheckedChange={(checked) => onToggleProfile(prof.id, checked)}
+                        />
+                        <Label
+                          id={pollingLabelId}
+                          htmlFor={pollingId}
+                          className="cursor-pointer whitespace-nowrap"
+                        >
+                          <T>Automatic polling</T>
+                        </Label>
+                      </div>
                     ) : null}
                     {environmentId ? (
                       <Menu>
