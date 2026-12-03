@@ -1475,7 +1475,9 @@ const make = Effect.gen(function* () {
             ...(retry === undefined ? {} : { attemptNumber: retry.attemptNumber }),
           } satisfies IssueAutomationMessageSummary;
 
-          const threadTitle = `[${repair ? "手动修复" : "自动诊断"}] ${detail.displayKey} ${detail.title.slice(0, 60)}`;
+          const triggerLabel = current.trigger === "poll" ? "自动" : "手动";
+          const actionLabel = summary.mode === "diagnose" ? "诊断" : "修复";
+          const threadTitle = `[${triggerLabel}${actionLabel}] ${detail.displayKey} ${detail.title.slice(0, 60)}`;
           let primaryOutcome = yield* Effect.result(
             runModelTurnAndExtractText({
               projectId: targetProject.id,

@@ -200,6 +200,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     let holdPoll = false;
     const outbound: Array<{ readonly url: string; readonly body: unknown }> = [];
     const writeBacks: IssueAutomationWriteBackAction[] = [];
+    const startedTitles: string[] = [];
     const startedMessages: ThreadLaunchService.ThreadLaunchInitialMessage[] = [];
     const project: OrchestrationProjectShell = {
       id: ProjectId.make("proj-example"),
@@ -572,6 +573,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       }),
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({
         launch: (input) => {
+          startedTitles.push(input.title);
           if (input.initialMessage) startedMessages.push(input.initialMessage);
           if (
             input.initialMessage?.context?.issueAutomation?.issueKey === "#2846" &&
@@ -859,6 +861,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       yield* Deferred.succeed(finishPoll, undefined);
       expect((yield* Fiber.join(poll)).enqueuedCount).toBe(1);
       const afterPoll = yield* whenSettled();
+      expect(startedTitles.at(-1)).toBe(`[自动诊断] ${detail.displayKey} ${detail.title}`);
       expect(afterPoll.profiles[0]?.feishuNotification).toEqual({
         enabled: false,
         hasWebhook: true,
@@ -877,10 +880,16 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       });
       expect((yield* pollAgain).enqueuedCount).toBe(0);
       expect(startedMessages).toHaveLength(1);
+      yield* service.saveProfile({
+        ...enable,
+        policy: { ...input.policy, actionMode: "fix_worktree_review" },
+        feishuNotification: { enabled: false },
+      });
       detail = { ...detail, updatedAt: "2026-11-25T00:00:00.000Z" };
       expect((yield* pollAgain).enqueuedCount).toBe(1);
       const [updatedTask] = yield* repository.listIssueTasks(connector.id, detail.key);
       yield* whenSettled(updatedTask!.id);
+      expect(startedTitles.at(-1)).toBe(`[自动修复] ${detail.displayKey} ${detail.title}`);
 
       yield* service.saveProfile(enable);
       const run = (issueKey: string) =>
@@ -893,6 +902,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           })
           .pipe(Effect.map(({ tasks }) => tasks[0]!.id));
       yield* whenSettled(yield* run("2846"));
+      expect(startedTitles.at(-1)).toBe(`[手动诊断] ${detail.displayKey} ${detail.title}`);
       expect(startedMessages.at(-1)).toMatchObject({
         text: expect.stringContaining(detail.stepsMarkdown),
         context: {
@@ -941,6 +951,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       });
       const failedRepairId = repairFailure.tasks[0]!.id;
       const failed = yield* whenSettled(failedRepairId);
+      expect(startedTitles.at(-1)).toBe(`[手动修复] ${detail.displayKey} ${detail.title}`);
       expect(failed.tasks.find((task) => task.id === failedRepairId)?.lastError).toContain(
         providerError,
       );
