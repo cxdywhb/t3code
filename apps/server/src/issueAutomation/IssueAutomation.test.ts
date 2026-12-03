@@ -228,6 +228,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     let producesRepair = true;
     let acceptsWriteBack = true;
     const autoResolveIssues = ["2860", "2861", "2862", "2863", "2864"];
+    let repairWaitTimedOut = false;
     const timeoutRunId = RunId.make("run:issue-2846:timeout");
     let failedModelRun: OrchestrationV2Run | undefined;
     const providerError = "Selected model is at capacity. Please try a different model.";
@@ -678,6 +679,14 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
               };
             if (input.threadId === repairThreadId) {
               expect(input.runId).toBe(repairRunId);
+              if (!repairWaitTimedOut) {
+                repairWaitTimedOut = true;
+                return {
+                  threadId: repairThreadId,
+                  run: { ...repairRun(), status: "running" as const },
+                  timedOut: true,
+                };
+              }
               yield* input.onUserInputPending!();
               yield* Deferred.succeed(repairWaiting, undefined);
               yield* Deferred.await(answerRepair);

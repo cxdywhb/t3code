@@ -13048,8 +13048,6 @@
   "38c413e729772e13": "running",
   "b777500b1833ae15": "concluded runs",
   "361b4fb4844ca98c": "First-pass success",
-  "fcd050d6caff1976": "passed",
-  "b73ba9f300cb3f6e": "review",
   "c26cc4f576ea4c63": "failed",
   "a9e4f0764cab6206": "Avg diagnosis time",
   "5b32b6f4d465657a": "Min",
@@ -13064,7 +13062,6 @@
   "3f17354be2aea944": "unattended",
   "ea480e141dc40e96": "Off-hours",
   "2641e96ead74fb75": "Synced",
-  "c80e8484e7cf878f": "Pipeline outcome distribution",
   "496f4b9a48eba645": "Completed",
   "4ccc95ceb067e9c4": "Needs review",
   "622a159ad0eabdcb": "Running",
@@ -13081,7 +13078,6 @@
   "d6069d457c9c857b": "Bug severity resolution matrix",
   "6ca68500cc14f191": "critical",
   "81fe337541b71f83": "Model performance & ROI leaderboard",
-  "421cad45cf4ba3c9": "Compare first-pass reliability, speed, and code-fix output across models.",
   "2e5e05b01881a7f0": "runs",
   "5e35378f959f3ac4": "Avg",
   "f7d1c5e8179d3480": "fixes",
@@ -13993,5 +13989,12 @@
   "f64fd825f7afefab": "Regeln anzeigen",
   "8133518966db0446": "Anzahl pausierter Regeln wegen fehlenden Produktzugriffs: {count}.",
   "a9ae4f0152f0d515": "Prüfe das ZenTao-Konto und die Instanz, bevor du die Verbindung ersetzt.",
-  "ee2e4562ff3c6874": "Wartet"
+  "ee2e4562ff3c6874": "Wartet",
+  "7cda14a9e8aaefb0": "Gestoppt",
+  "6e1cf7870eb5af9c": "Pausiert",
+  "2ae1652c13b9d129": "Probleme mit abgeschlossenem Lauf",
+  "7315672080010972": "beendete Erstversuche",
+  "93dce92151055ddd": "Laufergebnisse (inkl. Wiederholungen)",
+  "a57443f0491eeab8": "Erfolgsquote, Geschwindigkeit und Codekorrekturen nach Modell vergleichen.",
+  "4a2b750189e477cc": "Analysefilter entfernen"
 }

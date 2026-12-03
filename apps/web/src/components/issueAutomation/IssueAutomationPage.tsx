@@ -223,7 +223,6 @@ export function IssueAutomationPage() {
     issueAutomationEnvironment.writeBack.permissionAtom(environmentId),
   );
   const { snapshot } = useIssueAutomationLiveState(environmentId);
-  const taskGroups = groupIssueAutomationTasks(snapshot.tasks);
 
   const storageKey = `t3code:issue-automation:prefs:v1:${environmentId ?? "default"}`;
   const [prefs, setPrefs] = useLocalStorage(
@@ -243,8 +242,10 @@ export function IssueAutomationPage() {
 
   const projectTitleById = new Map(envProjects.map((p) => [p.id as string, p.title]));
 
+  const [fromAnalytics, setFromAnalytics] = useState(false);
   const activeTab = prefs.activeTab;
   const setActiveTab = (next: WorkbenchTab) => {
+    setFromAnalytics(false);
     setPrefs((prev) => ({ ...prev, activeTab: next }));
   };
 
@@ -280,6 +281,17 @@ export function IssueAutomationPage() {
   const [page, setPage] = useState(1);
   const [runQuery, setRunQuery] = useState("");
   const [runProjectKey, setRunProjectKey] = useState("all");
+  const analyticsSummary = computeIssueAutomationAnalytics({
+    tasks: snapshot.tasks,
+    range: analyticsRange,
+    scopeMode: analyticsScopeMode,
+    currentConnectorId: activeConnector?.id ?? null,
+    currentScopeId: effectiveScopeId,
+    projectTitleById,
+  });
+
+  const runTasks = fromAnalytics ? analyticsSummary.filteredTasks : snapshot.tasks;
+  const taskGroups = groupIssueAutomationTasks(runTasks);
   const runProjects = new Map<
     string,
     { key: string; name: string; updatedAt: string; groups: typeof taskGroups }
@@ -601,20 +613,9 @@ export function IssueAutomationPage() {
     environmentId !== null;
   const desktopInspectorVisible = inspectorActive && isWideDesktop;
 
-  const analyticsSummary = computeIssueAutomationAnalytics({
-    tasks: snapshot.tasks,
-    range: analyticsRange,
-    scopeMode: analyticsScopeMode,
-    currentConnectorId: activeConnector?.id ?? null,
-    currentScopeId: effectiveScopeId,
-    projectTitleById,
-  });
-
   const runsQuickSummary = computeIssueAutomationAnalytics({
     tasks:
-      selectedRunProject === "all"
-        ? snapshot.tasks
-        : projectGroups.flatMap((group) => group.attempts),
+      selectedRunProject === "all" ? runTasks : projectGroups.flatMap((group) => group.attempts),
     range: "all",
     scopeMode: "all",
     currentConnectorId: activeConnector?.id ?? null,
@@ -901,7 +902,8 @@ export function IssueAutomationPage() {
   };
 
   const groupCounts = {
-    all: projectGroups.length,
+    all: 0,
+    cancelled: 0,
     active: 0,
     paused: 0,
     needs_human: 0,
@@ -917,27 +919,20 @@ export function IssueAutomationPage() {
   const sections = visibleProjects
     .map((project) => ({
       ...project,
-      groups: project.groups.filter(({ latest, attempts }) => {
-        const stage = latest.stage;
-        const filter =
-          stage === "cancelled"
-            ? "all"
-            : isStageActive(stage)
-              ? "active"
-              : stage === "needs_human" || stage === "completed" || stage === "paused"
-                ? stage
-                : "failed";
-        if (filter !== "all") groupCounts[filter] += 1;
-        return (
-          (runFilter === "all" || runFilter === filter) &&
-          (!query ||
-            attempts.some(
-              (task) =>
-                task.displayKey.toLowerCase().includes(query) ||
-                task.issueTitle.toLowerCase().includes(query) ||
-                task.assignedModelLabel.toLowerCase().includes(query),
-            ))
-        );
+      groups: project.groups.flatMap(({ key, attempts }) => {
+        const matching = attempts.filter((task) => {
+          const filter = isStageActive(task.stage) ? "active" : task.stage;
+          groupCounts.all += 1;
+          groupCounts[filter] += 1;
+          return (
+            (runFilter === "all" || runFilter === filter) &&
+            (!query ||
+              [task.displayKey, task.issueTitle, task.assignedModelLabel].some((value) =>
+                value.toLowerCase().includes(query),
+              ))
+          );
+        });
+        return matching[0] ? [{ key, latest: matching[0], attempts: matching }] : [];
       }),
     }))
     .filter((project) => project.groups.length > 0);
@@ -1135,7 +1130,7 @@ export function IssueAutomationPage() {
                   ) : (
                     <WorkflowIcon className="size-3.5" />
                   )}
-                  <T>Runs</T> ({taskGroups.length})
+                  <T>Runs</T> ({runTasks.length})
                 </Toggle>
                 <Toggle value="analytics">
                   <BarChart3Icon className="size-3.5" />
@@ -1624,6 +1619,11 @@ export function IssueAutomationPage() {
                         </span>
                       </span>
                     </Toggle>
+                    {groupCounts.cancelled > 0 || runFilter === "cancelled" ? (
+                      <Toggle value="cancelled">
+                        <T>Stopped</T> {groupCounts.cancelled}
+                      </Toggle>
+                    ) : null}
                     <Toggle value="failed">
                       <span className="inline-flex items-center gap-1.5">
                         <XCircleIcon />
@@ -1638,6 +1638,11 @@ export function IssueAutomationPage() {
                   </ToggleGroup>
 
                   <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+                    {fromAnalytics && (
+                      <Button size="xs" variant="ghost" onClick={() => setFromAnalytics(false)}>
+                        <T>Clear analytics scope</T>
+                      </Button>
+                    )}
                     <Select
                       value={selectedRunProject}
                       onValueChange={(next) => {
@@ -2027,6 +2032,10 @@ export function IssueAutomationPage() {
                 <IssueAutomationAnalyticsView
                   summary={analyticsSummary}
                   onJumpToRuns={(targetFilter) => {
+                    setFromAnalytics(true);
+                    setRunProjectKey("all");
+                    setRunQuery("");
+                    setInspectorOpen(false);
                     setPrefs((prev) => ({
                       ...prev,
                       activeTab: "runs",

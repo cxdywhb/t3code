@@ -119,6 +119,7 @@ import type {
 import * as PluginRegistry from "./plugin/PluginRegistry.ts";
 
 const MODEL_INACTIVITY_TIMEOUT_MS = 25 * 60 * 1000;
+const MODEL_RUN_STOPPED = "modelRunStopped";
 const WAIT_FOR_MODEL_RESULT = "waitForModelResult";
 function isModelWaitTimeout(message: string | null) {
   // Older task rows stored timeouts under the generic runModelTurn operation.
@@ -785,6 +786,7 @@ const make = Effect.gen(function* () {
       readonly existingThreadId?: ThreadId | undefined;
       readonly automaticDiagnosisId?: IssueAutomationTaskId | undefined;
       readonly onUserInputPending: () => Effect.Effect<void>;
+      readonly onIdle?: (() => Effect.Effect<void, IssueAutomationError>) | undefined;
       readonly onStarted: (
         threadId: ThreadId,
         runId: RunId,
@@ -858,6 +860,7 @@ const make = Effect.gen(function* () {
         threadId,
         runId,
         onUserInputPending: input.onUserInputPending,
+        onIdle: input.onIdle,
         ...(input.existingThreadId === undefined ? {} : { messageId }),
       });
     },
@@ -870,9 +873,10 @@ const make = Effect.gen(function* () {
       readonly runId: RunId;
       readonly messageId?: MessageId;
       readonly onUserInputPending: () => Effect.Effect<void>;
+      readonly onIdle?: (() => Effect.Effect<void, IssueAutomationError>) | undefined;
     }) {
       const { threadId, runId } = input;
-      const waited = yield* threadManagement.waitForThread({
+      const wait = threadManagement.waitForThread({
         projectId: input.projectId,
         threadId,
         runId,
@@ -880,6 +884,15 @@ const make = Effect.gen(function* () {
         onUserInputPending: input.onUserInputPending,
         untilDelegatedWorkSettled: true,
       });
+
+      // A quiet provider can still return its report. Keep the original run and pipeline alive.
+      let waited = yield* wait;
+      if (waited.timedOut && waited.run !== null && input.onIdle) {
+        yield* input.onIdle();
+        do {
+          waited = yield* wait;
+        } while (waited.timedOut && waited.run !== null);
+      }
 
       const projection = yield* threadManagement.getThreadProjection(threadId);
       const source = projection.runs.find((run) => run.id === runId);
@@ -910,6 +923,12 @@ const make = Effect.gen(function* () {
         return yield* new IssueAutomationError({
           operation: WAIT_FOR_MODEL_RESULT,
           detail: providerFailure ? `${timeout}，会话报错：${providerFailure.message}` : timeout,
+        });
+      }
+      if (terminalRun?.status === "interrupted" || terminalRun?.status === "cancelled") {
+        return yield* new IssueAutomationError({
+          operation: MODEL_RUN_STOPPED,
+          detail: "模型运行已中止",
         });
       }
       if (providerFailure !== null || terminalRun?.status !== "completed") {
@@ -1296,6 +1315,14 @@ const make = Effect.gen(function* () {
 
     let current = initialTask;
     const onUserInputPending = () => notifyTask(current, false, true);
+    const onIdle = () =>
+      updateTaskState(
+        current,
+        {},
+        {
+          message: "连续 25 分钟未检测到进展，仍在等待原模型轮次结束。可查看关联会话或停止任务。",
+        },
+      ).pipe(Effect.asVoid);
     const recordPrimaryRun = Effect.fn("IssueAutomationService.recordPrimaryRun")(function* (
       threadId: ThreadId,
       runId: RunId,
@@ -1321,6 +1348,7 @@ const make = Effect.gen(function* () {
               const result = yield* collectModelResult({
                 ...resumed.run,
                 onUserInputPending,
+                onIdle,
               });
               const connector = yield* getConnector(current.connectorId).pipe(
                 Effect.orElseSucceed(() => undefined),
@@ -1518,6 +1546,7 @@ const make = Effect.gen(function* () {
               existingThreadId: retry?.threadId ?? undefined,
               automaticDiagnosisId,
               onUserInputPending,
+              onIdle,
               onStarted: recordPrimaryRun,
             }),
           );
@@ -1528,7 +1557,8 @@ const make = Effect.gen(function* () {
             models.fallbackModel !== null &&
             !(
               isIssueAutomationError(primaryOutcome.failure) &&
-              primaryOutcome.failure.operation === WAIT_FOR_MODEL_RESULT
+              (primaryOutcome.failure.operation === WAIT_FOR_MODEL_RESULT ||
+                primaryOutcome.failure.operation === MODEL_RUN_STOPPED)
             )
           ) {
             const fallbackLabel = formatModelLabel(models.fallbackModel);
@@ -1569,12 +1599,23 @@ const make = Effect.gen(function* () {
                 existingThreadId: retry?.threadId ?? undefined,
                 automaticDiagnosisId,
                 onUserInputPending,
+                onIdle,
                 onStarted: recordPrimaryRun,
               }),
             );
           }
 
           if (primaryOutcome._tag === "Failure") {
+            if (
+              isIssueAutomationError(primaryOutcome.failure) &&
+              primaryOutcome.failure.operation === MODEL_RUN_STOPPED
+            ) {
+              return yield* updateTaskState(
+                current,
+                { stage: "cancelled" },
+                { message: primaryOutcome.failure.detail },
+              );
+            }
             const errMsg =
               primaryOutcome.failure instanceof Error
                 ? primaryOutcome.failure.message
@@ -1646,6 +1687,7 @@ const make = Effect.gen(function* () {
                 }),
                 summary: { ...summary, mode: "review" },
                 onUserInputPending,
+                onIdle,
                 onStarted: recordReviewRun,
               }),
             );

@@ -18,6 +18,7 @@ export const RunStatusFilterSchema = Schema.Literals([
   "needs_human",
   "completed",
   "failed",
+  "cancelled",
 ]);
 export type RunStatusFilter = typeof RunStatusFilterSchema.Type;
 
@@ -308,6 +309,8 @@ export interface DailyThroughputPoint {
   readonly needsHuman: number;
   readonly failed: number;
   readonly active: number;
+  readonly paused: number;
+  readonly cancelled: number;
   readonly total: number;
   readonly hoursSaved: number;
 }
@@ -349,14 +352,16 @@ export interface IssueAutomationAnalyticsSummary {
   readonly filteredTasks: ReadonlyArray<IssueAutomationTask>;
   readonly uniqueIssuesCount: number;
   readonly totalRunsCount: number;
-  readonly todayRunsCount: number;
   readonly activeCount: number;
   readonly completedCount: number;
   readonly needsHumanCount: number;
   readonly failedCount: number;
   readonly cancelledCount: number;
   readonly validRunsCount: number;
-  readonly finishedRunsCount: number;
+  readonly firstPassTotal: number;
+  readonly firstPassCompleted: number;
+  readonly completedIssuesCount: number;
+  readonly pausedCount: number;
   readonly completionRate: number | null;
   readonly successRate: number | null;
   readonly avgDurationMs: number | null;
@@ -418,11 +423,6 @@ export function computeIssueAutomationAnalytics(input: {
         )
       : input.tasks;
 
-  const todayRunsCount = scopeFiltered.filter((t) => {
-    const ms = Date.parse(t.createdAt);
-    return Number.isFinite(ms) && ms >= startOfTodayMs;
-  }).length;
-
   const filteredTasks =
     cutoffMs === null
       ? scopeFiltered
@@ -436,6 +436,7 @@ export function computeIssueAutomationAnalytics(input: {
   let needsHumanCount = 0;
   let failedCount = 0;
   let cancelledCount = 0;
+  let pausedCount = 0;
   let unattendedCount = 0;
   let offHoursConcludedCount = 0;
   let commentSyncedCount = 0;
@@ -454,6 +455,7 @@ export function computeIssueAutomationAnalytics(input: {
       if (task.reviewReport) crossReviewInterceptCount += 1;
     } else if (task.stage === "failed") failedCount += 1;
     else if (task.stage === "cancelled") cancelledCount += 1;
+    else if (task.stage === "paused") pausedCount += 1;
 
     if (task.trigger === "poll") unattendedCount += 1;
     if (task.commentSyncedAt !== null) commentSyncedCount += 1;
@@ -487,12 +489,37 @@ export function computeIssueAutomationAnalytics(input: {
   const totalRunsCount = filteredTasks.length;
   const validRunsCount = totalRunsCount - cancelledCount;
   const concludedRunsCount = completedCount + needsHumanCount;
-  const finishedRunsCount = completedCount + needsHumanCount + failedCount;
+  // Select from the whole history first: a retry inside the window cannot become a first attempt.
+  const firstByIssue = new Map<string, IssueAutomationTask>();
+  for (const task of scopeFiltered) {
+    if (task.isRepeatAttempt) continue;
+    const key = JSON.stringify([task.connectorId, task.issueKey]);
+    const first = firstByIssue.get(key);
+    if (
+      !first ||
+      task.createdAt < first.createdAt ||
+      (task.createdAt === first.createdAt && task.id < first.id)
+    )
+      firstByIssue.set(key, task);
+  }
+  const firstPass = [...firstByIssue.values()].filter(
+    (task) =>
+      (cutoffMs === null || Date.parse(task.createdAt) >= cutoffMs) &&
+      (task.stage === "completed" ||
+        task.stage === "failed" ||
+        task.stage === "needs_human" ||
+        task.stage === "cancelled"),
+  );
+  const firstPassTotal = firstPass.length;
+  const firstPassCompleted = firstPass.filter((task) => task.stage === "completed").length;
+  const completedIssuesCount = [...bestTaskByIssue.values()].filter(
+    (task) => task.stage === "completed",
+  ).length;
 
   const completionRate =
     validRunsCount > 0 ? Math.round((concludedRunsCount / validRunsCount) * 1000) / 10 : null;
   const successRate =
-    finishedRunsCount > 0 ? Math.round((completedCount / finishedRunsCount) * 1000) / 10 : null;
+    firstPassTotal > 0 ? Math.round((firstPassCompleted / firstPassTotal) * 1000) / 10 : null;
 
   const avgDurationMs =
     concludedDurations.length > 0
@@ -589,14 +616,16 @@ export function computeIssueAutomationAnalytics(input: {
     filteredTasks,
     uniqueIssuesCount,
     totalRunsCount,
-    todayRunsCount,
     activeCount,
     completedCount,
     needsHumanCount,
     failedCount,
     cancelledCount,
     validRunsCount,
-    finishedRunsCount,
+    firstPassTotal,
+    firstPassCompleted,
+    completedIssuesCount,
+    pausedCount,
     completionRate,
     successRate,
     avgDurationMs,
@@ -754,6 +783,8 @@ function computeDailySeries(
       needsHuman: number;
       failed: number;
       active: number;
+      paused: number;
+      cancelled: number;
       bestByIssue: Map<string, IssueAutomationTask>;
     }
   >();
@@ -768,6 +799,8 @@ function computeDailySeries(
       needsHuman: 0,
       failed: 0,
       active: 0,
+      paused: 0,
+      cancelled: 0,
       bestByIssue: new Map(),
     });
   }
@@ -781,6 +814,8 @@ function computeDailySeries(
     if (task.stage === "completed") bucket.completed += 1;
     else if (task.stage === "needs_human") bucket.needsHuman += 1;
     else if (task.stage === "failed") bucket.failed += 1;
+    else if (task.stage === "cancelled") bucket.cancelled += 1;
+    else if (task.stage === "paused") bucket.paused += 1;
     else if (isStageRunning(task.stage)) bucket.active += 1;
 
     const uid = `${task.connectorId}::${task.issueKey}`;
@@ -802,7 +837,15 @@ function computeDailySeries(
       needsHuman: entry.needsHuman,
       failed: entry.failed,
       active: entry.active,
-      total: entry.completed + entry.needsHuman + entry.failed + entry.active,
+      paused: entry.paused,
+      cancelled: entry.cancelled,
+      total:
+        entry.completed +
+        entry.needsHuman +
+        entry.failed +
+        entry.active +
+        entry.paused +
+        entry.cancelled,
       hoursSaved: Math.round(hours * 10) / 10,
     };
   });

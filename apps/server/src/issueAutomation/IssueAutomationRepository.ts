@@ -109,6 +109,7 @@ export type StoredProfile = IssueAutomationProfile & {
 };
 
 interface TaskRow {
+  readonly is_repeat_attempt?: number;
   readonly task_id: string;
   readonly profile_id: string | null;
   readonly connector_id: string;
@@ -286,6 +287,7 @@ const make = Effect.gen(function* () {
     ]);
     return yield* decodeTask({
       id: IssueAutomationTaskId.make(row.task_id),
+      ...(row.is_repeat_attempt ? { isRepeatAttempt: true } : {}),
       profileId: row.profile_id === null ? null : IssueAutomationProfileId.make(row.profile_id),
       connectorId: IssueAutomationConnectorId.make(row.connector_id),
       platform: IssueAutomationPlatformKind.make(row.platform),
@@ -526,8 +528,12 @@ const make = Effect.gen(function* () {
   )(
     function* (limit = 1000) {
       const rows = yield* sql<TaskRow>`
-        SELECT * FROM issue_automation_tasks
-        ORDER BY updated_at DESC, rowid DESC
+        SELECT task.*, EXISTS (
+          SELECT 1 FROM issue_automation_tasks earlier
+          WHERE earlier.connector_id = task.connector_id AND earlier.issue_key = task.issue_key
+            AND (earlier.created_at, earlier.task_id) < (task.created_at, task.task_id)
+        ) AS is_repeat_attempt FROM issue_automation_tasks task
+        ORDER BY task.updated_at DESC, task.rowid DESC
         LIMIT ${limit}
       `;
       return yield* Effect.forEach(rows, rowToTask);

@@ -138,6 +138,7 @@ import Migration0124 from "./Migrations/124_IssueAutomationMcp.ts";
 import Migration0125 from "./Migrations/125_WorkflowRunSubject.ts";
 import Migration0126 from "./Migrations/126_IssueAutomationWorkspaceSync.ts";
 import Migration0127 from "./Migrations/127_IssueAutomationThreadTitles.ts";
+import Migration0128 from "./Migrations/128_IssueAutomationOutcomes.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -268,6 +269,7 @@ const migrationEntries = [
   [125, "WorkflowRunSubject", Migration0125],
   [126, "IssueAutomationWorkspaceSync", Migration0126],
   [127, "IssueAutomationThreadTitles", Migration0127],
+  [128, "IssueAutomationOutcomes", Migration0128],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -297,6 +299,9 @@ export function skippedV2Migrations(
     )
       return [];
     const recordedName = recordedNames.get(id);
+    // The released peer-link build used 126. Startup installs the missing task column atomically.
+    if (id === 126 && latestRecordedId === 126 && recordedName === "PeerLinkReachabilityErrors")
+      return [];
     return recordedName === name ? [] : [`${id}_${name} (recorded: ${recordedName ?? "nothing"})`];
   });
 }
@@ -394,6 +399,23 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
   if (includesV2) {
     yield* assertV2MigrationsCanRun(toMigrationInclusive);
+  }
+  if (hasPending && (toMigrationInclusive ?? latestMigrationId) >= 126) {
+    const tables = yield* sql`SELECT name FROM sqlite_schema WHERE name = 'effect_sql_migrations'`;
+    if (tables.length) {
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const legacy = yield* sql`SELECT 1 FROM effect_sql_migrations
+          WHERE migration_id = 126 AND name = 'PeerLinkReachabilityErrors'
+            AND NOT EXISTS (SELECT 1 FROM effect_sql_migrations WHERE migration_id > 126)`;
+          if (!legacy.length) return;
+          const column =
+            yield* sql`SELECT 1 FROM pragma_table_info('issue_automation_tasks') WHERE name = 'workspace_sync_json'`;
+          if (!column.length) yield* Migration0126;
+          yield* sql`UPDATE effect_sql_migrations SET name = 'IssueAutomationWorkspaceSync' WHERE migration_id = 126`;
+        }),
+      );
+    }
   }
   const ledger = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'

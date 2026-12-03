@@ -56,6 +56,22 @@ describe("V2 preview upgrade", () => {
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect(
+    "applies the missing automation column when peer links already occupy version 126",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 125 });
+        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (126, 'PeerLinkReachabilityErrors')`;
+        yield* runMigrations();
+        assert.deepStrictEqual(
+          yield* sql`SELECT name FROM pragma_table_info('issue_automation_tasks') WHERE name = 'workspace_sync_json'`,
+          [{ name: "workspace_sync_json" }],
+        );
+        assert.deepStrictEqual(yield* runMigrations(), []);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("upgrades a published preview without replaying V2 or losing import progress", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -136,6 +152,7 @@ describe("V2 preview upgrade", () => {
         [125, "WorkflowRunSubject"],
         [126, "IssueAutomationWorkspaceSync"],
         [127, "IssueAutomationThreadTitles"],
+        [128, "IssueAutomationOutcomes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -286,6 +303,7 @@ describe("V2 preview upgrade", () => {
         [125, "WorkflowRunSubject"],
         [126, "IssueAutomationWorkspaceSync"],
         [127, "IssueAutomationThreadTitles"],
+        [128, "IssueAutomationOutcomes"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

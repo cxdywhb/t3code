@@ -75,14 +75,29 @@ export function IssueAutomationAnalyticsView({
     }
   };
 
-  const totalBarBase = Math.max(
-    1,
-    summary.completedCount + summary.needsHumanCount + summary.activeCount + summary.failedCount,
-  );
-  const completedPct = (summary.completedCount / totalBarBase) * 100;
-  const needsHumanPct = (summary.needsHumanCount / totalBarBase) * 100;
-  const activePct = (summary.activeCount / totalBarBase) * 100;
-  const failedPct = (summary.failedCount / totalBarBase) * 100;
+  const outcomes = [
+    {
+      filter: "completed",
+      label: <T>Completed</T>,
+      count: summary.completedCount,
+      color: "bg-success",
+    },
+    {
+      filter: "needs_human",
+      label: <T>Needs review</T>,
+      count: summary.needsHumanCount,
+      color: "bg-warning",
+    },
+    { filter: "active", label: <T>Running</T>, count: summary.activeCount, color: "bg-info" },
+    { filter: "failed", label: <T>Failed</T>, count: summary.failedCount, color: "bg-destructive" },
+    {
+      filter: "cancelled",
+      label: <T>Stopped</T>,
+      count: summary.cancelledCount,
+      color: "bg-muted-foreground",
+    },
+    { filter: "paused", label: <T>Paused</T>, count: summary.pausedCount, color: "bg-primary" },
+  ] as const;
 
   const maxDailyTotal = Math.max(1, ...summary.dailySeries.map((d) => d.total));
   const totalDailyHours =
@@ -114,7 +129,7 @@ export function IssueAutomationAnalyticsView({
               <T>Total runs</T> {summary.totalRunsCount}
             </span>
             <span>
-              <T>Today</T> +{summary.todayRunsCount}
+              <T>Issues with a completed run</T> {summary.completedIssuesCount}
             </span>
           </div>
         </div>
@@ -149,17 +164,12 @@ export function IssueAutomationAnalyticsView({
           </div>
         </button>
 
-        <button
-          type="button"
-          onClick={() => onJumpToRuns("completed")}
-          className="group flex cursor-pointer flex-col justify-between gap-2 rounded-xl border border-border/60 bg-card/40 p-3.5 text-left shadow-xs/5 transition-[background-color,border-color,transform] duration-150 ease-out hover:-translate-y-0.5 hover:border-border hover:bg-accent/40 active:translate-y-0 motion-reduce:transition-colors motion-reduce:transform-none"
-        >
+        <div className="flex flex-col justify-between gap-2 rounded-xl border border-border/60 bg-card/40 p-3.5 text-left shadow-xs/5">
           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
             <span className="font-medium">
               <T>First-pass success</T>
             </span>
             <span className="inline-flex items-center gap-1">
-              <ArrowUpRightIcon className="size-3 opacity-0 transition-opacity duration-150 group-hover:opacity-100 motion-reduce:transition-none" />
               <CheckCircle2Icon className="size-3.5 shrink-0 text-success" />
             </span>
           </div>
@@ -169,10 +179,9 @@ export function IssueAutomationAnalyticsView({
             </span>
           </div>
           <div className="truncate text-xs text-muted-foreground tabular-nums">
-            {summary.completedCount} <T>passed</T> · {summary.needsHumanCount} <T>review</T> ·{" "}
-            {summary.failedCount} <T>failed</T>
+            {summary.firstPassCompleted} / {summary.firstPassTotal} <T>finished first attempts</T>
           </div>
-        </button>
+        </div>
 
         <div className="flex flex-col justify-between gap-2 rounded-xl border border-border/60 bg-card/40 p-3.5 shadow-xs/5">
           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -274,68 +283,32 @@ export function IssueAutomationAnalyticsView({
       <div className="rounded-xl border border-border/60 bg-card/40 px-4 py-3 shadow-xs/5">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-medium text-foreground">
-            <T>Pipeline outcome distribution</T>
+            <T>Run outcomes (including retries)</T>
           </span>
           <div className="flex flex-wrap items-center gap-3 text-muted-foreground tabular-nums">
-            <button
-              type="button"
-              onClick={() => onJumpToRuns("completed")}
-              className="inline-flex cursor-pointer items-center gap-1.5 transition-colors hover:text-foreground"
-            >
-              <span className="size-2 rounded-full bg-success" />
-              <T>Completed</T> {summary.completedCount}
-            </button>
-            <button
-              type="button"
-              onClick={() => onJumpToRuns("needs_human")}
-              className="inline-flex cursor-pointer items-center gap-1.5 transition-colors hover:text-foreground"
-            >
-              <span className="size-2 rounded-full bg-warning" />
-              <T>Needs review</T> {summary.needsHumanCount}
-            </button>
-            <button
-              type="button"
-              onClick={() => onJumpToRuns("active")}
-              className="inline-flex cursor-pointer items-center gap-1.5 transition-colors hover:text-foreground"
-            >
-              <span className="size-2 rounded-full bg-info" />
-              <T>Running</T> {summary.activeCount}
-            </button>
-            <button
-              type="button"
-              onClick={() => onJumpToRuns("failed")}
-              className="inline-flex cursor-pointer items-center gap-1.5 transition-colors hover:text-foreground"
-            >
-              <span className="size-2 rounded-full bg-destructive" />
-              <T>Failed</T> {summary.failedCount}
-            </button>
+            {outcomes.map(({ filter, label, count, color }) => (
+              <button
+                key={filter}
+                type="button"
+                onClick={() => onJumpToRuns(filter)}
+                className="inline-flex cursor-pointer items-center gap-1.5 transition-colors hover:text-foreground"
+              >
+                <span className={cn("size-2 rounded-full", color)} />
+                {label} {count}
+              </button>
+            ))}
           </div>
         </div>
         <div className="flex h-2 w-full overflow-hidden rounded-full bg-secondary">
-          {completedPct > 0 ? (
-            <div
-              className="origin-left bg-success transition-[width,transform] duration-300 ease-out starting:scale-x-0 motion-reduce:transition-none"
-              style={{ width: `${String(completedPct)}%` }}
-            />
-          ) : null}
-          {needsHumanPct > 0 ? (
-            <div
-              className="origin-left bg-warning transition-[width,transform] duration-300 ease-out starting:scale-x-0 motion-reduce:transition-none"
-              style={{ width: `${String(needsHumanPct)}%` }}
-            />
-          ) : null}
-          {activePct > 0 ? (
-            <div
-              className="origin-left bg-info transition-[width,transform] duration-300 ease-out starting:scale-x-0 motion-reduce:transition-none"
-              style={{ width: `${String(activePct)}%` }}
-            />
-          ) : null}
-          {failedPct > 0 ? (
-            <div
-              className="origin-left bg-destructive transition-[width,transform] duration-300 ease-out starting:scale-x-0 motion-reduce:transition-none"
-              style={{ width: `${String(failedPct)}%` }}
-            />
-          ) : null}
+          {outcomes
+            .filter(({ count }) => count > 0)
+            .map(({ filter, color, count }) => (
+              <div
+                key={filter}
+                className={color}
+                style={{ width: `${(count / summary.totalRunsCount) * 100}%` }}
+              />
+            ))}
         </div>
       </div>
 
@@ -399,6 +372,18 @@ export function IssueAutomationAnalyticsView({
                               style={{ height: `${String(activeShare)}%` }}
                             />
                           ) : null}
+                          {point.cancelled > 0 && (
+                            <div
+                              className="w-full bg-muted-foreground"
+                              style={{ height: `${(point.cancelled / point.total) * 100}%` }}
+                            />
+                          )}
+                          {point.paused > 0 && (
+                            <div
+                              className="w-full bg-primary"
+                              style={{ height: `${(point.paused / point.total) * 100}%` }}
+                            />
+                          )}
                           {failShare > 0 ? (
                             <div
                               className="w-full bg-destructive"
@@ -419,7 +404,9 @@ export function IssueAutomationAnalyticsView({
                       <div className="font-sans font-medium">{point.dateKey}</div>
                       <div>
                         <T>Completed</T>: {point.completed} · <T>Needs review</T>:{" "}
-                        {point.needsHuman} · <T>Failed</T>: {point.failed}
+                        {point.needsHuman} · <T>Failed</T>: {point.failed} · <T>Stopped</T>:{" "}
+                        {point.cancelled} · <T>Paused</T>: {point.paused} · <T>Running</T>:{" "}
+                        {point.active}
                       </div>
                       <div className="text-primary">
                         <T>Saved</T>: ≈ {point.hoursSaved.toFixed(1)}h
@@ -552,7 +539,7 @@ export function IssueAutomationAnalyticsView({
                 <T>Model performance & ROI leaderboard</T>
               </h3>
               <p className="text-xs text-muted-foreground">
-                <T>Compare first-pass reliability, speed, and code-fix output across models.</T>
+                <T>Compare run success, speed, and code-fix output across models.</T>
               </p>
             </div>
             <AwardIcon className="size-4 shrink-0 text-muted-foreground" />

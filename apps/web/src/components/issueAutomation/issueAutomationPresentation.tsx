@@ -37,7 +37,7 @@ export function formatIssueNumber(displayKey: string, fallbackKey?: string): str
   return fallbackKey ? `#${fallbackKey}` : "";
 }
 
-export function isStageActive(stage: IssueAutomationStage): boolean {
+export function isStageActive(stage: IssueAutomationStage) {
   return (
     stage === "queued" ||
     stage === "enriching" ||

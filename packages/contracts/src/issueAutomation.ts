@@ -234,6 +234,7 @@ export type IssueAutomationWorkspaceSync = typeof IssueAutomationWorkspaceSync.T
 /** Durable execution record of an automated diagnosis/resolution run for one issue. */
 export const IssueAutomationTask = Schema.Struct({
   id: IssueAutomationTaskId,
+  isRepeatAttempt: Schema.optionalKey(Schema.Boolean),
   profileId: Schema.NullOr(IssueAutomationProfileId),
   connectorId: IssueAutomationConnectorId,
   platform: IssueAutomationPlatformKind,
