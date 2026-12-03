@@ -318,7 +318,7 @@ export function SearchableProjectMenu({
 }) {
   const gt = useGT();
   const [query, setQuery] = useState("");
-  const current = projects.find((p) => p.id === value) ?? projects[0] ?? null;
+  const title = projects.find((p) => p.id === value)?.title ?? (value || gt("Select repository"));
   const {
     groups,
     collapsedSet,
@@ -338,7 +338,7 @@ export function SearchableProjectMenu({
         >
           <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-left">
             {leadingIcon}
-            <span className="truncate">{current?.title ?? gt("Select repository")}</span>
+            <span className="truncate">{title}</span>
           </span>
           <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 opacity-70" />
         </MenuTrigger>
@@ -349,7 +349,7 @@ export function SearchableProjectMenu({
         >
           <span className="inline-flex min-w-0 items-center gap-1.5">
             {leadingIcon}
-            <span className="truncate">{current?.title ?? gt("Select repository")}</span>
+            <span className="truncate">{title}</span>
           </span>
         </MenuTrigger>
       )}
@@ -983,11 +983,10 @@ export function ProfileModal({
         (id) => id !== initial.repositories.primaryProjectId,
       ) ?? [],
   );
-  const [moduleMappings, setModuleMappings] = useState<
-    ReadonlyArray<IssueAutomationModuleRepoMapping>
-  >(initial?.repositories.moduleMappings ?? []);
-  const [draftPattern, setDraftPattern] = useState("");
-  const [draftRuleProjectId, setDraftRuleProjectId] = useState<string>(projects[0]?.id ?? "");
+  const [moduleMappings, setModuleMappings] = useState(() =>
+    (initial?.repositories.moduleMappings ?? []).map((mapping, key) => ({ ...mapping, key })),
+  );
+  const nextMappingKey = useRef(moduleMappings.length);
 
   const [primaryModel, setPrimaryModel] = useState<ModelSelection | null>(
     initial?.models.primaryModel ?? catalog.firstAvailableSelection,
@@ -1058,7 +1057,6 @@ export function ProfileModal({
         setProjectError(error instanceof Error ? error.message : gt("Failed to add project"));
       } else {
         setPrimaryProjectId(projectId);
-        setDraftRuleProjectId((current) => current || projectId);
         await waitForProject(scopeProjectRef(environmentId, projectId));
       }
     } catch (error) {
@@ -1150,13 +1148,8 @@ export function ProfileModal({
     setName(product?.name ?? "");
   };
 
-  const addMappingRule = () => {
-    if (!draftPattern.trim() || !draftRuleProjectId) return;
-    setModuleMappings((prev) => [
-      ...prev,
-      { pattern: draftPattern.trim(), projectId: draftRuleProjectId as ProjectId },
-    ]);
-    setDraftPattern("");
+  const updateMapping = (key: number, patch: Partial<IssueAutomationModuleRepoMapping>) => {
+    setModuleMappings((prev) => prev.map((row) => (row.key === key ? { ...row, ...patch } : row)));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -1207,7 +1200,10 @@ export function ProfileModal({
         repositories: {
           primaryProjectId: primaryProject.id,
           linkedProjectIds: [primaryProject.id, ...linkedProjectIds],
-          moduleMappings: [...moduleMappings],
+          moduleMappings: moduleMappings.map(({ pattern, projectId }) => ({
+            pattern: pattern.trim(),
+            projectId,
+          })),
         },
         models: {
           primaryModel: resolvedPrimaryModel,
@@ -1484,49 +1480,57 @@ export function ProfileModal({
               </p>
               <RuleSection title={gt("Module & keyword routing")}>
                 <div className="mt-2 space-y-2 pb-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Input
-                      size="sm"
-                      className="min-w-44 flex-1"
-                      value={draftPattern}
-                      onChange={(e) => setDraftPattern(e.target.value)}
-                      placeholder={gt("Keyword, e.g. Android / iOS / API")}
-                    />
-                    <SearchableProjectMenu
-                      projects={projects}
-                      value={draftRuleProjectId}
-                      onChange={setDraftRuleProjectId}
-                      ariaLabel={gt("Target repo")}
-                      className="w-44 min-w-0"
-                    />
-                    <Button type="button" size="sm" variant="outline" onClick={addMappingRule}>
-                      <PlusIcon className="size-3.5" />
-                      <T>Add</T>
-                    </Button>
-                  </div>
-                  {moduleMappings.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {moduleMappings.map((m, idx) => {
-                        const projName =
-                          projects.find((p) => p.id === m.projectId)?.title ?? m.projectId;
-                        return (
-                          <Badge key={`${m.pattern}-${String(idx)}`} variant="secondary">
-                            <span className="font-mono">{m.pattern}</span> → {projName}
-                            <button
-                              type="button"
-                              aria-label={gt("Remove mapping rule")}
-                              onClick={() =>
-                                setModuleMappings((prev) => prev.filter((_, i) => i !== idx))
-                              }
-                              className="ml-1 text-muted-foreground hover:text-destructive"
-                            >
-                              <Trash2Icon className="size-3" />
-                            </button>
-                          </Badge>
-                        );
-                      })}
+                  {moduleMappings.map((row) => (
+                    <div key={row.key} className="flex flex-wrap items-center gap-2">
+                      <Input
+                        size="sm"
+                        className="min-w-44 flex-1"
+                        value={row.pattern}
+                        required
+                        pattern={String.raw`.*\S.*`}
+                        maxLength={200}
+                        onChange={(e) => updateMapping(row.key, { pattern: e.target.value })}
+                        aria-label={gt("Keyword, e.g. Android / iOS / API")}
+                        placeholder={gt("Keyword, e.g. Android / iOS / API")}
+                      />
+                      <SearchableProjectMenu
+                        projects={projects}
+                        value={row.projectId}
+                        onChange={(id) => updateMapping(row.key, { projectId: id as ProjectId })}
+                        ariaLabel={gt("Target repo")}
+                        className="w-44 min-w-0"
+                      />
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={gt("Remove mapping rule")}
+                        onClick={() =>
+                          setModuleMappings((prev) => prev.filter((m) => m.key !== row.key))
+                        }
+                      >
+                        <Trash2Icon />
+                      </Button>
                     </div>
-                  ) : null}
+                  ))}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!primaryProject || moduleMappings.length >= 100}
+                    onClick={() => {
+                      if (!primaryProject) return;
+                      const row = {
+                        key: nextMappingKey.current++,
+                        pattern: "",
+                        projectId: primaryProject.id,
+                      };
+                      setModuleMappings((prev) => [...prev, row]);
+                    }}
+                  >
+                    <PlusIcon />
+                    <T>Add</T>
+                  </Button>
                 </div>
               </RuleSection>
             </RuleSection>

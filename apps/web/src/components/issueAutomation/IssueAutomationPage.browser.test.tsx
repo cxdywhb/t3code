@@ -3,6 +3,7 @@ import {
   IssueAutomationPlatformKind,
   IssueAutomationProfileId,
   IssueAutomationTaskId,
+  ProjectId,
   ProviderInstanceId,
   WS_METHODS,
   type IssueAutomationAnalyzeIssuesInput,
@@ -44,7 +45,9 @@ vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async
 });
 
 it("scans without dispatching and opens diagnosis, repair and ZenTao sync from the task report", async () => {
+  const wearId = ProjectId.make("wear");
   using _environment = installFakeEnvironment([], {
+    extraProjects: [{ id: wearId, title: "Wear" }],
     capabilities: { issueAutomationRepair: true },
     providers: [
       { ...CLAUDE_PROVIDER, supportsReadOnlyDiagnosis: true },
@@ -192,10 +195,19 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
     ],
     activeRunCount: 0,
   };
-  const savedModels = vi.fn((input: IssueAutomationSaveProfileInput) =>
-    Effect.succeed({ ...snapshot.profiles[0]!, models: input.models }),
+  let current = snapshot;
+  const saveRule = vi.fn((input: IssueAutomationSaveProfileInput) =>
+    Effect.sync(() => {
+      const saved = {
+        ...snapshot.profiles[0]!,
+        models: input.models,
+        repositories: input.repositories,
+      };
+      current = { ...current, profiles: [saved] };
+      return saved;
+    }),
   );
-  using _saveProfile = answerRpc(WS_METHODS.issueAutomationSaveProfile, savedModels);
+  using _saveProfile = answerRpc(WS_METHODS.issueAutomationSaveProfile, saveRule);
   const diagnosis = snapshot.tasks[1]!;
   const repair = {
     ...diagnosis,
@@ -213,7 +225,6 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
     ].join("\n"),
     worktreeBranch: "fix/zentao-312",
   } satisfies IssueAutomationTask;
-  let current = snapshot;
   const publish = (task: IssueAutomationTask) =>
     Effect.sync(() => {
       current = { ...snapshot, tasks: [task, ...snapshot.tasks] };
@@ -323,15 +334,31 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   });
   await expect.element(backgroundPolling).not.toBeChecked();
   await backgroundPolling.click();
-  expect(savedModels).not.toHaveBeenCalled();
+  const keyword = profileDialog.getByPlaceholder("Keyword, e.g. Android / iOS / API");
+  const targetRepo = profileDialog.getByRole("button", { name: "Target repo", exact: true });
+  await expect.element(targetRepo).not.toBeInTheDocument();
+  await profileDialog.getByRole("button", { name: "Add", exact: true }).click();
+  await targetRepo.click();
+  await page.getByRole("menuitemradio", { name: "Wear", exact: true }).click();
+  await profileDialog.getByRole("button", { name: "Save rule" }).click();
+  await expect.element(keyword).toHaveFocus();
+  expect(saveRule).not.toHaveBeenCalled();
+  await keyword.fill("  watch  ");
   await profileDialog.getByRole("button", { name: "Save rule" }).click();
   await expect.element(profileDialog).not.toBeInTheDocument();
-  expect(savedModels).toHaveBeenCalledWith(
+  expect(saveRule).toHaveBeenCalledWith(
     expect.objectContaining({
       enabled: true,
+      repositories: expect.objectContaining({
+        moduleMappings: [{ pattern: "watch", projectId: wearId }],
+      }),
       models: expect.objectContaining({ primaryModel: { instanceId: "codex", model: "gpt-5.5" } }),
     }),
   );
+  await page.getByRole("button", { name: "Edit", exact: true }).last().click();
+  await expect.element(keyword).toHaveValue("watch");
+  await expect.element(targetRepo).toHaveTextContent("Wear");
+  await profileDialog.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Scan now" }).click();
   await expect.element(page.getByText("Pairing screen stays blank")).toBeVisible();
   await expect.element(page.getByText("Pairing already confirmed")).not.toBeInTheDocument();
