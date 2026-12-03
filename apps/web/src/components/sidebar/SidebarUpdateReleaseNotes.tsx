@@ -3,6 +3,8 @@ import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { ExternalLinkIcon, FolderOpenIcon } from "lucide-react";
 
 import {
+  getDesktopUpdateCardTitle,
+  getDesktopUpdateDownloadedVersion,
   getDesktopUpdateReleaseHistoryUrl,
   getDesktopUpdateReleaseUrl,
 } from "../desktopUpdate.logic";
@@ -60,19 +62,15 @@ function ReleaseLink({
 export function SidebarUpdateReleaseNotes({
   shell,
   state,
-  tooltip,
 }: {
   readonly shell: DesktopUpdateShell | undefined;
   readonly state: DesktopUpdateState;
-  readonly tooltip: string;
 }) {
   const gt = useGT();
   const m = useMessages();
-  if (state.releaseNotes.length === 0) {
-    return <>{tooltip}</>;
-  }
+  const version = getDesktopUpdateDownloadedVersion(state);
   const releasedAt = state.releaseNotes.find(
-    (releaseNote) => releaseNote.version === state.availableVersion,
+    (releaseNote) => releaseNote.version === version,
   )?.releasedAt;
   const canRevealDownloadedUpdate =
     state.downloadedVersion !== null && typeof shell?.revealDownloadedUpdate === "function";
@@ -80,22 +78,12 @@ export function SidebarUpdateReleaseNotes({
   return (
     <div className="flex max-h-[calc(var(--available-height)-0.5rem)] min-h-0 w-fit max-w-[min(24rem,calc(100vw-2rem))] flex-col text-left text-pretty">
       <div className="shrink-0 px-1">
-        {state.status === "available" ? (
-          <div>
-            <div className="whitespace-nowrap text-sm leading-5 font-medium">
-              <T>Update ready to download</T>
-            </div>
-            {state.availableVersion ? (
-              <div className="mt-0.5 text-xs leading-4 text-muted-foreground">
-                {releasedAt
-                  ? `${state.availableVersion} · ${formatReleaseAge(releasedAt, m)}`
-                  : state.availableVersion}
-              </div>
-            ) : null}
+        <div className="text-sm leading-5 font-medium">{getDesktopUpdateCardTitle(state, m)}</div>
+        {version ? (
+          <div className="mt-0.5 text-xs leading-4 text-muted-foreground">
+            {releasedAt ? `${version} · ${formatReleaseAge(releasedAt, m)}` : version}
           </div>
-        ) : (
-          <div className="text-sm leading-5 font-medium">{tooltip}</div>
-        )}
+        ) : null}
         {canRevealDownloadedUpdate ? (
           <button
             className="mt-1 inline-flex cursor-pointer items-center gap-1 rounded-sm text-xs leading-5 text-muted-foreground underline-offset-2 outline-none transition-colors hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -129,7 +117,7 @@ export function SidebarUpdateReleaseNotes({
           return (
             <section className={index > 0 ? "mt-4" : undefined} key={releaseNote.version}>
               {generated ? (
-                releaseNote.version !== state.availableVersion && (
+                releaseNote.version !== version && (
                   <h3 className="mb-1 text-xs leading-4 font-medium text-muted-foreground">
                     {releaseNote.releasedAt
                       ? `${releaseNote.version} · ${formatReleaseAge(releaseNote.releasedAt, m)}`
