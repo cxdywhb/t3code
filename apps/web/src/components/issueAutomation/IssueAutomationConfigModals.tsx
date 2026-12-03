@@ -949,6 +949,8 @@ export function ProfileModal({
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
   const canCreateProject = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const serverConfig = useEnvironment(environmentId)?.serverConfig;
+  const resolveAfterCommit =
+    serverConfig?.environment.capabilities.issueAutomationResolveAfterCommit === true;
   const projectBaseDirectory = serverConfig?.settings.addProjectBaseDirectory;
   const supportsFeishuNotifications =
     serverConfig?.environment.capabilities.issueAutomationFeishuNotifications === true ||
@@ -1076,6 +1078,12 @@ export function ProfileModal({
           ? gt("Post the root cause report as a bug comment.")
           : gt("The report stays in T3 Code. The ZenTao bug stays unchanged.");
       case "auto_resolve":
+        if (resolveAfterCommit)
+          return autoWriteComment
+            ? gt(
+                "After the fix is committed to the current branch, post the repair report and mark the bug as resolved in ZenTao.",
+              )
+            : gt("Keep the repair report in X Code.");
         return autoWriteComment
           ? gt("Post the repair report as a bug comment and try to mark the bug as resolved.")
           : gt(
@@ -1644,8 +1652,9 @@ export function ProfileModal({
               <p id="issue-rule-write-back-description" className="text-xs text-muted-foreground">
                 {writeBackDescription()}
               </p>
-              {actionMode === "fix_worktree_review" &&
-              serverConfig?.environment.capabilities.issueAutomationWorkspaceSync ? (
+              {(actionMode === "fix_worktree_review" &&
+                serverConfig?.environment.capabilities.issueAutomationWorkspaceSync) ||
+              (actionMode === "auto_resolve" && resolveAfterCommit) ? (
                 <p className="text-xs text-muted-foreground">
                   <T>
                     The agent resolves conflicts in an isolated workspace, verifies the fix, and

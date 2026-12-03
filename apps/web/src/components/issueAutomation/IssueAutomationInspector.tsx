@@ -174,6 +174,7 @@ export function IssueAutomationInspectorContent({
   onStartRepair,
   onConfirmRepair,
   canWriteBack,
+  resolveAfterCommit,
   writingBack,
   onManualWriteBack,
   onCancelTask,
@@ -206,6 +207,7 @@ export function IssueAutomationInspectorContent({
     | ((taskId: IssueAutomationTask["id"], workspaceBranch?: string) => void)
     | undefined;
   readonly canWriteBack: boolean;
+  readonly resolveAfterCommit: boolean;
   readonly writingBack: boolean;
   readonly onManualWriteBack: (payload: ManualWriteBackPayload) => Promise<boolean>;
   readonly onCancelTask: (taskId: IssueAutomationTask["id"]) => void;
@@ -929,7 +931,8 @@ export function IssueAutomationInspectorContent({
                 }
                 keepMounted
                 actions={
-                  activeTask.workspaceSync?.status === "pending" &&
+                  (activeTask.workspaceSync?.status === "pending" ||
+                    activeTask.workspaceSync?.resolveAfterCommit) &&
                   activeTask.stage === "needs_human" ? (
                     activeTask.workspaceSync.waitingOn ? null : (
                       <Button
@@ -939,9 +942,11 @@ export function IssueAutomationInspectorContent({
                           onConfirmRepair?.(activeTask.id, activeTask.workspaceSync?.branch)
                         }
                       >
-                        {gt("Confirm commit to {branch}", {
-                          branch: activeTask.workspaceSync.branch,
-                        })}
+                        {activeTask.workspaceSync.status === "committed"
+                          ? gt("Retry now")
+                          : gt("Confirm commit to {branch}", {
+                              branch: activeTask.workspaceSync.branch,
+                            })}
                       </Button>
                     )
                   ) : onStartRepair ? (
@@ -1003,7 +1008,10 @@ export function IssueAutomationInspectorContent({
                           )}
                         </Button>
                       ) : null}
-                      {canResolve ? (
+                      {canResolve &&
+                      (!resolveAfterCommit ||
+                        activeTask.actionMode !== "auto_resolve" ||
+                        activeTask.workspaceSync?.status === "committed") ? (
                         <Button
                           size="xs"
                           disabled={writingBack}

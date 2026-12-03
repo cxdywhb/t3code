@@ -48,7 +48,7 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   const wearId = ProjectId.make("wear");
   using _environment = installFakeEnvironment([], {
     extraProjects: [{ id: wearId, title: "Wear" }],
-    capabilities: { issueAutomationRepair: true },
+    capabilities: { issueAutomationRepair: true, issueAutomationResolveAfterCommit: true },
     providers: [
       { ...CLAUDE_PROVIDER, supportsReadOnlyDiagnosis: true },
       {
@@ -352,6 +352,25 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   await expect
     .element(profileDialog.getByRole("combobox", { name: "Execution mode" }))
     .toHaveTextContent("Diagnose the root cause only");
+  const execution = profileDialog.getByRole("combobox", { name: "Execution mode" });
+  await execution.click();
+  await page
+    .getByRole("option", { name: "Fix in an isolated worktree and mark as resolved" })
+    .click();
+  const writeToZenTao = profileDialog.getByRole("switch", {
+    name: "Automatically write back to ZenTao",
+  });
+  await writeToZenTao.click();
+  await expect
+    .element(
+      profileDialog.getByText(
+        "After the fix is committed to the current branch, post the repair report and mark the bug as resolved in ZenTao.",
+      ),
+    )
+    .toBeVisible();
+  await writeToZenTao.click();
+  await execution.click();
+  await page.getByRole("option", { name: "Diagnose the root cause only" }).click();
   const primary = profileDialog.getByRole("button", { name: /Primary model/ });
   await expect.element(primary).toHaveTextContent("Opus 4.6");
   await primary.click();

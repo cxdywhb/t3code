@@ -217,6 +217,7 @@ export const IssueAutomationStepLog = Schema.Struct({
 export type IssueAutomationStepLog = typeof IssueAutomationStepLog.Type;
 
 export const IssueAutomationWorkspaceSync = Schema.Struct({
+  resolveAfterCommit: Schema.optionalKey(Schema.Boolean),
   resolutionThreadId: Schema.optionalKey(ThreadId),
   resolutionRunId: Schema.optionalKey(RunId),
   waitingOn: Schema.optionalKey(

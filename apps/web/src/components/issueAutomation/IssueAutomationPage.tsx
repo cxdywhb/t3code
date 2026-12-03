@@ -980,6 +980,7 @@ export function IssueAutomationPage() {
         }
         onConfirmRepair={canConfirmRepair ? handleConfirmRepair : undefined}
         canWriteBack={canWriteBack}
+        resolveAfterCommit={capabilities?.issueAutomationResolveAfterCommit === true}
         writingBack={writingBack}
         onManualWriteBack={handleManualWriteBack}
         onCancelTask={(taskId) => void handleCancelTask(taskId)}

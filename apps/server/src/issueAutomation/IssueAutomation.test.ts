@@ -223,6 +223,10 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     let resolutionBranch = "";
     let resolutionMessageId = MessageId.make("resolution");
     let waitForEdits = false;
+    let targetBranch = "main";
+    let producesRepair = true;
+    let acceptsWriteBack = true;
+    const autoResolveIssues = ["2860", "2861", "2862", "2863", "2864"];
     const timeoutRunId = RunId.make("run:issue-2846:timeout");
     let failedModelRun: OrchestrationV2Run | undefined;
     const providerError = "Selected model is at capacity. Please try a different model.";
@@ -497,7 +501,9 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         issueKey === "2847"
           ? Deferred.succeed(cancellableTaskStarted, undefined).pipe(Effect.andThen(Effect.never))
           : Effect.succeed(
-              issueKey === "2849" || (testRulePause && ["2851", "2852"].includes(issueKey))
+              issueKey === "2849" ||
+                autoResolveIssues.includes(issueKey) ||
+                (testRulePause && ["2851", "2852"].includes(issueKey))
                 ? {
                     ...detail,
                     key: issueKey,
@@ -511,7 +517,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       writeBack: ({ action }) =>
         Effect.sync(() => {
           writeBacks.push(action);
-          return { ok: true };
+          return { ok: acceptsWriteBack };
         }),
     };
     const dependencies = Layer.mergeAll(
@@ -527,9 +533,9 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       ),
       Layer.mock(ProjectService.ProjectService)({ listShells: () => Effect.succeed([project]) }),
       Layer.mock(GitWorkflow.GitWorkflowService)({
-        currentBranch: () => Effect.succeed("main"),
+        currentBranch: () => Effect.succeed(targetBranch),
         resolveRepairBase: () => Effect.succeed("base"),
-        prepareWorkspaceRepair: () => Effect.succeed("repair"),
+        prepareWorkspaceRepair: () => Effect.succeed(producesRepair ? "repair" : null),
         finishRepairResolution: (_cwd, source, branch, conflict) => {
           expect(source).toBe("/repos/resolver");
           expect({ branch, conflict }).toMatchObject({
@@ -545,6 +551,12 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
               status: "pending" as const,
               message: "conflict",
               conflict: { head: "main-head", start: "candidate", paths: ["file"] },
+            });
+          if (sync.branch === "feature" && waitForEdits)
+            return Effect.succeed({
+              status: "pending" as const,
+              message: "waiting",
+              waitingOn: { head: "base", tree: "tree", approved: false },
             });
           if (sync.branch === "feature" && !waitForEdits)
             return Effect.succeed({ status: "committed" as const, message: "resumed" });
@@ -598,7 +610,8 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
             });
           }
           if (input.workspaceStrategy?.type === "worktree") {
-            expect(input.initialMessage?.text).toContain("New diagnosis");
+            if (input.initialMessage?.context?.issueAutomation?.issueKey === "#2849")
+              expect(input.initialMessage?.text).toContain("New diagnosis");
             expect(input.initialMessage?.context?.issueAutomation?.mode).toBe("repair");
             expect(input.workspaceStrategy).toMatchObject({
               baseRef: "base",
@@ -1150,6 +1163,89 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       });
       expect((yield* repository.getTask(waitingId))?.stage).toBe("completed");
       expect((yield* repository.getTask(cancelledWaitId))?.stage).toBe("cancelled");
+
+      const autoResolve = (key: string, writeBack = true, authorized = true) =>
+        service.analyzeIssues(
+          {
+            connectorId: connector.id,
+            scopeId: scope.id,
+            scopeName: scope.name,
+            issueKeys: [key],
+            overridePolicy: {
+              ...input.policy,
+              actionMode: "auto_resolve",
+              autoWriteComment: writeBack,
+            },
+          },
+          authorized,
+        );
+      expect((yield* Effect.result(autoResolve("2860", true, false)))._tag).toBe("Failure");
+      writeBacks.length = 0;
+      const autoMain = (yield* autoResolve("2860")).tasks[0]!;
+      yield* whenSettled(autoMain.id);
+      expect((yield* repository.getTask(autoMain.id))?.workspaceSync).toMatchObject({
+        status: "pending",
+        repair: "resolved",
+        resolveAfterCommit: true,
+      });
+      expect(writeBacks).toEqual([]);
+      const confirmMain = () =>
+        service.confirmRepair({ taskId: autoMain.id, workspaceBranch: "main" });
+      acceptsWriteBack = false;
+      expect((yield* Effect.result(confirmMain()))._tag).toBe("Failure");
+      expect(yield* repository.getTask(autoMain.id)).toMatchObject({
+        stage: "needs_human",
+        workspaceSync: { status: "committed" },
+        stateSyncedAt: null,
+      });
+      acceptsWriteBack = true;
+      yield* confirmMain();
+      yield* confirmMain();
+      expect(writeBacks.map((action) => action.kind)).toEqual(["resolve", "resolve"]);
+      expect(yield* repository.getTask(autoMain.id)).toMatchObject({
+        stage: "completed",
+        issueStatus: "resolved",
+      });
+      targetBranch = "feature";
+      writeBacks.length = 0;
+      waitForEdits = true;
+      const autoWait = (yield* autoResolve("2861")).tasks[0]!;
+      yield* whenSettled(autoWait.id);
+      expect(writeBacks).toEqual([]);
+      expect((yield* repository.getTask(autoWait.id))?.workspaceSync?.waitingOn).toBeDefined();
+      waitForEdits = false;
+      yield* TestClock.adjust("30 seconds");
+      expect(yield* repository.getTask(autoWait.id)).toMatchObject({
+        stage: "completed",
+        issueStatus: "resolved",
+      });
+      expect(writeBacks).toMatchObject([{ kind: "resolve", issueKey: "2861" }]);
+      const autoImmediate = (yield* autoResolve("2862")).tasks[0]!;
+      yield* whenSettled(autoImmediate.id);
+      expect(yield* repository.getTask(autoImmediate.id)).toMatchObject({
+        stage: "completed",
+        workspaceSync: { status: "committed" },
+        issueStatus: "resolved",
+      });
+      expect(writeBacks.at(-1)).toMatchObject({ kind: "resolve", issueKey: "2862" });
+      writeBacks.length = 0;
+      const localOnly = (yield* autoResolve("2863", false)).tasks[0]!;
+      yield* whenSettled(localOnly.id);
+      expect(yield* repository.getTask(localOnly.id)).toMatchObject({
+        stage: "completed",
+        workspaceSync: { status: "committed" },
+        stateSyncedAt: null,
+      });
+      producesRepair = false;
+      const emptyRepair = (yield* autoResolve("2864")).tasks[0]!;
+      yield* whenSettled(emptyRepair.id);
+      expect(yield* repository.getTask(emptyRepair.id)).toMatchObject({
+        stage: "needs_human",
+        stateSyncedAt: null,
+      });
+      expect(writeBacks).toEqual([]);
+      producesRepair = true;
+      targetBranch = "main";
 
       testRulePause = true;
       runs.length = 0;
