@@ -23241,5 +23241,15 @@
   ],
   "b69e6c395a79db61": ["Guardar el informe de reparación en ", ["appName"], "."],
   "fdda7794fdff9e3c": ["El informe queda en ", ["appName"], ". El error en ZenTao no cambia."],
-  "94670e28eac603cb": "Confirma las vinculaciones de productos y repositorios"
+  "94670e28eac603cb": "Confirma las vinculaciones de productos y repositorios",
+  "6e440d40e936a0c8": [
+    "El número de ejecuciones, la tasa de finalización y la de éxito al primer intento abarcan toda la selección. Las demás métricas usan las ",
+    {
+      "i": 1,
+      "k": "runs",
+      "v": "v"
+    },
+    " ejecuciones cargadas."
+  ],
+  "ec64d28e76d0073d": "Instancia desconocida"
 }

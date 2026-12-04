@@ -12,6 +12,7 @@ import {
   MessageId,
   NodeId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -249,10 +250,15 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     let resolutionBranch = "";
     let resolutionMessageId = MessageId.make("resolution");
     let waitForEdits = false;
+    let pathChecks = 0;
     let targetBranch = "main";
     let producesRepair = true;
     let acceptsWriteBack = true;
-    const autoResolveIssues = ["2860", "2861", "2862", "2863", "2864", "2865"];
+    let reviewChangedCandidate = false;
+    let holdWriteBack = false;
+    const writeStarted = yield* Deferred.make<void>();
+    const releaseWrite = yield* Deferred.make<void>();
+    const autoResolveIssues = ["2860", "2861", "2862", "2863", "2864", "2865", "2866"];
     let repairWaitTimedOut = false;
     const timeoutRunId = RunId.make("run:issue-2846:timeout");
     let failedModelRun: OrchestrationV2Run | undefined;
@@ -362,6 +368,65 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     const reportRun = makeRun(newRunId, MessageId.make("question"), "completed");
     const reportItem = finalItem(newRunId);
     const answer = reply(newRunId, diagnosisReport);
+    const mainRoot = NodeId.make("main-root");
+    const mainNode = {
+      id: NodeId.make("main-answer"),
+      runId: newRunId,
+      threadId,
+      parentNodeId: mainRoot,
+      rootNodeId: mainRoot,
+      kind: "assistant_message" as const,
+      status: "completed" as const,
+      countsForRun: false,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt: at,
+      completedAt: at,
+    };
+    const childNode = {
+      ...mainNode,
+      id: NodeId.make("child-answer"),
+      parentNodeId: NodeId.make("subagent"),
+    };
+    const childAnswer = {
+      ...answer,
+      id: MessageId.make("child-reply"),
+      nodeId: childNode.id,
+      text: "Delegated detail",
+    };
+    for (const driver of ["codex", "claudeAgent", "cursor", "pi"]) {
+      const { phase: _phase, ...unphased } = reportItem;
+      const mainItem = {
+        ...unphased,
+        ...(driver === "claudeAgent" ? { phase: "final_answer" as const } : {}),
+        nodeId: mainNode.id,
+        nativeItemRef: {
+          driver: ProviderDriverKind.make(driver),
+          nativeId: "answer",
+          strength: "strong" as const,
+        },
+      };
+      expect(
+        IssueAutomationService.finalDiagnosisText(
+          {
+            nodes: [mainNode, childNode],
+            messages: [{ ...answer, nodeId: mainNode.id }, childAnswer],
+            turnItems: [
+              mainItem,
+              { ...reportItem, ordinal: 2, nodeId: childNode.id, messageId: childAnswer.id },
+            ],
+          },
+          {
+            ...reportRun,
+            rootNodeId: mainRoot,
+            providerInstanceId: ProviderInstanceId.make("custom"),
+          },
+        ),
+      ).toBe(diagnosisReport);
+    }
     for (const turnItems of [
       [],
       [{ ...reportItem, phase: "commentary" as const }],
@@ -369,18 +434,21 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       [{ ...reportItem, nodeId: NodeId.make("child") }],
     ]) {
       expect(
-        IssueAutomationService.finalDiagnosisText({ turnItems, messages: [answer] }, reportRun),
+        IssueAutomationService.finalDiagnosisText(
+          { nodes: [], turnItems, messages: [answer] },
+          reportRun,
+        ),
       ).toBeNull();
     }
     expect(
       IssueAutomationService.finalDiagnosisText(
-        { turnItems: [reportItem], messages: [{ ...answer, streaming: true }] },
+        { nodes: [], turnItems: [reportItem], messages: [{ ...answer, streaming: true }] },
         reportRun,
       ),
     ).toBeNull();
     expect(
       IssueAutomationService.finalDiagnosisText(
-        { turnItems: [reportItem], messages: [answer] },
+        { nodes: [], turnItems: [reportItem], messages: [answer] },
         reportRun,
       ),
     ).toBe(diagnosisReport);
@@ -445,7 +513,12 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       },
       turnItems: [finalItem(repairRunId, repairThreadId)],
       runs: [repairRun()],
-      messages: [{ ...reply(repairRunId, repairReport), threadId: repairThreadId }],
+      messages: [
+        {
+          ...reply(repairRunId, reviewChangedCandidate ? "【审查通过】" : repairReport),
+          threadId: repairThreadId,
+        },
+      ],
       checkpoints: [
         {
           id: CheckpointId.make("repair-checkpoint"),
@@ -592,7 +665,11 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
                 : detail,
             ),
       writeBack: ({ action }) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
+          if (holdWriteBack) {
+            yield* Deferred.succeed(writeStarted, undefined);
+            yield* Deferred.await(releaseWrite);
+          }
           writeBacks.push(action);
           return { ok: acceptsWriteBack };
         }),
@@ -615,7 +692,10 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       Layer.mock(GitWorkflow.GitWorkflowService)({
         currentBranch: () => Effect.succeed(targetBranch),
         resolveRepairBase: () => Effect.succeed("base"),
-        prepareWorkspaceRepair: () => Effect.succeed(producesRepair ? "repair" : null),
+        prepareWorkspaceRepair: () =>
+          Effect.succeed(
+            producesRepair ? (reviewChangedCandidate ? "new-repair" : "repair") : null,
+          ),
         finishRepairResolution: (_cwd, source, branch, conflict) => {
           expect(source).toBe("/repos/resolver");
           expect({ branch, conflict }).toMatchObject({
@@ -634,9 +714,13 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           return Effect.succeed("resolved");
         },
         containsWorkspaceRepair: () => Effect.succeed(true),
-        repairPathsBusy: () => Effect.succeed(waitForEdits),
+        repairPathsBusy: () =>
+          Effect.sync(() => {
+            pathChecks++;
+            return waitForEdits;
+          }),
         syncWorkspaceRepair: (_cwd, sync, _message, confirmed) => {
-          if (sync.repair === "repair")
+          if (sync.repair === "repair" && (sync.branch === "main" || holdResolver))
             return Effect.succeed({
               status: "pending" as const,
               message: "conflict",
@@ -719,6 +803,19 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
             return Effect.succeed({
               threadId: resolutionId,
               projection: resolutionProjection(),
+              resumed: false,
+            });
+          }
+          if (
+            input.workspaceStrategy?.type === "existing_worktree" &&
+            input.initialMessage?.context?.issueAutomation?.issueKey === "#2866"
+          ) {
+            expect(input.initialMessage.text).toContain("git diff base repair --");
+            reviewChangedCandidate = true;
+            repairMessageId = input.initialMessage.messageId!;
+            return Effect.succeed({
+              threadId: repairThreadId,
+              projection: repairProjection(),
               resumed: false,
             });
           }
@@ -1306,7 +1403,20 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       expect((yield* Effect.result(service.confirmRepair({ taskId: repair.id })))._tag).toBe(
         "Failure",
       );
-      yield* service.confirmRepair({ taskId: repair.id, workspaceBranch: "main" });
+      expect(
+        (yield* Effect.result(
+          service.confirmRepair({
+            taskId: repair.id,
+            workspaceBranch: "main",
+            repairCommit: "repair",
+          }),
+        ))._tag,
+      ).toBe("Failure");
+      yield* service.confirmRepair({
+        taskId: repair.id,
+        workspaceBranch: "main",
+        repairCommit: "resolved",
+      });
       expect((yield* Effect.result(sync(false)))._tag).toBe("Failure");
       expect((yield* Effect.result(sync(false, "unknown")))._tag).toBe("Failure");
       expect(writeBacks).toEqual([]);
@@ -1383,7 +1493,12 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         id: cancelledWaitId,
       });
       yield* service.cancelTask({ taskId: cancelledWaitId });
+      const siblingWait = IssueAutomationTaskId.make("another-waiting-workspace");
+      yield* repository.upsertTask({ ...(yield* repository.getTask(waitingId))!, id: siblingWait });
+      const beforeProbes = pathChecks;
       yield* TestClock.adjust("30 seconds");
+      expect(pathChecks - beforeProbes).toBe(1);
+      yield* service.cancelTask({ taskId: siblingWait });
       expect((yield* repository.getTask(waitingId))?.stage).toBe("needs_human");
       waitForEdits = false;
       yield* TestClock.adjust("30 seconds");
@@ -1420,7 +1535,11 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       });
       expect(writeBacks).toEqual([]);
       const confirmMain = () =>
-        service.confirmRepair({ taskId: autoMain.id, workspaceBranch: "main" });
+        service.confirmRepair({
+          taskId: autoMain.id,
+          workspaceBranch: "main",
+          repairCommit: "resolved",
+        });
       acceptsWriteBack = false;
       expect((yield* Effect.result(confirmMain()))._tag).toBe("Failure");
       expect(yield* repository.getTask(autoMain.id)).toMatchObject({
@@ -1434,7 +1553,16 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       expect((yield* Effect.result(confirmMain()))._tag).toBe("Failure");
       expect(writeBacks).toHaveLength(beforeSwap);
       yield* repository.upsertConnector(connector);
-      yield* confirmMain();
+      holdWriteBack = true;
+      const writing = yield* confirmMain().pipe(Effect.forkChild);
+      yield* Deferred.await(writeStarted);
+      expect((yield* Effect.result(service.cancelTask({ taskId: autoMain.id })))._tag).toBe(
+        "Failure",
+      );
+      expect((yield* repository.getTask(autoMain.id))?.stage).toBe("writing_back");
+      yield* Deferred.succeed(releaseWrite, undefined);
+      yield* Fiber.join(writing);
+      holdWriteBack = false;
       yield* confirmMain();
       expect(writeBacks.map((action) => action.kind)).toEqual(["resolve", "resolve"]);
       expect(yield* repository.getTask(autoMain.id)).toMatchObject({
@@ -1490,6 +1618,22 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       );
       expect(writeBacks).toHaveLength(0);
       yield* service.cancelTask({ taskId: uncertain.id });
+      const changedAfterReview = (yield* service.analyzeIssues({
+        connectorId: connector.id,
+        scopeId: scope.id,
+        scopeName: scope.name,
+        issueKeys: ["2866"],
+        overrideModels: { ...input.models, reviewModel: modelSelection },
+        overridePolicy: { ...input.policy, actionMode: "auto_resolve", autoWriteComment: true },
+      })).tasks[0]!;
+      yield* whenSettled(changedAfterReview.id);
+      expect(yield* repository.getTask(changedAfterReview.id)).toMatchObject({
+        stage: "needs_human",
+        reviewReport: "【审查通过】",
+        workspaceSync: { repair: "new-repair", status: "pending" },
+      });
+      expect(writeBacks).toHaveLength(0);
+      reviewChangedCandidate = false;
       producesRepair = false;
       const emptyRepair = (yield* autoResolve("2864")).tasks[0]!;
       yield* whenSettled(emptyRepair.id);
@@ -1721,7 +1865,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           targetProjectId,
           stage: "needs_human",
           workspaceSync: {
-            branch: "main",
+            branch: id === "conflict-A" ? "feature" : "main",
             base: "base",
             repair: conflict ? "repair" : "resolved",
             status: "pending",
@@ -1733,7 +1877,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       const pendingA = yield* service
         .confirmRepair({
           taskId: IssueAutomationTaskId.make("conflict-A"),
-          workspaceBranch: "main",
+          workspaceBranch: "feature",
         })
         .pipe(Effect.forkChild);
       yield* Deferred.await(resolverWaiting);
@@ -1849,6 +1993,22 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           ._tag,
       ).toBe("Failure");
       const writesBefore = writeBacks.length;
+      const create = {
+        kind: "create" as const,
+        scopeId: scope.id,
+        title: "测试缺陷",
+        steps: "复现步骤",
+      };
+      const currentInstance = (yield* service.getState).connectors[0]!.instanceKey!;
+      for (const request of [
+        { connectorId: connector.id, action: create },
+        {
+          connectorId: connector.id,
+          instanceKey: currentInstance,
+          action: { ...create, scopeId: "unknown" },
+        },
+      ])
+        expect((yield* Effect.result(service.writeBack(request)))._tag).toBe("Failure");
       for (const taskId of [selected.id, undefined])
         expect(
           (yield* Effect.result(
@@ -1901,6 +2061,70 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         lastError: null,
         primaryThreadId: null,
       });
+      expect(startedMessages).toHaveLength(launchesBeforeEvidence);
+      expect(writeBacks).toHaveLength(beforeProgress);
+      for (const stage of [
+        "queued",
+        "routing",
+        "diagnosing",
+        "reviewing",
+        "writing_back",
+      ] as const) {
+        yield* repository.upsertTask({
+          ...currentTask,
+          id: IssueAutomationTaskId.make("recovery-" + stage),
+          issueKey: "recovery-" + stage,
+          profileId: null,
+          stage,
+          actionMode: "diagnose_only",
+          completedAt: null,
+          targetProjectId: project.id,
+          primaryThreadId: repairThreadId,
+          primaryRunId: repairRunId,
+          reviewThreadId: stage === "reviewing" ? repairThreadId : null,
+          ...(stage === "reviewing" ? { reviewRunId: repairRunId } : {}),
+          execution: { ...currentTask.execution!, autoWriteComment: false },
+          steps: [],
+        });
+      }
+      yield* Effect.gen(function* () {
+        const restarted = yield* IssueAutomationService.IssueAutomationService;
+        const recovered = yield* restarted.subscribe.pipe(
+          Stream.filter(
+            (state) =>
+              state.activeRunCount === 0 &&
+              state.tasks.filter(
+                (task) => task.id.startsWith("recovery-") && task.completedAt !== null,
+              ).length === 5,
+          ),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        const taskAt = (stage: string) =>
+          recovered.tasks.find((task) => task.id === "recovery-" + stage);
+        expect(taskAt("queued")?.stage).toBe("cancelled");
+        expect(taskAt("routing")?.stage).toBe("cancelled");
+        expect(taskAt("diagnosing")).toMatchObject({
+          stage: "completed",
+          diagnosisReport: repairProjection().messages[0]!.text,
+        });
+        expect(taskAt("reviewing")).toMatchObject({
+          stage: "needs_human",
+          reviewReport: repairProjection().messages[0]!.text,
+        });
+        expect(taskAt("writing_back")?.stage).toBe("needs_human");
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(IssueAutomationService.layer).pipe(
+            Layer.provide(
+              Layer.succeed(IssueAutomationRepository.IssueAutomationRepository, {
+                ...repository,
+                listProfiles: Effect.succeed([]),
+              }),
+            ),
+          ),
+        ),
+      );
       expect(startedMessages).toHaveLength(launchesBeforeEvidence);
       expect(writeBacks).toHaveLength(beforeProgress);
     }).pipe(Effect.provide(IssueAutomationService.layer.pipe(Layer.provideMerge(dependencies))));

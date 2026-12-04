@@ -115,8 +115,22 @@ WSL support also requires passing the Linux CLI archive via `--wsl-runtime`; see
 
 ### Issue automation evidence pilot
 
-Evidence collection runs on the server that owns the workspace. For a product that uses IoT feedback logs, set `T3_ISSUE_IOT_CLI` to the installed skill's `scripts/iot-platform` executable (default command `iot-platform` on PATH). Set `T3_ISSUE_IOT_BINDINGS` to JSON mapping the connector ID, instance key and product ID to an existing local CLI profile and its region, for example `{"<connectorId>/<instanceKey>/5":{"profile":"mainland-xiaomi","region":"cn"}}`. The instance key is available on the connector in the issue automation snapshot. Credentials stay with the installed CLI. An export with a task ID stays in progress while the platform prepares the log. A retry reuses its receipt. If submission was interrupted after the CLI started, check the feedback in the bound IoT account. With the worker stopped, set `taskId` in `issue-automation-assets/feedback/<key>/export.json` to the confirmed export ID, or remove the receipt only after confirming no export was submitted. The task message gives the key. This recovery also applies to older empty receipts.
+在工作区所在的服务端，将 `T3_ISSUE_IOT_CLI` 指向配套技能的 `scripts/iot-platform`（默认从 PATH 查找 `iot-platform`）。在 `T3_ISSUE_IOT_BINDINGS` 中把连接器、实例和禅道产品映射到本机 IoT 账号、Region 和设备 Model。实例键可从连接器快照取得。
 
-A collection accepts up to 256 MiB of ZenTao attachments in total. Partial collections are discarded. A daily cleanup removes settled task inputs and completed IoT downloads after seven days, protecting evidence referenced by active and paused tasks.
+```json
+{
+  "<connectorId>/<instanceKey>/5": {
+    "profile": "mainland-xiaomi",
+    "region": "cn",
+    "model": "xiaomi.scales.ms110"
+  }
+}
+```
+
+服务端按最近 30 天内最多 100 条所选型号的反馈核对平台返回的编号、型号和 Region，再导出日志。对于更早的反馈、缺少型号的旧绑定或无法核实的记录，产品管理员可在 IoT 平台核实归属后，将单条编号作为字符串加入该产品绑定的 `confirmedFeedbackIds`，重启服务并重试。凭据保留在配套 CLI 中。
+
+每台服务同时处理最多两个反馈日志。单次反馈收集等待 10 分钟后可重试，重试接续原导出。若 CLI 启动后中断且回执缺少任务标识，先在绑定的 IoT 账号核实导出状态。停止工作进程后，将已核实的导出编号填入任务消息指向的 `issue-automation-assets/feedback/<key>/export.json` 的 `taskId`。只有平台明确没有创建导出时才移除回执。旧版空回执也可按此方式恢复。
+
+禅道附件与 IoT 日志共用每次任务的 256 MiB 输入预算。在 Windows 上，新下载的反馈日志按配套 CLI 的单文件上限预留 200 MiB，再按实际大小扣减。已经缓存的文件按实际大小判断。收集失败时丢弃当次输入。服务每日清理七天前已结束任务的材料和完成的缓存，保留活动和暂停任务引用的证据。
 
 Scores appear in the task's existing step history. First compare scores against human decisions on completed issues, including defects that were reopened. To enforce the threshold on one rule, set `T3_ISSUE_EVIDENCE_PILOT_PROFILE` to its profile ID on the execution server and restart it. Unset it to return the rule to score-only operation. The pilot checks the recorded commands and the actual target branch commit before confirming a repair. Missing required evidence goes to human follow-up in both modes.

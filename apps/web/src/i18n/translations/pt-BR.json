@@ -23261,5 +23261,15 @@
     ["appName"],
     ". O bug no ZenTao permanece inalterado."
   ],
-  "94670e28eac603cb": "Confirme os vínculos entre produtos e repositórios"
+  "94670e28eac603cb": "Confirme os vínculos entre produtos e repositórios",
+  "6e440d40e936a0c8": [
+    "O número de execuções e as taxas de conclusão e de sucesso na primeira tentativa abrangem toda a seleção. As demais métricas usam as ",
+    {
+      "i": 1,
+      "k": "runs",
+      "v": "v"
+    },
+    " execuções carregadas."
+  ],
+  "ec64d28e76d0073d": "Instância desconhecida"
 }

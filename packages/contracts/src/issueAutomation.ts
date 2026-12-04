@@ -262,6 +262,7 @@ export const IssueAutomationExecution = Schema.Struct({
 });
 export const IssueAutomationTask = Schema.Struct({
   execution: Schema.optionalKey(IssueAutomationExecution),
+  historicalInstanceKey: Schema.optionalKey(Schema.String),
   id: IssueAutomationTaskId,
   isRepeatAttempt: Schema.optionalKey(Schema.Boolean),
   profileId: Schema.NullOr(IssueAutomationProfileId),
@@ -355,17 +356,40 @@ export const IssueAutomationRemoteIssueDetail = Schema.Struct({
 export type IssueAutomationRemoteIssueDetail = typeof IssueAutomationRemoteIssueDetail.Type;
 
 export const ISSUE_AUTOMATION_HISTORY_PAGE_SIZE = 50;
-export const IssueAutomationFirstPassInput = Schema.Struct({
-  historyPage: Schema.optionalKey(
-    Schema.Struct({
-      index: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10000000 })),
-      stages: Schema.Array(IssueAutomationStage),
-    }),
-  ),
+const historyScope = {
   instanceKey: Schema.optionalKey(Schema.String),
   connectorId: Schema.optionalKey(IssueAutomationConnectorId),
   scopeId: Schema.optionalKey(Schema.String),
   since: Schema.optionalKey(IsoDateTime),
+};
+const historyPage = {
+  index: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10000000 })),
+  stages: Schema.Array(IssueAutomationStage),
+};
+const historyProject = {
+  connectorId: IssueAutomationConnectorId,
+  scopeId: Schema.String,
+  instanceKey: Schema.NullOr(Schema.String),
+};
+export const IssueAutomationHistoryInput = Schema.Struct({
+  ...historyScope,
+  page: Schema.optionalKey(Schema.Struct(historyPage)),
+  keyword: Schema.optionalKey(Schema.String),
+  project: Schema.optionalKey(Schema.Struct(historyProject)),
+});
+export type IssueAutomationHistoryInput = typeof IssueAutomationHistoryInput.Type;
+const historyStageCounts = Schema.Array(
+  Schema.Struct({ stage: IssueAutomationStage, count: NonNegativeInt }),
+);
+export const IssueAutomationHistoryResult = Schema.Struct({
+  tasks: Schema.optionalKey(Schema.Array(IssueAutomationTask)),
+  stageCounts: Schema.optionalKey(historyStageCounts),
+});
+export type IssueAutomationHistoryResult = typeof IssueAutomationHistoryResult.Type;
+export const IssueAutomationFirstPassInput = Schema.Struct({
+  ...historyScope,
+  includeHistoryProjects: Schema.optionalKey(Schema.Boolean),
+  historyPage: Schema.optionalKey(Schema.Struct(historyPage)),
 });
 export type IssueAutomationFirstPassInput = typeof IssueAutomationFirstPassInput.Type;
 
@@ -373,14 +397,22 @@ export const IssueAutomationFirstPassResult = Schema.Struct({
   total: Schema.Int,
   completed: Schema.Int,
   history: Schema.optionalKey(Schema.Array(IssueAutomationTask)),
-  stageCounts: Schema.optionalKey(
-    Schema.Array(Schema.Struct({ stage: IssueAutomationStage, count: Schema.Int })),
+  projects: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        ...historyProject,
+        scopeName: Schema.String,
+        issueUrl: Schema.String,
+      }),
+    ),
   ),
+  stageCounts: Schema.optionalKey(historyStageCounts),
 });
 export type IssueAutomationFirstPassResult = typeof IssueAutomationFirstPassResult.Type;
 
 export const IssueAutomationStateSnapshot = Schema.Struct({
   supportsFirstPassQuery: Schema.optionalKey(Schema.Boolean),
+  supportsHistoryQuery: Schema.optionalKey(Schema.Boolean),
   platforms: Schema.Array(IssueAutomationPlatformDescriptor),
   connectors: Schema.Array(IssueAutomationConnector),
   profiles: Schema.Array(IssueAutomationProfile),
@@ -574,6 +606,7 @@ export type IssueAutomationCancelTaskInput = typeof IssueAutomationCancelTaskInp
 export const IssueAutomationConfirmRepairInput = Schema.Struct({
   taskId: IssueAutomationTaskId,
   workspaceBranch: Schema.optionalKey(Schema.String),
+  repairCommit: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type IssueAutomationConfirmRepairInput = typeof IssueAutomationConfirmRepairInput.Type;
 

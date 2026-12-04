@@ -202,7 +202,8 @@ export function isStageRunning(stage: IssueAutomationStage): boolean {
 export function issueTaskKey(task: IssueAutomationTask) {
   return JSON.stringify([
     task.connectorId,
-    task.execution?.instanceKey,
+    task.execution?.instanceKey ?? task.historicalInstanceKey ?? null,
+    task.execution || task.historicalInstanceKey ? null : task.issueUrl || task.id,
     task.scopeId,
     task.issueKey,
   ]);
@@ -437,7 +438,7 @@ export function computeIssueAutomationAnalytics(input: {
             t.connectorId === input.currentConnectorId &&
             t.scopeId === input.currentScopeId &&
             (input.currentInstanceKey === undefined ||
-              t.execution?.instanceKey === input.currentInstanceKey),
+              (t.execution?.instanceKey ?? t.historicalInstanceKey) === input.currentInstanceKey),
         )
       : input.tasks;
 
@@ -1065,7 +1066,7 @@ function computeModuleHotspots(
     const modName = task.moduleName?.trim() || "未分类模块";
     const key = JSON.stringify([
       task.connectorId,
-      task.execution?.instanceKey,
+      task.execution?.instanceKey ?? task.historicalInstanceKey,
       task.scopeId,
       modName,
     ]);

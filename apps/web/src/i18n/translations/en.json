@@ -22952,5 +22952,15 @@
   ],
   "b69e6c395a79db61": ["Keep the repair report in ", ["appName"], "."],
   "fdda7794fdff9e3c": ["The report stays in ", ["appName"], ". The ZenTao bug stays unchanged."],
-  "94670e28eac603cb": "Confirm the product and repository bindings"
+  "94670e28eac603cb": "Confirm the product and repository bindings",
+  "6e440d40e936a0c8": [
+    "Run counts, completion and first-pass rates cover the full selection. Other metrics use the ",
+    {
+      "i": 1,
+      "k": "runs",
+      "v": "v"
+    },
+    " loaded runs."
+  ],
+  "ec64d28e76d0073d": "Unknown instance"
 }

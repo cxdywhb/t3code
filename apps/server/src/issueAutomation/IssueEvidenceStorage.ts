@@ -80,7 +80,7 @@ export async function pruneIssueEvidence(
       if (receipt !== null) {
         const parsed = decodeReceipt(receipt);
         if (parsed._tag === "None") continue;
-        const { file, ...selector } = parsed.value;
+        const { file, downloadDirectory: _downloadDirectory, ...selector } = parsed.value;
         if (!file || selector.taskId || (selector.name && selector.submitted)) {
           if (file) {
             const temp = journal + ".prune";

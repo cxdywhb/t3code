@@ -17,6 +17,8 @@ import {
   type IssueAutomationStage,
   type IssueAutomationFirstPassInput,
   type IssueAutomationFirstPassResult,
+  type IssueAutomationHistoryInput,
+  type IssueAutomationHistoryResult,
   IssueAutomationExecution,
   IssueAutomationWorkspaceSync,
   ProjectId,
@@ -120,6 +122,7 @@ export type StoredProfile = IssueAutomationProfile & {
 
 interface TaskRow {
   readonly execution_json: string | null;
+  readonly history_instance_key: string | null;
   readonly is_repeat_attempt?: number;
   readonly task_id: string;
   readonly profile_id: string | null;
@@ -234,6 +237,9 @@ export class IssueAutomationRepository extends Context.Service<
       ReadonlyArray<Pick<IssueAutomationTask, "id" | "issueKey" | "stage">>,
       IssueAutomationRepositoryError
     >;
+    readonly history: (
+      input: IssueAutomationHistoryInput,
+    ) => Effect.Effect<IssueAutomationHistoryResult, IssueAutomationRepositoryError>;
     readonly firstPass: (
       input: IssueAutomationFirstPassInput,
     ) => Effect.Effect<IssueAutomationFirstPassResult, IssueAutomationRepositoryError>;
@@ -327,7 +333,11 @@ const make = Effect.gen(function* () {
     ]);
     return yield* decodeTask({
       id: IssueAutomationTaskId.make(row.task_id),
-      ...(row.execution_json ? { execution: yield* decodeExecution(row.execution_json) } : {}),
+      ...(row.execution_json
+        ? { execution: yield* decodeExecution(row.execution_json) }
+        : row.history_instance_key
+          ? { historicalInstanceKey: row.history_instance_key }
+          : {}),
       ...(row.is_repeat_attempt ? { isRepeatAttempt: true } : {}),
       profileId: row.profile_id === null ? null : IssueAutomationProfileId.make(row.profile_id),
       connectorId: IssueAutomationConnectorId.make(row.connector_id),
@@ -577,7 +587,8 @@ const make = Effect.gen(function* () {
         SELECT task.*, EXISTS (
           SELECT 1 FROM issue_automation_tasks earlier
           WHERE earlier.connector_id = task.connector_id AND earlier.scope_id = task.scope_id AND earlier.issue_key = task.issue_key
-          AND json_extract(earlier.execution_json,'$.instanceKey') IS json_extract(task.execution_json,'$.instanceKey')
+          AND earlier.history_instance_key IS task.history_instance_key
+          AND (task.history_instance_key IS NOT NULL OR (task.issue_url <> '' AND earlier.issue_url = task.issue_url))
             AND (earlier.created_at, earlier.task_id) < (task.created_at, task.task_id)
         ) AS is_repeat_attempt FROM issue_automation_tasks task
         ORDER BY task.updated_at DESC, task.rowid DESC
@@ -596,25 +607,74 @@ const make = Effect.gen(function* () {
       SELECT task_id AS id, issue_key AS issueKey, stage FROM issue_automation_tasks WHERE rowid IN (
         SELECT (SELECT rowid FROM issue_automation_tasks WHERE connector_id = ${connectorId}
           AND scope_id = ${scopeId} AND issue_key = issue.value
-          AND json_extract(execution_json,'$.instanceKey') = ${instanceKey}
+          AND history_instance_key = ${instanceKey}
           ORDER BY created_at DESC, rowid DESC LIMIT 1)
         FROM json_each(${yield* encodeIssueKeys(keys)}) issue)`;
       },
       Effect.mapError(toRepoError("latestTasksForIssues", "IssueAutomationTask")),
     );
+  const historyScope = (
+    input: IssueAutomationFirstPassInput,
+  ) => sql`${input.since ? sql`AND task.created_at >= ${input.since}` : sql``}
+      ${input.connectorId ? sql`AND task.connector_id = ${input.connectorId}` : sql``}
+      ${input.instanceKey !== undefined ? sql`AND task.history_instance_key = ${input.instanceKey}` : sql``}
+      ${input.scopeId ? sql`AND task.scope_id = ${input.scopeId}` : sql``}`;
+  const historyRows = (scope: ReturnType<typeof historyScope>, index: number) =>
+    sql<TaskRow>`SELECT task.* FROM issue_automation_tasks task WHERE 1=1 ${scope}
+      ORDER BY task.created_at DESC, task.task_id DESC LIMIT ${ISSUE_AUTOMATION_HISTORY_PAGE_SIZE}
+      OFFSET ${index * ISSUE_AUTOMATION_HISTORY_PAGE_SIZE}`.pipe(
+      Effect.flatMap((rows) => Effect.forEach(rows, rowToTask)),
+    );
+  const history: IssueAutomationRepository["Service"]["history"] = Effect.fn(
+    "IssueAutomationRepository.history",
+  )(
+    function* (input) {
+      const project = input.project;
+      const keyword = input.keyword?.trim();
+      const where = sql`${historyScope(input)}
+        ${
+          project
+            ? sql`AND task.connector_id = ${project.connectorId} AND task.scope_id = ${project.scopeId}
+                       AND task.history_instance_key IS ${project.instanceKey}`
+            : sql``
+        }
+        ${
+          keyword
+            ? sql`AND (instr(lower(task.display_key),lower(${keyword})) > 0 OR instr(lower(task.issue_title),lower(${keyword})) > 0
+                         OR instr(lower(task.assigned_model_label),lower(${keyword})) > 0)`
+            : sql``
+        }`;
+      if (input.page) {
+        const { stages, index } = input.page;
+        return {
+          tasks: yield* historyRows(
+            sql`${where} ${stages.length ? sql`AND task.stage IN ${sql.in(stages)}` : sql``}`,
+            index,
+          ),
+        };
+      }
+      const stageCounts = yield* sql<{
+        stage: IssueAutomationStage;
+        count: number;
+      }>`SELECT task.stage, count(*) AS count
+        FROM issue_automation_tasks task WHERE 1=1 ${where} GROUP BY task.stage`;
+      return { stageCounts };
+    },
+    sql.withTransaction,
+    Effect.mapError(toRepoError("history", "IssueAutomationTask")),
+  );
+
   const firstPass: IssueAutomationRepository["Service"]["firstPass"] = Effect.fn(
     "IssueAutomationRepository.firstPass",
   )(
     function* (input) {
-      const scope = sql`${input.since ? sql`AND task.created_at >= ${input.since}` : sql``}
-      ${input.connectorId ? sql`AND task.connector_id = ${input.connectorId}` : sql``}
-      ${input.instanceKey !== undefined ? sql`AND json_extract(task.execution_json,'$.instanceKey') = ${input.instanceKey}` : sql``}
-      ${input.scopeId ? sql`AND task.scope_id = ${input.scopeId}` : sql``}`;
+      const scope = historyScope(input);
       const rows = yield* sql<{ stage: IssueAutomationStage; count: number; firsts: number }>`
       SELECT task.stage, count(*) AS count, count(*) FILTER (
         WHERE task.stage IN ('completed','failed','needs_human','cancelled') AND NOT EXISTS (SELECT 1 FROM issue_automation_tasks earlier
         WHERE earlier.connector_id = task.connector_id AND earlier.scope_id = task.scope_id AND earlier.issue_key = task.issue_key
-          AND json_extract(earlier.execution_json,'$.instanceKey') IS json_extract(task.execution_json,'$.instanceKey')
+          AND earlier.history_instance_key IS task.history_instance_key
+          AND (task.history_instance_key IS NOT NULL OR (task.issue_url <> '' AND earlier.issue_url = task.issue_url))
           AND (earlier.created_at, earlier.task_id) < (task.created_at, task.task_id))
       ) AS firsts FROM issue_automation_tasks task WHERE 1=1
       ${scope}
@@ -622,16 +682,26 @@ const make = Effect.gen(function* () {
     `;
       const page = input.historyPage;
       const history = page
-        ? yield* sql<TaskRow>`
-      SELECT task.* FROM issue_automation_tasks task WHERE 1=1 ${scope}
-      ${page.stages.length ? sql`AND task.stage IN ${sql.in(page.stages)}` : sql``}
-      ORDER BY task.created_at DESC, task.task_id DESC LIMIT ${ISSUE_AUTOMATION_HISTORY_PAGE_SIZE}
-      OFFSET ${page.index * ISSUE_AUTOMATION_HISTORY_PAGE_SIZE}`.pipe(
-            Effect.flatMap((rows) => Effect.forEach(rows, rowToTask)),
+        ? yield* historyRows(
+            sql`${scope}
+        ${page.stages.length ? sql`AND task.stage IN ${sql.in(page.stages)}` : sql``}`,
+            page.index,
           )
+        : undefined;
+      const projects = input.includeHistoryProjects
+        ? yield* sql<{
+            connectorId: IssueAutomationConnectorId;
+            scopeId: string;
+            instanceKey: string | null;
+            scopeName: string;
+            issueUrl: string;
+          }>`SELECT connector_id AS connectorId, scope_id AS scopeId, history_instance_key AS instanceKey,
+            scope_name AS scopeName, issue_url AS issueUrl FROM issue_automation_tasks task WHERE 1=1 ${scope}
+          GROUP BY connector_id, history_instance_key, scope_id HAVING max(task.updated_at) IS NOT NULL`
         : undefined;
       return {
         ...(history ? { history } : {}),
+        ...(projects ? { projects } : {}),
         stageCounts: rows.map(({ stage, count }) => ({ stage, count })),
         total: rows.reduce((sum, row) => sum + row.firsts, 0),
         completed: rows.find((row) => row.stage === "completed")?.firsts ?? 0,
@@ -684,8 +754,7 @@ const make = Effect.gen(function* () {
 
   const listInterruptedTasks = sql<TaskRow>`
     SELECT * FROM issue_automation_tasks
-    WHERE (stage = 'enriching' AND workspace_sync_json IS NULL)
-       OR (workspace_sync_json IS NOT NULL AND stage IN ('diagnosing', 'reviewing', 'writing_back'))
+    WHERE stage IN ('queued', 'enriching', 'routing', 'diagnosing', 'reviewing', 'writing_back', 'cancelling')
   `.pipe(
     Effect.flatMap((rows) => Effect.forEach(rows, rowToTask)),
     Effect.mapError(toRepoError("listInterruptedTasks", "IssueAutomationTask")),
@@ -720,7 +789,7 @@ const make = Effect.gen(function* () {
     ) {
       const rows = yield* sql<TaskRow>`
       SELECT * FROM issue_automation_tasks WHERE connector_id = ${connectorId} AND issue_key = ${issueKey}
-        AND scope_id = ${scopeId} AND json_extract(execution_json,'$.instanceKey') = ${instanceKey}
+        AND scope_id = ${scopeId} AND history_instance_key = ${instanceKey}
       ORDER BY created_at DESC, rowid DESC
     `;
       return yield* Effect.forEach(rows, rowToTask);
@@ -818,6 +887,7 @@ const make = Effect.gen(function* () {
     listWaitingWorkspaceSyncs,
     blocksPoll,
     firstPass,
+    history,
     hasPendingResume,
     recordProfilePoll,
     deleteProfile,

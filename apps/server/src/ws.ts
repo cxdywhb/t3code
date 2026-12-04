@@ -2124,6 +2124,7 @@ export const layerWsRpc = (
         [WS_METHODS.issueTrackersConnect]: (input) => issueTrackers.connect(input),
         [WS_METHODS.issueTrackersBindProject]: (input) => issueTrackers.bindProject(input),
         [WS_METHODS.issueAutomationFirstPass]: (input) => issueAutomation.firstPass(input),
+        [WS_METHODS.issueAutomationHistory]: (input) => issueAutomation.history(input),
         [WS_METHODS.issueAutomationGetState]: (input) =>
           issueAutomation.getState.pipe(
             Effect.map((snapshot) =>

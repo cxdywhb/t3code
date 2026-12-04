@@ -78,7 +78,7 @@ describe("issue evidence release decisions", () => {
     const timestampOnly = report({
       observations: [{ ...observations[0]!, event: "" }, observations[1]!],
     });
-    expect(assess(runs, 3, timestampOnly)).toMatchObject({ score: 8, eligible: true });
+    expect(assess(runs, 3, timestampOnly)).toMatchObject({ score: 8, eligible: false });
     expect(
       assess(
         runs.filter((c) => c !== normal),
@@ -91,6 +91,24 @@ describe("issue evidence release decisions", () => {
       eligible: false,
     });
   });
+  it("requires the reported event and its anchor in the same log record", () => {
+    const output = "2026-01-02T04:42:19Z RECORD_MISSING\n2026-01-02T08:42:19Z ordinary operation";
+    expect(assess([{ ...reads, output }, ...runs.slice(1)])).toMatchObject({
+      eligible: false,
+      blocked: true,
+    });
+    const sequenced = report({
+      observations: observations.map((item) => ({ ...item, anchor: "seq:open>refresh" })),
+    });
+    expect(assess(runs, 3, sequenced).eligible).toBe(false);
+    expect(
+      assess(
+        [{ ...reads, output: "seq:open>refresh RECORD_MISSING" }, ...runs.slice(1)],
+        3,
+        sequenced,
+      ).eligible,
+    ).toBe(true);
+  });
   it("aligns by elapsed time across minute boundaries and rejects inconsistent anchors", () => {
     const receipt = (anchor: string) =>
       report({
@@ -99,7 +117,11 @@ describe("issue evidence release decisions", () => {
           { ...observations[1]!, anchor },
         ],
       });
-    expect(assess(runs, 3, receipt("2026-01-02T16:43:01+08:00")).eligible).toBe(true);
+    const boundaryRuns = [
+      { ...reads, output: "2026-01-02T08:42:59Z RECORD_MISSING" },
+      ...runs.slice(1),
+    ];
+    expect(assess(boundaryRuns, 3, receipt("2026-01-02T16:43:01+08:00")).eligible).toBe(true);
     for (const anchor of ["00:17", "2026-01-02T08:44:00Z", "seq:a>b"]) {
       expect(assess(runs, 3, receipt(anchor)).blocked).toBe(true);
     }

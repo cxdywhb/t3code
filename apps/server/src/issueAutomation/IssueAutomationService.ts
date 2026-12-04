@@ -1,6 +1,7 @@
 import * as UserInputAdmission from "../orchestration-v2/UserInputAdmission.ts";
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
+import { connectorInstanceKey } from "./connectorInstanceKey.ts";
 import { makeEvidenceInputs, pruneIssueEvidence } from "./IssueEvidenceStorage.ts";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
@@ -28,6 +29,8 @@ import {
   type IssueAutomationGetRemoteIssueDetailInput,
   type IssueAutomationFirstPassInput,
   type IssueAutomationFirstPassResult,
+  type IssueAutomationHistoryInput,
+  type IssueAutomationHistoryResult,
   type IssueAutomationListRemoteIssuesInput,
   type IssueAutomationListRemoteIssuesResult,
   type IssueAutomationMessageSummary,
@@ -272,13 +275,16 @@ function buildCrossReviewPrompt(input: {
   readonly detail: PlatformIssueDetail;
   readonly diagnosisReport: string;
   readonly base: string | null;
+  readonly candidate: string | null;
   readonly sources: ReadonlyArray<EvidenceSource>;
 }): string {
   return [
     `# 异构大模型独立交叉审查：${input.detail.displayKey} - ${input.detail.title}`,
     "",
     "前序主力模型已在当前 Git Worktree 中完成了问题诊断与代码修复。请你作为独立审查模型执行以下检查：",
-    "1. 检查目标修复相对起点的完整差异，包含隔离分支上已提交及未提交的改动。只审查，不修改工作区；",
+    input.base && input.candidate
+      ? `1. 审查固定提交的完整差异：git diff ${input.base} ${input.candidate} --。使用 git show ${input.candidate}:<路径> 核实候选文件内容。只读审查。`
+      : "1. 检查目标修复相对起点的完整差异，包含隔离分支上已提交及未提交的改动。只读审查。",
     "逐项回查现场材料的时间和事件、根因调用链、修前失败与修后通过的同一复现命令及正常路径。证据矛盾或无法复核时要求人工复核。",
     "2. 核对改动是否真正解决了下述原始问题，是否存在边界遗漏、回归风险、未通过的测试或多余改动；",
     "3. 先写简要审查意见，最后一行单独写【审查通过】或【需人工复核】，只选一个。",
@@ -297,12 +303,6 @@ function isTerminalStage(stage: IssueAutomationStage): boolean {
   return (
     stage === "completed" || stage === "needs_human" || stage === "failed" || stage === "cancelled"
   );
-}
-
-function connectorInstanceKey(connector: IssueAutomationConnector) {
-  return NodeCrypto.createHash("sha256")
-    .update(JSON.stringify([connector.platform, connector.mcpUrl, connector.baseUrl]))
-    .digest("hex");
 }
 
 function executionPolicy(
@@ -367,15 +367,26 @@ type TaskContinuation =
   | { readonly kind: "resume" };
 
 export function finalDiagnosisText(
-  projection: Pick<OrchestrationV2ThreadProjection, "turnItems" | "messages">,
+  projection: Pick<OrchestrationV2ThreadProjection, "turnItems" | "messages" | "nodes">,
   run: OrchestrationV2ThreadProjection["runs"][number],
 ) {
+  const mainNodes = new Set(
+    projection.nodes
+      .filter(
+        (node) =>
+          node.runId === run.id &&
+          node.kind === "assistant_message" &&
+          node.parentNodeId === run.rootNodeId &&
+          node.rootNodeId === run.rootNodeId,
+      )
+      .map((node) => node.id),
+  );
   const items = projection.turnItems
     .filter(
       (item) =>
         item.type === "assistant_message" &&
         item.runId === run.id &&
-        item.nodeId === run.rootNodeId,
+        (item.nodeId === run.rootNodeId || (item.nodeId !== null && mainNodes.has(item.nodeId))),
     )
     .toSorted((left, right) => right.ordinal - left.ordinal);
   const messages = projection.messages.filter(
@@ -393,7 +404,8 @@ export function finalDiagnosisText(
     if (!message || message.streaming || !message.text.trim()) continue;
     if (item.phase === "final_answer") return message.text.trim();
     if (
-      run.providerInstanceId === "codex" &&
+      ["codex", "cursor", "pi"].includes(item.nativeItemRef?.driver ?? run.providerInstanceId) &&
+      run.status === "completed" &&
       !item.phase &&
       item === items[0] &&
       !messages.some(
@@ -452,6 +464,9 @@ export function issueAutomationSnapshotForClient(
 export class IssueAutomationService extends Context.Service<
   IssueAutomationService,
   {
+    readonly history: (
+      input: IssueAutomationHistoryInput,
+    ) => Effect.Effect<IssueAutomationHistoryResult, IssueAutomationError>;
     readonly firstPass: (
       input: IssueAutomationFirstPassInput,
     ) => Effect.Effect<IssueAutomationFirstPassResult, IssueAutomationError>;
@@ -521,6 +536,7 @@ const make = Effect.gen(function* () {
   const iotCommand = yield* Config.String("T3_ISSUE_IOT_CLI").pipe(
     Effect.orElseSucceed(() => "iot-platform"),
   );
+  const iotWorkers = yield* Semaphore.make(2);
   const pilotProfile = yield* Config.String("T3_ISSUE_EVIDENCE_PILOT_PROFILE").pipe(
     Effect.orElseSucceed(() => ""),
   );
@@ -763,6 +779,7 @@ const make = Effect.gen(function* () {
       ]);
       return {
         supportsFirstPassQuery: true,
+        supportsHistoryQuery: true,
         platforms: plugins.descriptors,
         connectors: connectors.map((connector) => ({
           ...connector,
@@ -871,6 +888,7 @@ const make = Effect.gen(function* () {
             )) ||
             ((latest.stage === "pausing" || latest.stage === "paused") &&
               expectedStage === undefined) ||
+            (latest.stage === "writing_back" && nextStage === "cancelling") ||
             (latest.stage === "cancelling" && nextStage !== "cancelled"))
         ) {
           return latest;
@@ -959,10 +977,10 @@ const make = Effect.gen(function* () {
       return yield* missing("待补证：附件超过单次处理上限，请确认与故障相关的文件。");
     if (!files.length && !request.feedbackIds.length && !request.logMentioned) return sources;
     const directory = yield* makeEvidenceInputs(config.stateDir, task.id);
+    let remaining = 256 * 1024 * 1024;
     if (files.length) {
       const download = plugin.downloadAttachment;
       if (!download) return yield* missing("待补证：当前连接器无法下载工单附件。");
-      let remaining = 256 * 1024 * 1024;
       for (const [index, file] of files.entries()) {
         const path = NodePath.join(
           directory,
@@ -986,17 +1004,21 @@ const make = Effect.gen(function* () {
     if (request.feedback && !request.feedbackIds.length)
       return yield* missing("待补证：工单标注了平台反馈日志，请提供对应的反馈 ID。");
     for (const feedbackId of request.feedbackIds) {
-      const path = yield* acquireIotFeedbackLog({
+      yield* onWaiting(`正在核验并收集反馈 ${feedbackId} 的日志。`);
+      const { path, size } = yield* acquireIotFeedbackLog({
         stateDir: config.stateDir,
         bindingKey: `${task.connectorId}/${task.execution?.instanceKey}/${task.scopeId}`,
         issueKey: detail.key,
         feedbackId,
         inputsDirectory: directory,
+        maxBytes: remaining,
+        workers: iotWorkers,
         bindings: iotBindings,
         command: iotCommand,
         run: runner.run,
         onWaiting,
       });
+      remaining -= size;
       sources.push({ id: `feedback-${feedbackId}`, kind: "log", path });
     }
     if (request.logMentioned && !sources.some((s) => s.kind === "log"))
@@ -1547,176 +1569,168 @@ const make = Effect.gen(function* () {
       let sync: IssueAutomationWorkspaceSync = prepared;
       const message = `fix: ${task.displayKey} ${task.issueTitle}`;
       const publish = Effect.gen(function* () {
-        for (let attempt = 0; ; attempt++) {
-          const outcome = yield* withRepairTransition(
-            task.id,
-            Effect.gen(function* () {
-              const latest = yield* repo.getTask(task.id);
-              if (
-                !latest ||
-                (latest.stage !== "needs_human" && isTaskStoppingOrStopped(latest.stage))
-              )
-                return;
-              const result = yield* git.syncWorkspaceRepair(
-                project.workspaceRoot,
-                sync,
-                message,
-                confirmed,
-                confirmed && initial.waitingOn?.approved ? initial.waitingOn.head : undefined,
-              );
-              if (result.status === "committed")
-                yield* updateTaskState(latest, {
-                  workspaceSync: { ...sync, status: result.status, message: result.message },
-                });
-              return result;
-            }),
-          );
-          if (!outcome) return sync;
-          if (!("conflict" in outcome) || !outcome.conflict)
-            return {
-              ...sync,
-              status: outcome.status,
-              ...("requiresConfirmation" in outcome && outcome.requiresConfirmation
-                ? { requiresConfirmation: true }
-                : {}),
-              message: outcome.message,
-              ...("waitingOn" in outcome && outcome.waitingOn
-                ? { waitingOn: outcome.waitingOn }
-                : {}),
-            };
-          if (attempt === 3)
-            return { ...sync, message: "目标分支持续变动，已保留处理结果，可重试自动同步。" };
-          const existing = sync.resolution;
-          const resume =
-            existing &&
-            existing.head === outcome.conflict.head &&
-            sync.resolutionThreadId &&
-            sync.resolutionRunId
-              ? {
-                  conflict: existing,
-                  threadId: sync.resolutionThreadId,
-                  runId: sync.resolutionRunId,
-                }
-              : undefined;
-          if (existing && !resume && sync.resolutionThreadId && sync.resolutionRunId)
-            yield* stopTaskRun(project.id, sync.resolutionThreadId, sync.resolutionRunId);
-          const conflict = resume?.conflict ?? outcome.conflict;
-          if (!task.primaryThreadId)
-            return { ...sync, message: "找不到原修复会话，无法启动冲突处理。" };
-          const primary = yield* threadManagement.getThreadProjection(task.primaryThreadId);
-          const branch = resume?.conflict.branch ?? `fix/resolve-${NodeCrypto.randomUUID()}`;
-          const progress = `检测到 ${conflict.paths.length} 个冲突文件，正在独立工作区处理并验证。`;
-          yield* updateTaskState(
-            task,
-            { workspaceSync: { ...sync, message: progress } },
-            { message: progress },
-          );
-          const resolving = resume
-            ? collectModelResult({
-                projectId: project.id,
-                threadId: resume.threadId,
-                runId: resume.runId,
-                onUserInputPending:
-                  tracking?.onUserInputPending ?? (() => notifyTask(task, false, true)),
-                onIdle: tracking?.onIdle ?? (() => Effect.void),
-                onResume: tracking?.onResume,
-              })
-            : runModelTurnAndExtractText({
-                projectId: project.id,
-                title: `[冲突处理] ${task.displayKey} ${task.issueTitle}`,
-                modelSelection: primary.thread.modelSelection,
-                workspaceStrategy: {
-                  type: "worktree",
-                  branch,
-                  baseRef: conflict.start,
-                  startFromOrigin: false,
-                },
-                summary: {
-                  mode: "repair",
-                  platform: task.platform,
-                  scopeName: task.scopeName,
-                  moduleName: task.moduleName,
-                  issueKey: task.displayKey,
-                  issueUrl: task.issueUrl,
-                },
-                prompt: [
-                  "请在这个独立工作区完成修复冲突。当前文件已包含 Git 自动合并的部分。只修改列出的冲突路径，保留目标分支的现有功能和本次任务的修复。",
-                  `目标提交 ${conflict.head}，修复基线 ${sync.base}，修复提交 ${sync.repair}。用 git diff 和 git show 对照三方，逐一解决下列文件，包括重命名或二进制冲突。`,
-                  yield* encodeConflictPaths(conflict.paths),
-                  `任务：${task.issueTitle}\n原修复报告：${task.diagnosisReport ?? ""}`,
-                  "只在本工作区编辑和验证，保持当前分支，交给系统同步。运行覆盖双方行为的相关测试或可复现检查，列出命令、结果和解决方法。仅在所有冲突解决且验证通过时，将【冲突验证通过】单独写在报告最后一行。否则说明阻塞原因。",
-                ].join("\n\n"),
-                onUserInputPending:
-                  tracking?.onUserInputPending ?? (() => notifyTask(task, false, true)),
-                onIdle: tracking?.onIdle ?? (() => Effect.void),
-                onResume: tracking?.onResume,
-                onStarted: (threadId, runId) => {
-                  sync = {
-                    ...prepared,
-                    base: sync.base,
-                    repair: sync.repair,
-                    status: "pending",
-                    message: progress,
-                    resolution: { ...conflict, branch },
-                    resolutionThreadId: threadId,
-                    resolutionRunId: runId,
-                  };
-                  return updateTaskState(task, { workspaceSync: sync }).pipe(
-                    Effect.flatMap((latest) =>
-                      latest.stage === "cancelled" || latest.stage === "cancelling"
-                        ? stopTaskRun(project.id, threadId, runId).pipe(
-                            Effect.andThen(Effect.interrupt),
-                          )
-                        : Effect.void,
-                    ),
-                  );
-                },
+        const outcome = yield* withRepairTransition(
+          task.id,
+          Effect.gen(function* () {
+            const latest = yield* repo.getTask(task.id);
+            if (
+              !latest ||
+              (latest.stage !== "needs_human" && isTaskStoppingOrStopped(latest.stage))
+            )
+              return;
+            const result = yield* git.syncWorkspaceRepair(
+              project.workspaceRoot,
+              sync,
+              message,
+              confirmed,
+              confirmed && initial.waitingOn?.approved ? initial.waitingOn.head : undefined,
+            );
+            if (result.status === "committed")
+              yield* updateTaskState(latest, {
+                workspaceSync: { ...sync, status: result.status, message: result.message },
               });
-          const result = yield* Effect.result(resolving);
-          if (
-            result._tag === "Failure" &&
-            (!isIssueAutomationError(result.failure) ||
-              ![MODEL_RUN_STOPPED, "runModelTurn"].includes(result.failure.operation))
-          )
-            return yield* result.failure;
-          const { resolution: _finishedResolution, ...finishedSync } = sync;
-          sync = finishedSync;
-          if (result._tag === "Failure") return yield* result.failure;
-          const resolved = result.success;
-          if (
-            !resolved.worktreePath ||
-            resolved.branch !== branch ||
-            resolved.reportText.trim().split("\n").at(-1)?.trim() !== "【冲突验证通过】"
-          )
-            return {
-              ...sync,
-              message: `冲突处理尚未通过验证，可重试。\n${resolved.reportText.slice(-1200)}`,
-            };
-          const resolvedRepair = yield* git.finishRepairResolution(
-            project.workspaceRoot,
-            resolved.worktreePath,
-            branch,
-            conflict,
-            message,
-          );
-          const verified = "冲突已处理并验证，正在同步。";
-          sync = {
+            return result;
+          }),
+        );
+        if (!outcome) return sync;
+        if (!("conflict" in outcome) || !outcome.conflict)
+          return {
             ...sync,
-            base: conflict.head,
-            repair: resolvedRepair,
-            status: "pending",
-            resolutionThreadId: resolved.threadId,
-            ...(sync.resolutionRunId ? { resolutionRunId: sync.resolutionRunId } : {}),
-            message: verified,
+            status: outcome.status,
+            ...("requiresConfirmation" in outcome && outcome.requiresConfirmation
+              ? { requiresConfirmation: true }
+              : {}),
+            message: outcome.message,
+            ...("waitingOn" in outcome && outcome.waitingOn
+              ? { waitingOn: outcome.waitingOn }
+              : {}),
           };
-          const saved = yield* updateTaskState(
-            task,
-            { workspaceSync: sync },
-            { message: verified },
-          );
-          if (saved.stage === "cancelling" || saved.stage === "cancelled") return sync;
-          confirmed = false;
-        }
+        const existing = sync.resolution;
+        const resume =
+          existing &&
+          existing.head === outcome.conflict.head &&
+          sync.resolutionThreadId &&
+          sync.resolutionRunId
+            ? {
+                conflict: existing,
+                threadId: sync.resolutionThreadId,
+                runId: sync.resolutionRunId,
+              }
+            : undefined;
+        if (existing && !resume && sync.resolutionThreadId && sync.resolutionRunId)
+          yield* stopTaskRun(project.id, sync.resolutionThreadId, sync.resolutionRunId);
+        const conflict = resume?.conflict ?? outcome.conflict;
+        if (!task.primaryThreadId)
+          return { ...sync, message: "找不到原修复会话，无法启动冲突处理。" };
+        const primary = yield* threadManagement.getThreadProjection(task.primaryThreadId);
+        const branch = resume?.conflict.branch ?? `fix/resolve-${NodeCrypto.randomUUID()}`;
+        const progress = `检测到 ${conflict.paths.length} 个冲突文件，正在独立工作区处理并验证。`;
+        yield* updateTaskState(
+          task,
+          { workspaceSync: { ...sync, message: progress } },
+          { message: progress },
+        );
+        const resolving = resume
+          ? collectModelResult({
+              projectId: project.id,
+              threadId: resume.threadId,
+              runId: resume.runId,
+              onUserInputPending:
+                tracking?.onUserInputPending ?? (() => notifyTask(task, false, true)),
+              onIdle: tracking?.onIdle ?? (() => Effect.void),
+              onResume: tracking?.onResume,
+            })
+          : runModelTurnAndExtractText({
+              projectId: project.id,
+              title: `[冲突处理] ${task.displayKey} ${task.issueTitle}`,
+              modelSelection: primary.thread.modelSelection,
+              workspaceStrategy: {
+                type: "worktree",
+                branch,
+                baseRef: conflict.start,
+                startFromOrigin: false,
+              },
+              summary: {
+                mode: "repair",
+                platform: task.platform,
+                scopeName: task.scopeName,
+                moduleName: task.moduleName,
+                issueKey: task.displayKey,
+                issueUrl: task.issueUrl,
+              },
+              prompt: [
+                "请在这个独立工作区完成修复冲突。当前文件已包含 Git 自动合并的部分。只修改列出的冲突路径，保留目标分支的现有功能和本次任务的修复。",
+                `目标提交 ${conflict.head}，修复基线 ${sync.base}，修复提交 ${sync.repair}。用 git diff 和 git show 对照三方，逐一解决下列文件，包括重命名或二进制冲突。`,
+                yield* encodeConflictPaths(conflict.paths),
+                `任务：${task.issueTitle}\n原修复报告：${task.diagnosisReport ?? ""}`,
+                "只在本工作区编辑和验证，保持当前分支，交给系统同步。运行覆盖双方行为的相关测试或可复现检查，列出命令、结果和解决方法。仅在所有冲突解决且验证通过时，将【冲突验证通过】单独写在报告最后一行。否则说明阻塞原因。",
+              ].join("\n\n"),
+              onUserInputPending:
+                tracking?.onUserInputPending ?? (() => notifyTask(task, false, true)),
+              onIdle: tracking?.onIdle ?? (() => Effect.void),
+              onResume: tracking?.onResume,
+              onStarted: (threadId, runId) => {
+                sync = {
+                  ...prepared,
+                  base: sync.base,
+                  repair: sync.repair,
+                  status: "pending",
+                  message: progress,
+                  resolution: { ...conflict, branch },
+                  resolutionThreadId: threadId,
+                  resolutionRunId: runId,
+                };
+                return updateTaskState(task, { workspaceSync: sync }).pipe(
+                  Effect.flatMap((latest) =>
+                    latest.stage === "cancelled" || latest.stage === "cancelling"
+                      ? stopTaskRun(project.id, threadId, runId).pipe(
+                          Effect.andThen(Effect.interrupt),
+                        )
+                      : Effect.void,
+                  ),
+                );
+              },
+            });
+        const result = yield* Effect.result(resolving);
+        if (
+          result._tag === "Failure" &&
+          (!isIssueAutomationError(result.failure) ||
+            ![MODEL_RUN_STOPPED, "runModelTurn"].includes(result.failure.operation))
+        )
+          return yield* result.failure;
+        const { resolution: _finishedResolution, ...finishedSync } = sync;
+        sync = finishedSync;
+        if (result._tag === "Failure") return yield* result.failure;
+        const resolved = result.success;
+        if (
+          !resolved.worktreePath ||
+          resolved.branch !== branch ||
+          resolved.reportText.trim().split("\n").at(-1)?.trim() !== "【冲突验证通过】"
+        )
+          return {
+            ...sync,
+            message: `冲突处理尚未通过验证，可重试。\n${resolved.reportText.slice(-1200)}`,
+          };
+        const resolvedRepair = yield* git.finishRepairResolution(
+          project.workspaceRoot,
+          resolved.worktreePath,
+          branch,
+          conflict,
+          message,
+        );
+        const verified = "冲突处理生成了新的修复提交，请核对后重新确认。";
+        sync = {
+          ...sync,
+          base: conflict.head,
+          repair: resolvedRepair,
+          status: "pending",
+          requiresConfirmation: true,
+          resolutionThreadId: resolved.threadId,
+          ...(sync.resolutionRunId ? { resolutionRunId: sync.resolutionRunId } : {}),
+          message: verified,
+        };
+        yield* updateTaskState(task, { workspaceSync: sync }, { message: verified });
+        return sync;
       });
       return yield* publish.pipe(
         Effect.catch((err) =>
@@ -2186,13 +2200,8 @@ const make = Effect.gen(function* () {
               },
             );
           }
-          const reviewedBase =
-            pilot &&
-            assessment.eligible &&
-            models.reviewModel &&
-            syncTarget?.base &&
-            expectedRepairBranch &&
-            solved.worktreePath
+          const reviewedCandidate =
+            models.reviewModel && syncTarget?.base && expectedRepairBranch && solved.worktreePath
               ? yield* git.prepareWorkspaceRepair(
                   targetProject.workspaceRoot,
                   solved.worktreePath,
@@ -2234,6 +2243,7 @@ const make = Effect.gen(function* () {
                   detail,
                   diagnosisReport: solved.reportText,
                   base: syncTarget?.base ?? null,
+                  candidate: reviewedCandidate ?? null,
                   sources,
                 }),
                 summary: { ...summary, mode: "review" },
@@ -2309,7 +2319,7 @@ const make = Effect.gen(function* () {
             );
             hasConfirmedRepair = repairCommit !== null;
             const changedSinceValidation =
-              reviewedBase !== undefined && reviewedBase !== repairCommit;
+              reviewedCandidate !== undefined && reviewedCandidate !== repairCommit;
             if (pilot && repairCommit === null)
               return yield* updateTaskState(
                 current,
@@ -2481,19 +2491,13 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const spawnTaskExecution = Effect.fn("IssueAutomationService.spawnTaskExecution")(function* (
+  const trackTaskExecution = Effect.fn("IssueAutomationService.trackTaskExecution")(function* (
     task: IssueAutomationTask,
-    binding: IssueAutomationRepoBinding,
-    models: IssueAutomationModelStrategy,
-    policy: IssueAutomationPolicy,
-    maxConcurrency: number,
-    continuation?: TaskContinuation,
+    execution: Effect.Effect<void>,
   ) {
     const registered = yield* Deferred.make<void>();
     const fiber = yield* Deferred.await(registered).pipe(
-      Effect.andThen(
-        executeTaskPipeline(task, binding, models, policy, maxConcurrency, continuation),
-      ),
+      Effect.andThen(execution),
       Effect.ensuring(
         Ref.update(activeTaskFibers, (current) => {
           const next = new Map(current);
@@ -2513,6 +2517,19 @@ const make = Effect.gen(function* () {
     yield* Deferred.succeed(registered, undefined);
     yield* publishSnapshot;
   }, Effect.uninterruptible);
+
+  const spawnTaskExecution = (
+    task: IssueAutomationTask,
+    binding: IssueAutomationRepoBinding,
+    models: IssueAutomationModelStrategy,
+    policy: IssueAutomationPolicy,
+    maxConcurrency: number,
+    continuation?: TaskContinuation,
+  ) =>
+    trackTaskExecution(
+      task,
+      executeTaskPipeline(task, binding, models, policy, maxConcurrency, continuation),
+    );
 
   const enrichRemoteIssuesWithTasks = Effect.fn(
     "IssueAutomationService.enrichRemoteIssuesWithTasks",
@@ -3230,9 +3247,18 @@ const make = Effect.gen(function* () {
     const { connector, plugin, credentials } = yield* readConnectorCredentials(
       input.connectorId,
       input.scopeId,
-      task,
+      undefined,
       input.instanceKey,
     );
+    if (
+      task &&
+      (task.execution?.instanceKey ?? task.historicalInstanceKey) !==
+        connectorInstanceKey(connector)
+    )
+      return yield* new IssueAutomationError({
+        operation: "getRemoteIssueDetail",
+        detail: "无法核实任务原有的平台实例，请在当前实例重新诊断。",
+      });
     const detail = yield* plugin.getIssueDetail({
       credentials,
       scopeId: input.scopeId,
@@ -3796,6 +3822,11 @@ const make = Effect.gen(function* () {
         }),
       );
       const stoppingStage = pause ? "pausing" : "cancelling";
+      if (stopping?.stage === "writing_back")
+        return yield* new IssueAutomationError({
+          operation: "cancelTask",
+          detail: "平台回写已开始，请等待写入结果。",
+        });
       if (stopping?.stage !== stoppingStage) return;
 
       const fiber = (yield* Ref.get(activeTaskFibers)).get(taskId);
@@ -3887,6 +3918,11 @@ const make = Effect.gen(function* () {
         );
       }),
     );
+    if (stopped?.stage === "writing_back")
+      return yield* new IssueAutomationError({
+        operation: "cancelTask",
+        detail: "平台回写已开始，请等待写入结果。",
+      });
     if (
       stopped?.stage === "cancelled" &&
       task.targetProjectId &&
@@ -3938,57 +3974,84 @@ const make = Effect.gen(function* () {
     }
   }).pipe(Effect.ignoreCause({ log: true }));
 
+  const retryPublishPermits = yield* Semaphore.make(2);
   const retryAvailableWorkspaces = Effect.gen(function* () {
     const waiting = yield* repo.listWaitingWorkspaceSyncs;
     if (!waiting.length) return;
     const shells = yield* projects.listShells();
+    const heads = new Map<string, string>();
+    const busyTrees = new Map<string, boolean>();
     yield* Effect.forEach(
       waiting.filter((id) => !repairClaims.has(id)),
       (taskId) =>
-        withRepairClaim(
-          taskId,
-          Effect.gen(function* () {
-            const task = yield* repo.getTask(taskId);
-            const sync = task?.workspaceSync;
-            const project = shells.find((p) => p.id === task?.targetProjectId);
-            if (
-              task?.stage !== "needs_human" ||
-              !project ||
-              !sync?.waitingOn ||
-              sync.status !== "pending"
-            )
-              return;
-            const head = yield* git.resolveRepairBase(project.workspaceRoot, "HEAD");
-            if (
-              head === sync.waitingOn.head &&
-              (yield* git.repairPathsBusy(project.workspaceRoot, head, sync.waitingOn.tree))
-            )
-              return;
-            const result = yield* publishWorkspaceRepair(
-              task,
-              project,
-              sync,
-              sync.waitingOn.approved,
-            );
-            if (result.status === "committed" && result.resolveAfterCommit) {
-              yield* resolveCommittedRepair(task, result);
-              return;
+        Effect.gen(function* () {
+          const task = yield* repo.getTask(taskId);
+          const sync = task?.workspaceSync;
+          const project = shells.find((p) => p.id === task?.targetProjectId);
+          if (
+            task?.stage !== "needs_human" ||
+            !project ||
+            !sync?.waitingOn ||
+            sync.status !== "pending"
+          )
+            return;
+          const root = project.workspaceRoot;
+          let head = heads.get(root);
+          if (head === undefined) {
+            head = yield* git.resolveRepairBase(root, "HEAD");
+            heads.set(root, head);
+          }
+          if (head === sync.waitingOn.head) {
+            const key = `${root}\0${head}\0${sync.waitingOn.tree}`;
+            let busy = busyTrees.get(key);
+            if (busy === undefined) {
+              busy = yield* git.repairPathsBusy(root, head, sync.waitingOn.tree);
+              busyTrees.set(key, busy);
             }
-            yield* updateTaskState(
-              task,
-              {
-                workspaceSync: result,
-                stage:
-                  result.status === "committed" && !task.repairOfTaskId
-                    ? "completed"
-                    : "needs_human",
-              },
-              { message: result.message ?? "已重新检查工作区。" },
-              "needs_human",
-            );
-          }),
-        ).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(serviceScope)),
-      { discard: true, concurrency: "unbounded" },
+            if (busy) return;
+          }
+          yield* withRepairClaim(
+            taskId,
+            Effect.gen(function* () {
+              const latest = yield* repo.getTask(taskId);
+              if (
+                latest?.stage !== "needs_human" ||
+                latest.updatedAt !== task.updatedAt ||
+                latest.workspaceSync?.status !== "pending" ||
+                !latest.workspaceSync.waitingOn ||
+                latest.workspaceSync.repair !== sync.repair
+              )
+                return;
+              const result = yield* publishWorkspaceRepair(
+                latest,
+                project,
+                latest.workspaceSync,
+                latest.workspaceSync.waitingOn.approved,
+              );
+              if (result.status === "committed" && result.resolveAfterCommit) {
+                yield* resolveCommittedRepair(latest, result);
+                return;
+              }
+              yield* updateTaskState(
+                latest,
+                {
+                  workspaceSync: result,
+                  stage:
+                    result.status === "committed" && !latest.repairOfTaskId
+                      ? "completed"
+                      : "needs_human",
+                },
+                { message: result.message ?? "已重新检查工作区。" },
+                "needs_human",
+              );
+            }),
+          ).pipe(
+            retryPublishPermits.withPermitsIfAvailable(1),
+            Effect.ignoreCause({ log: true }),
+            Effect.forkIn(serviceScope),
+          );
+        }).pipe(Effect.ignoreCause({ log: true })),
+      { discard: true },
     );
   });
   yield* Effect.gen(function* () {
@@ -4020,21 +4083,115 @@ const make = Effect.gen(function* () {
     Effect.forkScoped,
   );
 
+  const recoverModelRun = Effect.fn("IssueAutomationService.recoverModelRun")(function* (
+    task: IssueAutomationTask,
+    projectId: ProjectId,
+    threadId: ThreadId,
+    runId: RunId,
+  ) {
+    const result = yield* Effect.result(
+      collectModelResult({
+        projectId,
+        threadId,
+        runId,
+        onUserInputPending: (notify = true) =>
+          notify ? notifyTask(task, false, true) : Effect.void,
+        onIdle: () => Effect.void,
+      }),
+    );
+    if (result._tag === "Failure") {
+      const modelError = isIssueAutomationError(result.failure) ? result.failure : undefined;
+      const stage =
+        modelError?.operation === MODEL_RUN_STOPPED
+          ? "cancelled"
+          : modelError?.operation === "runModelTurn"
+            ? "failed"
+            : "needs_human";
+      return yield* updateTaskState(
+        task,
+        { stage, lastError: modelError?.detail ?? null },
+        { message: modelError?.detail ?? "重启后无法读取原模型轮次，请核实关联会话。" },
+        task.stage,
+      );
+    }
+    const solved = result.success;
+    const reviewing = task.stage === "reviewing";
+    const sources = task.steps.findLast((step) => step.evidenceSources)?.evidenceSources ?? [];
+    const localDiagnosis =
+      !reviewing &&
+      task.actionMode === "diagnose_only" &&
+      task.execution?.autoWriteComment === false &&
+      !assessIssueEvidence(
+        solved.reportText,
+        sources,
+        solved.commands,
+        solved.lastChange,
+        solved.viewedImages,
+      ).blocked;
+    return yield* updateTaskState(
+      task,
+      {
+        stage: localDiagnosis ? "completed" : "needs_human",
+        ...(reviewing
+          ? { reviewReport: solved.reportText }
+          : {
+              diagnosisReport: solved.reportText,
+              worktreeBranch: solved.branch ?? task.worktreeBranch,
+            }),
+      },
+      {
+        message: localDiagnosis
+          ? "已在原会话完成诊断"
+          : "已恢复原轮次报告，请核实剩余的验证或平台写回。",
+      },
+      task.stage,
+    );
+  });
+
   yield* repo.listInterruptedTasks.pipe(
     Effect.flatMap((tasks) =>
       Effect.forEach(
         tasks,
         (task) => {
-          if (task.stage === "enriching")
+          if (task.stage === "cancelling")
+            return stopTask(task.id, false).pipe(
+              Effect.ignore,
+              Effect.forkIn(serviceScope),
+              Effect.asVoid,
+            );
+          if (task.stage === "queued" || task.stage === "routing" || task.stage === "enriching")
             return updateTaskState(
               task,
               { stage: "cancelled", lastError: null },
               {
-                message: "服务在收集材料时重启，本次执行已中止。自动轮询或手动重跑会接续已有导出。",
+                message: "服务在准备任务时重启，本次执行已中止。重新运行会接续已有导出。",
               },
-              "enriching",
+              task.stage,
             );
-          if (!task.workspaceSync) return Effect.void;
+          if (!task.workspaceSync) {
+            const reviewing = task.stage === "reviewing";
+            const threadId = reviewing ? task.reviewThreadId : task.primaryThreadId;
+            const runId = reviewing ? task.reviewRunId : task.primaryRunId;
+            if (task.stage !== "writing_back" && task.targetProjectId && threadId && runId)
+              return trackTaskExecution(
+                task,
+                recoverModelRun(task, task.targetProjectId, threadId, runId).pipe(
+                  Effect.asVoid,
+                  Effect.ignoreCause({ log: true }),
+                ),
+              );
+            return updateTaskState(
+              task,
+              { stage: "needs_human" },
+              {
+                message:
+                  task.stage === "writing_back"
+                    ? "服务在平台写回时重启，请核对平台记录后决定是否重试。"
+                    : "服务在记录模型轮次前重启，请核实关联会话后重试。",
+              },
+              task.stage,
+            );
+          }
           const retryWriteBack =
             task.workspaceSync.resolveAfterCommit && task.workspaceSync.status === "committed";
           const message = retryWriteBack
@@ -4073,22 +4230,10 @@ const make = Effect.gen(function* () {
     Effect.forkScoped,
   );
 
-  yield* repo.listTasks(1000).pipe(
-    Effect.orElseSucceed(() => []),
-    Effect.flatMap((tasks) =>
-      Effect.forEach(
-        tasks.filter((task) => task.stage === "cancelling"),
-        (task) => cancelTask({ taskId: task.id }).pipe(Effect.ignore),
-        { concurrency: 3, discard: true },
-      ),
-    ),
-    Effect.forkScoped,
-  );
-
   const confirmRepair: IssueAutomationService["Service"]["confirmRepair"] = Effect.fn(
     "IssueAutomationService.confirmRepair",
   )(
-    function* ({ taskId, workspaceBranch }) {
+    function* ({ taskId, workspaceBranch, repairCommit }) {
       const task = yield* repo.getTask(taskId).pipe(Effect.mapError(mapRepoErr("getTask")));
       if (
         task?.stage === "completed" &&
@@ -4119,6 +4264,15 @@ const make = Effect.gen(function* () {
           detail: "请确认本次修复的目标分支。",
         });
       if (workspaceSync?.status === "pending") {
+        if (
+          (repairCommit !== undefined || workspaceSync.resolutionThreadId !== undefined) &&
+          repairCommit !== workspaceSync.repair
+        ) {
+          return yield* new IssueAutomationError({
+            operation: "confirmRepair",
+            detail: "修复候选已改变，请刷新并确认新的修复提交。",
+          });
+        }
         if (workspaceBranch !== workspaceSync.branch) {
           return yield* new IssueAutomationError({
             operation: "confirmRepair",
@@ -4281,16 +4435,11 @@ const make = Effect.gen(function* () {
       });
     const { connector, plugin, credentials } = yield* readConnectorCredentials(
       input.connectorId,
-      linkedTask?.scopeId,
+      input.action.kind === "create" ? input.action.scopeId : linkedTask?.scopeId,
       linkedTask,
       input.instanceKey,
     );
-    if (
-      !linkedTask &&
-      input.action.kind !== "create" &&
-      (connector.bindingVersion ?? 0) > 0 &&
-      input.instanceKey === undefined
-    )
+    if (!linkedTask && (connector.bindingVersion ?? 0) > 0 && input.instanceKey === undefined)
       return yield* new IssueAutomationError({
         operation: "writeBack",
         detail: "请刷新客户端，确认当前实例后再操作。",
@@ -4345,6 +4494,10 @@ const make = Effect.gen(function* () {
   );
 
   return IssueAutomationService.of({
+    history: Effect.fn("IssueAutomationService.history")(
+      repo.history,
+      Effect.mapError(mapRepoErr("history")),
+    ),
     firstPass: Effect.fn("IssueAutomationService.firstPass")(
       repo.firstPass,
       Effect.mapError(mapRepoErr("firstPass")),

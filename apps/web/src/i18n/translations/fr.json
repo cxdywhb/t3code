@@ -23362,5 +23362,15 @@
     ["appName"],
     ". Le bug reste inchangé dans ZenTao."
   ],
-  "94670e28eac603cb": "Confirmer les associations entre produits et dépôts"
+  "94670e28eac603cb": "Confirmer les associations entre produits et dépôts",
+  "6e440d40e936a0c8": [
+    "Le nombre d’exécutions, le taux d’achèvement et le taux de réussite au premier essai portent sur toute la sélection. Les autres indicateurs utilisent les ",
+    {
+      "i": 1,
+      "k": "runs",
+      "v": "v"
+    },
+    " exécutions chargées."
+  ],
+  "ec64d28e76d0073d": "Instance inconnue"
 }

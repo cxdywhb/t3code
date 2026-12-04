@@ -1,4 +1,4 @@
-import { T, useGT } from "gt-react";
+import { T, Var, useGT } from "gt-react";
 import {
   ActivityIcon,
   ArrowUpRightIcon,
@@ -105,6 +105,14 @@ export function IssueAutomationAnalyticsView({
 
   return (
     <div className="@container/issue-analytics flex flex-col gap-4 pb-12">
+      {summary.filteredTasks.length < summary.totalRunsCount && (
+        <p className="text-xs text-muted-foreground">
+          <T>
+            Run counts, completion and first-pass rates cover the full selection. Other metrics use
+            the <Var name="runs">{summary.filteredTasks.length}</Var> loaded runs.
+          </T>
+        </p>
+      )}
       <div className="grid grid-cols-1 gap-px rounded-lg border border-border/60 bg-border/60 overflow-hidden @min-[22rem]/issue-analytics:grid-cols-2 @min-[38rem]/issue-analytics:grid-cols-3 @min-[76rem]/issue-analytics:grid-cols-6">
         <div className="flex min-w-0 flex-col justify-between gap-1.5 bg-background p-3">
           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">

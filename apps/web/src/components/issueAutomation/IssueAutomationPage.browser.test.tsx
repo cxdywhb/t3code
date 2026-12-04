@@ -7,6 +7,7 @@ import {
   ProviderInstanceId,
   WS_METHODS,
   type IssueAutomationAnalyzeIssuesInput,
+  type IssueAutomationHistoryInput,
   type IssueAutomationListRemoteIssuesInput,
   type IssueAutomationSaveProfileInput,
   type IssueAutomationRemoteIssue,
@@ -612,7 +613,11 @@ it("confirms and syncs a repair from its diagnosis report", async () => {
   await expect.element(page.getByText("Waiting for approval on main")).toBeVisible();
   await page.getByRole("button", { name: "Confirm commit to main" }).click();
   await expect.element(page.getByText("Committed to main")).toBeVisible();
-  expect(confirm).toHaveBeenCalledWith({ taskId: repair.id, workspaceBranch: "main" });
+  expect(confirm).toHaveBeenCalledWith({
+    taskId: repair.id,
+    workspaceBranch: "main",
+    repairCommit: "repair",
+  });
   expect(writeBack).not.toHaveBeenCalled();
   await page.getByRole("button", { name: "Sync repair to ZenTao" }).click();
   const dialog = page.getByRole("dialog", { name: "Sync repair to ZenTao" });
@@ -648,4 +653,91 @@ it("opens the all-time analytics view with the keyboard", async () => {
   await userEvent.keyboard("{Enter}");
   await expect.element(page.getByText("Issues covered")).toBeVisible();
   await expect.element(page.getByText("Run outcomes (including retries)")).toBeVisible();
+});
+
+it("filters historical runs before paging and keeps project choices across pages", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { snapshot, setSnapshot, connectorId } = await mountWorkbench(stack);
+  const recent = {
+    ...snapshot.tasks[0]!,
+    id: IssueAutomationTaskId.make("recent"),
+    scopeId: "5",
+    scopeName: "Mobile app",
+    issueTitle: "Recent run",
+    stage: "failed" as const,
+    execution: {
+      instanceKey: "A",
+      requiresWorkspaceSync: false,
+      reviewRequired: false,
+      autoWriteComment: false,
+    },
+  };
+  const older = {
+    ...recent,
+    id: IssueAutomationTaskId.make("older"),
+    scopeId: "8",
+    scopeName: "Archive",
+    issueKey: "91",
+    displayKey: "#91",
+    issueTitle: "Oldest pairing failure",
+  };
+  const summary = vi.fn(() =>
+    Effect.succeed({
+      total: 1001,
+      completed: 0,
+      stageCounts: [{ stage: "failed" as const, count: 1001 }],
+      projects: [recent, older].map((t) => ({
+        connectorId,
+        scopeId: t.scopeId,
+        instanceKey: "A",
+        scopeName: t.scopeName,
+        issueUrl: t.issueUrl,
+      })),
+    }),
+  );
+  stack.use(answerRpc(WS_METHODS.issueAutomationFirstPass, summary));
+  const history = vi.fn((input: IssueAutomationHistoryInput) => {
+    const filtered = input.keyword === "pairing" || input.project?.scopeId === "8";
+    return Effect.succeed(
+      input.page
+        ? { tasks: [filtered || input.page.index > 0 ? older : recent] }
+        : { stageCounts: [{ stage: "failed" as const, count: filtered ? 1 : 1001 }] },
+    );
+  });
+  stack.use(answerRpc(WS_METHODS.issueAutomationHistory, history));
+  setSnapshot({
+    ...snapshot,
+    supportsFirstPassQuery: true,
+    supportsHistoryQuery: true,
+    connectors: snapshot.connectors.map((c) => ({ ...c, instanceKey: "A" })),
+    tasks: Array.from({ length: 1000 }, (_, index) => ({
+      ...recent,
+      id: IssueAutomationTaskId.make(`visible-${index}`),
+    })),
+  });
+  await page.getByRole("button", { name: "Analytics", exact: true }).click();
+  await page.getByRole("button", { name: "All time", exact: true }).click();
+  await expect.element(page.getByText(/Other metrics use the/)).toBeVisible();
+  await page.getByRole("button", { name: /Completion rate/ }).click();
+  await expect.element(page.getByText("Recent run")).toBeVisible();
+  const summaryRequests = summary.mock.calls.length;
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect.element(page.getByText("Oldest pairing failure")).toBeVisible();
+  expect(summary.mock.calls).toHaveLength(summaryRequests);
+  await page.getByRole("combobox", { name: "Project scope" }).click();
+  await expect.element(page.getByRole("option", { name: "Mobile app", exact: true })).toBeVisible();
+  await page.getByRole("option", { name: "Archive", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: "All 1", exact: true })).toBeVisible();
+  await page.getByRole("searchbox", { name: "Search automation runs" }).fill("pairing");
+  await vi.waitFor(() =>
+    expect(history).toHaveBeenCalledWith(
+      expect.objectContaining({
+        keyword: "pairing",
+        project: { connectorId, scopeId: "8", instanceKey: "A" },
+        page: { index: 0, stages: [] },
+      }),
+    ),
+  );
+  await expect.element(page.getByText("Oldest pairing failure")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Next page" })).not.toBeInTheDocument();
 });

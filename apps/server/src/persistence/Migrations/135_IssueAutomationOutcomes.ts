@@ -9,7 +9,7 @@ export default Effect.gen(function* () {
     provider: string;
     status: "completed" | "interrupted" | "cancelled" | "failed";
     completed_at: string;
-    root_node: string;
+    root_node: string | null;
     local_report_only: number;
   }>`
     SELECT a.task_id, r.run_id, r.status, r.provider, r.completed_at,
@@ -29,22 +29,32 @@ export default Effect.gen(function* () {
       AND ((a.stage = 'failed' AND a.diagnosis_report IS NULL AND a.last_error IN (
           'runModelTurn: 模型执行超时（超过 25 分钟）', 'runModelTurn: 模型会话以状态 failed 结束',
           'runModelTurn: 模型会话以状态 interrupted 结束', 'runModelTurn: 模型会话以状态 cancelled 结束'))
+        OR (a.stage = 'needs_human' AND a.diagnosis_report IS NULL AND r.status = 'completed'
+          AND json_extract(a.steps_json, '$[#-1].message') = '模型轮次已结束，但没有可核实的最终报告，请检查关联会话。')
         OR (a.stage = 'completed' AND r.status IN ('failed','cancelled','interrupted')
           AND json_extract(a.steps_json, '$[#-1].message') = '本地自动诊断与修复已完成，可在工作台预览并一键同步至平台'))
   `;
   for (const row of candidates) {
     const [final] = yield* sql<{ text: string }>`
+      WITH main_items AS (
+        SELECT i.* FROM orchestration_v2_projection_turn_items i
+        WHERE i.run_id = ${row.run_id} AND i.type = 'assistant_message'
+        AND (i.node_id IS ${row.root_node} OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_nodes n WHERE n.node_id = i.node_id
+          AND n.run_id = i.run_id AND n.kind = 'assistant_message'
+          AND n.parent_node_id = ${row.root_node} AND n.root_node_id = ${row.root_node}
+        ))
+      )
       SELECT json_extract(m.payload_json, '$.text') AS text
-      FROM orchestration_v2_projection_turn_items i JOIN orchestration_v2_projection_messages m
+      FROM main_items i JOIN orchestration_v2_projection_messages m
         ON m.message_id = json_extract(i.payload_json, '$.messageId') AND m.run_id = i.run_id
-      WHERE i.run_id = ${row.run_id} AND i.type = 'assistant_message' AND i.status = 'completed'
-        AND (i.node_id IS ${row.root_node})
+      WHERE i.status = 'completed' AND json_extract(i.payload_json, '$.streaming') IS NOT 1
+        AND json_extract(i.payload_json, '$.delivery') IS NOT 'async'
         AND (json_extract(i.payload_json, '$.phase') = 'final_answer' OR (
-          ${row.provider} = 'codex' AND ${row.status} = 'completed'
+          coalesce(json_extract(i.payload_json, '$.nativeItemRef.driver'), ${row.provider}) IN ('codex','cursor','pi')
+          AND ${row.status} = 'completed'
           AND json_extract(i.payload_json, '$.phase') IS NULL
-          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items later
-            WHERE later.run_id = i.run_id AND later.node_id IS i.node_id
-              AND later.type = 'assistant_message' AND later.ordinal > i.ordinal)
+          AND NOT EXISTS (SELECT 1 FROM main_items later WHERE later.ordinal > i.ordinal)
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages newer
             WHERE newer.run_id = m.run_id AND newer.role = 'assistant' AND newer.message_id <> m.message_id
               AND newer.created_at >= m.created_at AND NOT EXISTS (

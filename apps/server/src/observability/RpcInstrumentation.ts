@@ -184,6 +184,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.issueTrackersConnect]: "issues",
   [WS_METHODS.issueTrackersBindProject]: "issues",
   [WS_METHODS.issueAutomationFirstPass]: "issues",
+  [WS_METHODS.issueAutomationHistory]: "issues",
   [WS_METHODS.issueAutomationGetState]: "issues",
   [WS_METHODS.issueAutomationSubscribe]: "issues",
   [WS_METHODS.issueAutomationStartConnectorAuth]: "issues",

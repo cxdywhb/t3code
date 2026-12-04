@@ -8,11 +8,15 @@ import * as Schedule from "effect/Schedule";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import type * as Semaphore from "effect/Semaphore";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { IssueAutomationError } from "@t3tools/contracts";
 import * as ProcessRunner from "../processRunner.ts";
 
 const binding = Schema.Struct({
   profile: Schema.NonEmptyString,
+  model: Schema.optional(Schema.NonEmptyString),
+  confirmedFeedbackIds: Schema.optional(Schema.Array(Schema.String)),
   region: Schema.Literals(["cn", "de", "mos", "or", "mb", "sgp"]),
 });
 const decodeBindings = Schema.decodeUnknownOption(
@@ -23,6 +27,8 @@ export const feedbackExportReceipt = Schema.Struct({
   name: Schema.optionalKey(Schema.String),
   submitted: Schema.optionalKey(Schema.String),
   file: Schema.optionalKey(Schema.String),
+  downloadDirectory: Schema.optionalKey(Schema.String),
+  verifiedModel: Schema.optionalKey(Schema.String),
 });
 const decodeState = Schema.decodeUnknownSync(Schema.fromJsonString(feedbackExportReceipt));
 const reply = Schema.Struct({
@@ -31,11 +37,32 @@ const reply = Schema.Struct({
   url: Schema.optional(Schema.String),
   environment: Schema.optional(Schema.String),
   path: Schema.optional(Schema.String),
+  list: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.Union([Schema.String, Schema.Number]),
+        model: Schema.String,
+        region: Schema.String,
+      }),
+    ),
+  ),
+  total: Schema.optional(Schema.Number),
 });
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const readReply = Schema.decodeUnknownSync(reply);
 const pending = (detail: string) =>
   new IssueAutomationError({ operation: "iotFeedbackLog", detail });
+
+// The companion CLI enforces this per file, including when Content-Length is missing.
+const cliMaxBytes = 200 * 1024 * 1024;
+const limitFileSize = [
+  "import os, resource, sys",
+  "limit = int(sys.argv[1])",
+  "_, hard = resource.getrlimit(resource.RLIMIT_FSIZE)",
+  "limit = min(limit, hard) if hard != resource.RLIM_INFINITY else limit",
+  "resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))",
+  "os.execvp(sys.argv[2], sys.argv[2:])",
+].join("\n");
 
 export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIotFeedbackLog")(
   function* (input: {
@@ -43,15 +70,21 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
     bindingKey: string;
     issueKey: string;
     feedbackId: string;
-    inputsDirectory?: string;
+    inputsDirectory: string;
+    maxBytes: number;
+    workers: Semaphore.Semaphore;
     bindings: string;
     command: string;
     run: ProcessRunner.ProcessRunner["Service"]["run"];
     onWaiting?: (message: string) => Effect.Effect<void, IssueAutomationError>;
   }) {
+    const platform = yield* HostProcess.Platform;
     const bindings = decodeBindings(input.bindings);
     const config = bindings._tag === "Some" ? bindings.value[input.bindingKey] : undefined;
     if (!config) return yield* pending("待补证：当前产品尚未绑定本机 IoT 账号和 Region。");
+    if (!/^\d+$/.test(input.feedbackId)) return yield* pending("待补证：反馈编号无效。");
+    if (!Number.isSafeInteger(input.maxBytes) || input.maxBytes <= 0)
+      return yield* pending("待补证：现场材料已达到本次任务的下载上限。");
     const key = NodeCrypto.createHash("sha256")
       .update(
         [input.bindingKey, input.issueKey, input.feedbackId, config.profile, config.region].join(
@@ -69,15 +102,25 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
         await NodeFSP.writeFile(temp, JSON.stringify(record), { mode: 0o600 });
         await NodeFSP.rename(temp, journal);
       });
-    const call = (args: string[], onSpawn?: () => void) =>
+    const call = (args: string[], onSpawn?: () => void, download = false) =>
       input
         .run({
-          command: input.command,
+          ...(download && platform !== "win32"
+            ? {
+                command: "python3",
+                args: [
+                  "-c",
+                  limitFileSize,
+                  String(Math.min(input.maxBytes, cliMaxBytes)),
+                  input.command,
+                  ...args,
+                ],
+              }
+            : { command: input.command, args }),
           onSpawn,
-          args,
           cwd: dir,
           timeout: "75 seconds",
-          maxOutputBytes: 64 * 1024,
+          maxOutputBytes: args[0] === "feedback" && args[1] === "list" ? 512 * 1024 : 64 * 1024,
         })
         .pipe(
           Effect.mapError(() =>
@@ -149,42 +192,136 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
         throw error;
       }
     });
-    const checkedPath = (file: string) =>
+    const profile = ["--profile", config.profile];
+    const formatTime = new Intl.DateTimeFormat("sv-SE", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    const now = yield* Clock.currentTimeMillis;
+    let verifiedModel = previous?.verifiedModel;
+    if (
+      !config.confirmedFeedbackIds?.includes(input.feedbackId) &&
+      (!config.model || verifiedModel !== config.model)
+    ) {
+      let found = false;
+      if (config.model) {
+        for (let page = 1; page <= 5; page++) {
+          const records = yield* call([
+            "feedback",
+            "list",
+            ...profile,
+            "--region",
+            config.region,
+            "--model",
+            config.model,
+            "--status",
+            "all",
+            "--start",
+            formatTime.format(now - 30 * 86400_000),
+            "--end",
+            formatTime.format(now),
+            "--page",
+            String(page),
+            "--page-size",
+            "20",
+          ]);
+          if (
+            records.list?.some(
+              (row) =>
+                String(row.id) === input.feedbackId &&
+                (typeof row.id === "string" || Number.isSafeInteger(row.id)) &&
+                row.model === config.model &&
+                row.region === config.region,
+            )
+          ) {
+            verifiedModel = config.model;
+            found = true;
+            break;
+          }
+          if (!records.list || records.list.length < 20 || page * 20 >= (records.total ?? Infinity))
+            break;
+        }
+      }
+      if (!found)
+        return yield* pending(
+          "待补证：无法核实反馈所属的设备型号和 Region。请由产品管理员在 IoT 平台核实后，将反馈编号加入本产品绑定的 confirmedFeedbackIds。",
+        );
+    }
+    if (previous && verifiedModel !== previous.verifiedModel && verifiedModel) {
+      previous = { ...previous, verifiedModel };
+      yield* save(previous);
+    }
+
+    const copy = (sourceDir: string, file: string) =>
       io(async () => {
-        if (!file || NodePath.basename(file) !== file || file === "export.json") throw new Error();
-        const path = NodePath.join(dir, file);
+        if (
+          !file ||
+          file.startsWith(".") ||
+          NodePath.basename(file) !== file ||
+          file === "export.json"
+        )
+          throw new Error();
+        const path = NodePath.join(sourceDir, file);
         const stat = await NodeFSP.lstat(path);
-        if (!stat.isFile() || !stat.size) throw new Error();
-        return path;
-      });
-    const taskCopy = (source: string) =>
-      io(async () => {
-        if (!input.inputsDirectory) return source;
-        // A second export may still be queued when the shared cache expires.
+        if (!stat.isFile() || !stat.size || stat.size > input.maxBytes) throw new Error();
         const dest = NodePath.join(
           input.inputsDirectory,
-          `feedback-${input.feedbackId}-${NodePath.basename(source).slice(-100)}`,
+          `feedback-${input.feedbackId}-${file.slice(-100)}`,
         );
-        try {
-          await NodeFSP.link(source, dest);
-        } catch (error) {
-          if (
-            !["EXDEV", "EPERM", "ENOTSUP", "EMLINK"].includes(
-              (error as NodeJS.ErrnoException).code ?? "",
-            )
-          )
-            throw error;
-          await NodeFSP.copyFile(source, dest, NodeFS.constants.COPYFILE_EXCL);
+        const flags = NodeFS.constants.COPYFILE_FICLONE | NodeFS.constants.COPYFILE_EXCL;
+        await NodeFSP.copyFile(path, dest, flags);
+        if (sourceDir === dir && stat.nlink > 1) {
+          // Legacy task inputs are hard links. Detach the cached inode before another retry can reuse it.
+          const isolated = NodePath.join(dir, ".isolate-" + NodeCrypto.randomUUID());
+          try {
+            await NodeFSP.copyFile(dest, isolated, flags);
+            await NodeFSP.rename(isolated, path);
+          } finally {
+            await NodeFSP.rm(isolated, { force: true });
+          }
         }
-        return dest;
+        return { path: dest, size: stat.size };
       });
-    if (previous?.file) {
-      const path = yield* checkedPath(previous.file);
-      const seconds = (yield* Clock.currentTimeMillis) / 1000;
-      yield* io(() => NodeFSP.utimes(dir, seconds, seconds));
-      return yield* taskCopy(path);
+    let downloadDir = dir;
+    if (previous?.downloadDirectory) {
+      if (!/^download-[a-zA-Z0-9]{6}$/.test(previous.downloadDirectory))
+        return yield* pending("待补证：导出记录的下载目录无效。");
+      downloadDir = NodePath.join(dir, previous.downloadDirectory);
     }
-    const profile = ["--profile", config.profile];
+    if (previous?.file) {
+      yield* io(() => NodeFSP.utimes(dir, now / 1000, now / 1000));
+      return yield* copy(downloadDir, previous.file);
+    }
+    if (previous?.downloadDirectory) {
+      // The companion CLI publishes a validated, nonempty file atomically. Hidden .part files are incomplete.
+      const entries = yield* io(() =>
+        NodeFSP.readdir(downloadDir, { withFileTypes: true }).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT") return [];
+            throw error;
+          },
+        ),
+      );
+      const finished = entries.filter((entry) => !entry.name.startsWith(".") && entry.isFile());
+      if (finished.length === 1) {
+        const file = finished[0]!.name;
+        const evidence = yield* copy(downloadDir, file);
+        yield* save({ ...previous, file });
+        return evidence;
+      }
+      if (finished.length > 1)
+        return yield* pending("待补证：暂存目录包含多个导出文件，请人工确认。");
+      yield* io(() => NodeFSP.rm(downloadDir, { recursive: true, force: true }));
+    }
+    if (platform === "win32" && input.maxBytes < cliMaxBytes)
+      return yield* pending(
+        "待补证：任务剩余预算不足以预留 IoT 工具的 200 MiB 单文件上限，请分开提供材料。",
+      );
     let direct: string | undefined;
     if (!previous) {
       const auth = yield* call(["auth", "verify", ...profile]);
@@ -193,16 +330,7 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
         auth.environment !== (config.region === "cn" ? "mainland" : "overseas")
       )
         return yield* pending("待补证：IoT 账号环境与产品 Region 不匹配。");
-
-      const submitted = new Intl.DateTimeFormat("sv-SE", {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: false,
-      }).format(yield* Clock.currentTimeMillis);
+      const submitted = formatTime.format(now);
       const result = yield* call(
         [
           "feedback",
@@ -224,9 +352,20 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
         : result.taskName
           ? { name: result.taskName, submitted }
           : { submitted };
+      if (verifiedModel) previous = { ...previous, verifiedModel };
       yield* save(previous);
-      direct =
-        result.url?.startsWith("https://") && !result.url.includes("***") ? result.url : undefined;
+      const url = result.url ? URL.parse(result.url) : null;
+      if (
+        !result.taskId &&
+        !result.taskName &&
+        url?.protocol === "https:" &&
+        !url.username &&
+        !url.password &&
+        !url.search &&
+        !url.hash &&
+        !url.href.includes("***")
+      )
+        direct = url.href;
     }
     const selector = previous.taskId
       ? ["--task-id", previous.taskId]
@@ -244,28 +383,48 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
         );
       yield* call(["exports", "wait", ...profile, ...selector, "--timeout", "45"]).pipe(
         Effect.retry({ times: 3, while: (error) => error.operation === "feedbackNotListed" }),
-        Effect.retry({ while: (error) => error.operation === "waitingForFeedback" }),
+        Effect.retry({ times: 12, while: (error) => error.operation === "waitingForFeedback" }),
       );
     }
-    const result = yield* call([
-      "exports",
-      "download",
-      ...(direct ? ["--url", direct] : [...profile, ...selector]),
-      "--output-dir",
-      dir,
-    ]);
-    if (!result.path || !NodePath.isAbsolute(result.path))
-      return yield* pending("待补证：未取得本次导出的本地文件。");
-    const parent = NodePath.dirname(result.path);
+    downloadDir = yield* io(() => NodeFSP.mkdtemp(NodePath.join(dir, "download-")));
+    previous = { ...previous, downloadDirectory: NodePath.basename(downloadDir) };
+    yield* save(previous);
+    const result = yield* call(
+      [
+        "exports",
+        "download",
+        ...(direct ? ["--url", direct] : [...profile, ...selector]),
+        "--output-dir",
+        downloadDir,
+      ],
+      undefined,
+      true,
+    ).pipe(
+      Effect.ensuring(
+        Effect.promise(async () => {
+          for (const entry of await NodeFSP.readdir(downloadDir, { withFileTypes: true })) {
+            if (entry.isFile() && entry.name.startsWith(".") && entry.name.endsWith(".part"))
+              await NodeFSP.rm(NodePath.join(downloadDir, entry.name), { force: true });
+          }
+        }).pipe(Effect.ignoreCause({ log: true })),
+      ),
+    );
     if (
-      parent !== dir &&
-      (yield* io(() => NodeFSP.realpath(parent))) !== (yield* io(() => NodeFSP.realpath(dir)))
+      !result.path ||
+      !NodePath.isAbsolute(result.path) ||
+      (yield* io(() => NodeFSP.realpath(NodePath.dirname(result.path!)))) !==
+        (yield* io(() => NodeFSP.realpath(downloadDir)))
     )
       return yield* pending("待补证：未取得本次导出的本地文件。");
     const file = NodePath.basename(result.path);
-    const path = yield* checkedPath(file);
+    const evidence = yield* copy(downloadDir, file);
     yield* save({ ...previous, file });
-    return yield* taskCopy(path);
+    return evidence;
   },
   Effect.scoped,
+  (work, input) => input.workers.withPermits(1)(work),
+  Effect.timeoutOrElse({
+    duration: "10 minutes",
+    orElse: () => Effect.fail(pending("待补证：IoT 导出等待超时，已保留回执，可稍后重试。")),
+  }),
 );

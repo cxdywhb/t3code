@@ -148,8 +148,10 @@ import Migration0132 from "./Migrations/132_ScheduledTaskPendingOutcome.ts";
 import Migration0133 from "./Migrations/133_IssueAutomationWorkspaceSync.ts";
 import Migration0134 from "./Migrations/134_IssueAutomationThreadTitles.ts";
 import Migration0137 from "./Migrations/137_IssueAutomationInstanceBinding.ts";
+import Migration0138 from "./Migrations/138_IssueAutomationFinalReports.ts";
 import Migration0136 from "./Migrations/136_IssueAutomationExecution.ts";
 import Migration0135 from "./Migrations/135_IssueAutomationOutcomes.ts";
+import Migration0139 from "./Migrations/139_IssueAutomationHistory.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -290,6 +292,8 @@ const migrationEntries = [
   [135, "IssueAutomationOutcomes", Migration0135],
   [136, "IssueAutomationExecution", Migration0136],
   [137, "IssueAutomationInstanceBinding", Migration0137],
+  [138, "IssueAutomationFinalReports", Migration0138],
+  [139, "IssueAutomationHistory", Migration0139],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

@@ -45,8 +45,14 @@ import {
   ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
-import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
-import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  delegatedTaskProgress,
+  subagentHoldsCompletion,
+} from "@t3tools/provider-core/server/subagentProjection";
+import {
+  backgroundWorkHoldsCompletion,
+  derivePendingBackgroundWork,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -1316,7 +1322,12 @@ const make = Effect.gen(function* () {
       while (true) {
         const records = yield* getProjectThreadRecords(
           input,
-          ["runs", "turnItems", "runtimeRequests"],
+          [
+            "runs",
+            "turnItems",
+            "runtimeRequests",
+            ...(untilDelegatedWorkSettled ? (["subagents", "providerThreads"] as const) : []),
+          ],
           {
             turnItemTypes: ["user_input_request"],
           },
@@ -1343,12 +1354,33 @@ const make = Effect.gen(function* () {
           { ...records, messages: [...deliveries, ...messages] },
           selectedRun,
         );
-        const current = yield* evaluate(records.runs, progress.run.id);
+        const current = yield* outcome(records.runs, progress.run.id);
+        const owesDelegatedWork =
+          untilDelegatedWorkSettled &&
+          (records.runs.some(
+            (run) => progress.runIds.has(run.id) && !isTerminalRunStatus(run.status),
+          ) ||
+            records.subagents.some(
+              (task) =>
+                task.runId !== null &&
+                progress.runIds.has(task.runId) &&
+                subagentHoldsCompletion(task),
+            ) ||
+            records.providerThreads.some((thread) =>
+              backgroundWorkHoldsCompletion(
+                (thread.pendingBackgroundTasks ?? []).filter(
+                  (task) => task.runId && progress.runIds.has(task.runId),
+                ),
+              ),
+            ));
         const pending = progress.questions.some((request) => request.status === "pending");
         if (wasPending && !pending && !progress.awaitingDispatch && input.onUserInputResumed)
           yield* input.onUserInputResumed();
-        if (!pending && !progress.awaitingDispatch && current.settled)
-          return settledResult(current);
+        if (!pending && !progress.awaitingDispatch && current.settled && !owesDelegatedWork)
+          return settledResult({
+            ...current,
+            resultRun: untilDelegatedWorkSettled ? current.run : undefined,
+          });
         if (pending && !wasPending)
           yield* input.onUserInputPending(
             getProjectThreadRecords(input, ["runtimeRequests"]).pipe(

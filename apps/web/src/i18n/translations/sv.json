@@ -23109,5 +23109,15 @@
     ["appName"],
     ". Buggen i ZenTao förblir oförändrad."
   ],
-  "94670e28eac603cb": "Bekräfta kopplingarna mellan produkter och kodförråd"
+  "94670e28eac603cb": "Bekräfta kopplingarna mellan produkter och kodförråd",
+  "6e440d40e936a0c8": [
+    "Antal körningar, slutförandegrad och andel lyckade förstaförsök gäller hela urvalet. Övriga mått bygger på de ",
+    {
+      "i": 1,
+      "k": "runs",
+      "v": "v"
+    },
+    " inlästa körningarna."
+  ],
+  "ec64d28e76d0073d": "Okänd instans"
 }

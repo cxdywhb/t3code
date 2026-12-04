@@ -203,9 +203,7 @@ export function IssueAutomationInspectorContent({
   readonly dispatching: boolean;
   readonly onDispatchIssue: (issueKey: string) => void;
   readonly onStartRepair?: (() => void) | undefined;
-  readonly onConfirmRepair?:
-    | ((taskId: IssueAutomationTask["id"], workspaceBranch?: string) => void)
-    | undefined;
+  readonly onConfirmRepair?: ((task: IssueAutomationTask) => void) | undefined;
   readonly canWriteBack: boolean;
   readonly resolveAfterCommit: boolean;
   readonly writingBack: boolean;
@@ -938,9 +936,7 @@ export function IssueAutomationInspectorContent({
                       <Button
                         size="xs"
                         disabled={dispatching || !canWriteBack || !onConfirmRepair}
-                        onClick={() =>
-                          onConfirmRepair?.(activeTask.id, activeTask.workspaceSync?.branch)
-                        }
+                        onClick={() => onConfirmRepair?.(activeTask)}
                       >
                         {activeTask.workspaceSync.status === "committed"
                           ? gt`Retry now`
@@ -960,7 +956,7 @@ export function IssueAutomationInspectorContent({
                       <Button
                         size="xs"
                         disabled={dispatching}
-                        onClick={() => onConfirmRepair(activeTask.id)}
+                        onClick={() => onConfirmRepair(activeTask)}
                       >
                         <T>Confirm repair</T>
                       </Button>

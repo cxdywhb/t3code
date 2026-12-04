@@ -36,6 +36,19 @@ it.effect("aggregates the original attempt beyond the 1,000-row snapshot", () =>
       historyPage: { index: 20, stages: ["failed"] },
     });
     expect(lastFailedPage.history?.map((task) => task.id)).toEqual(["00001"]);
+    yield* sql`UPDATE issue_automation_tasks SET display_key='#Other', scope_id='8', scope_name='Eight' WHERE task_id='00001'`;
+    const tracker = IssueAutomationConnectorId.make("tracker");
+    const criteria = {
+      keyword: "#other",
+      project: { connectorId: tracker, scopeId: "8", instanceKey: null },
+    };
+    const searched = yield* repo.history({ ...criteria, page: { index: 0, stages: ["failed"] } });
+    expect(searched.tasks?.map((task) => task.id)).toEqual(["00001"]);
+    expect(searched.stageCounts).toBeUndefined();
+    expect((yield* repo.history(criteria)).stageCounts).toEqual([{ stage: "failed", count: 1 }]);
+    const projects = (yield* repo.firstPass({ includeHistoryProjects: true })).projects;
+    expect(projects?.map((project) => project.scopeId).sort()).toEqual(["7", "8"]);
+    yield* sql`UPDATE issue_automation_tasks SET display_key='#4', scope_id='7',scope_name='Seven' WHERE task_id='00001'`;
     const visible = yield* repo.listTasks();
     expect(visible.length).toBe(1000);
     expect(visible.every((task) => task.isRepeatAttempt)).toBe(true);
@@ -66,7 +79,7 @@ it.effect("aggregates the original attempt beyond the 1,000-row snapshot", () =>
     const plan = yield* sql<{
       detail: string;
     }>`EXPLAIN QUERY PLAN SELECT 1 FROM issue_automation_tasks
-      WHERE connector_id='tracker' AND scope_id='7' AND issue_key='4' AND json_extract(execution_json,'$.instanceKey')='B' AND (created_at,task_id)<('2026-12-01','00300')`;
+      WHERE connector_id='tracker' AND scope_id='7' AND issue_key='4' AND history_instance_key='B' AND (created_at,task_id)<('2026-12-01','00300')`;
     expect(plan.some((row) => row.detail.includes("idx_automation_first_attempt"))).toBe(true);
     yield* sql`UPDATE issue_automation_tasks SET stage='enriching' WHERE task_id='00001'`;
     yield* sql`UPDATE issue_automation_tasks SET stage='paused' WHERE task_id='00002'`;

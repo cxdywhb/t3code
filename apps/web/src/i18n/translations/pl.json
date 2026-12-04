@@ -24855,5 +24855,15 @@
     ["appName"],
     ". Zgłoszenie w ZenTao pozostaje bez zmian."
   ],
-  "94670e28eac603cb": "Potwierdź powiązania produktów i repozytoriów"
+  "94670e28eac603cb": "Potwierdź powiązania produktów i repozytoriów",
+  "6e440d40e936a0c8": [
+    "Liczba uruchomień oraz wskaźniki ukończenia i powodzenia pierwszej próby obejmują cały wybrany zakres. Pozostałe wskaźniki uwzględniają tylko wczytane uruchomienia w liczbie ",
+    {
+      "i": 1,
+      "k": "runs",
+      "v": "v"
+    },
+    "."
+  ],
+  "ec64d28e76d0073d": "Nieznana instancja"
 }

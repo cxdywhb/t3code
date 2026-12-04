@@ -9,6 +9,7 @@ import type {
   IssueAutomationBrowseFilter,
   IssueAutomationConnector,
   IssueAutomationListRemoteIssuesResult,
+  IssueAutomationHistoryInput,
   IssueAutomationProfile,
   IssueAutomationScanProfileIssuesResult,
   IssueAutomationTask,
@@ -283,42 +284,68 @@ export function IssueAutomationPage() {
   const [keyword, setKeyword] = useState("");
   const [page, setPage] = useState(1);
   const [runQuery, setRunQuery] = useState("");
-  const [runProjectKey, setRunProjectKey] = useState("all");
+  const [runProject, setRunProject] = useState<IssueAutomationHistoryInput["project"]>(undefined);
   const showAnalytics = activeTab === "analytics" || (activeTab === "runs" && fromAnalytics);
   const nowMs = Date.parse(`${useNowMinute()}:00Z`);
   const cutoff = analyticsCutoff(analyticsRange, nowMs);
+  const analyticsScope = {
+    ...(cutoff === null ? {} : { since: new Date(cutoff).toISOString() }),
+    ...(analyticsScopeMode === "current" && activeConnector && effectiveScopeId
+      ? {
+          connectorId: activeConnector.id,
+          scopeId: effectiveScopeId,
+          ...(activeConnector.instanceKey ? { instanceKey: activeConnector.instanceKey } : {}),
+        }
+      : {}),
+  };
+  const revision = snapshot.tasks[0]?.updatedAt ?? "";
+  const largeHistory = snapshot.tasks.length >= 1000;
+  const drillDown = fromAnalytics && activeTab === "runs" && largeHistory;
+  const pageFilter = {
+    index: historyPage,
+    stages:
+      runFilter === "all"
+        ? []
+        : runFilter === "active"
+          ? IssueAutomationStage.literals.filter(isStageActive)
+          : [runFilter],
+  };
+  const serverHistory = drillDown && snapshot.supportsHistoryQuery;
   const firstPass = useEnvironmentQuery(
     showAnalytics && environmentId && snapshot.supportsFirstPassQuery
       ? issueAutomationEnvironment.firstPass({
           environmentId,
           input: {
+            revision,
             filter: {
-              ...(fromAnalytics && activeTab === "runs" && snapshot.tasks.length >= 1000
-                ? {
-                    historyPage: {
-                      index: historyPage,
-                      stages:
-                        runFilter === "all"
-                          ? []
-                          : runFilter === "active"
-                            ? IssueAutomationStage.literals.filter(isStageActive)
-                            : [runFilter],
-                    },
-                  }
+              ...analyticsScope,
+              ...(largeHistory && snapshot.supportsHistoryQuery
+                ? { includeHistoryProjects: true }
                 : {}),
-              ...(cutoff === null ? {} : { since: new Date(cutoff).toISOString() }),
-              ...(analyticsScopeMode === "current" && activeConnector && effectiveScopeId
-                ? {
-                    connectorId: activeConnector.id,
-                    scopeId: effectiveScopeId,
-                    ...(activeConnector.instanceKey
-                      ? { instanceKey: activeConnector.instanceKey }
-                      : {}),
-                  }
-                : {}),
+              ...(drillDown && !snapshot.supportsHistoryQuery ? { historyPage: pageFilter } : {}),
             },
-            revision: snapshot.tasks[0]?.updatedAt ?? "",
           },
+        })
+      : null,
+  );
+  const historyFilter = {
+    ...analyticsScope,
+    ...(runQuery.trim() ? { keyword: runQuery.trim() } : {}),
+    ...(runProject ? { project: runProject } : {}),
+  };
+  const history = useEnvironmentQuery(
+    serverHistory && environmentId
+      ? issueAutomationEnvironment.history({
+          environmentId,
+          input: { filter: { ...historyFilter, page: pageFilter }, revision },
+        })
+      : null,
+  );
+  const filteredCounts = useEnvironmentQuery(
+    serverHistory && environmentId && (runQuery.trim() || runProject)
+      ? issueAutomationEnvironment.history({
+          environmentId,
+          input: { filter: historyFilter, revision },
         })
       : null,
   );
@@ -338,38 +365,77 @@ export function IssueAutomationPage() {
 
   const runTasks =
     fromAnalytics && analyticsSummary
-      ? (firstPass.data?.history ?? analyticsSummary.filteredTasks)
+      ? serverHistory
+        ? (history.data?.tasks ?? [])
+        : (firstPass.data?.history ?? analyticsSummary.filteredTasks)
       : snapshot.tasks;
   const taskGroups = groupIssueAutomationTasks(runTasks);
   const runProjects = new Map<
     string,
-    { key: string; name: string; updatedAt: string; groups: typeof taskGroups }
+    {
+      key: string;
+      name: string;
+      updatedAt: string;
+      groups: typeof taskGroups;
+      filter: NonNullable<IssueAutomationHistoryInput["project"]>;
+    }
   >();
+  function projectGroup(
+    filter: NonNullable<IssueAutomationHistoryInput["project"]>,
+    scopeName: string,
+    issueUrl: string,
+  ) {
+    const { connectorId, scopeId, instanceKey } = filter;
+    const key = JSON.stringify([connectorId, instanceKey, scopeId]);
+    const found = runProjects.get(key);
+    if (found) return found;
+    const connector = snapshot.connectors.find((item) => item.id === connectorId);
+    let label = scopeName || scopeId;
+    if (instanceKey && connector?.instanceKey && connector.instanceKey !== instanceKey) {
+      label += ` · ${URL.parse(issueUrl)?.host ?? connectorId} (${instanceKey.slice(0, 8)})`;
+    } else if (!instanceKey && snapshot.supportsHistoryQuery) {
+      label += ` · ${gt`Unknown instance`}`;
+    }
+    const project = {
+      key,
+      filter,
+      name:
+        snapshot.connectors.length > 1
+          ? `${label} · ${connector?.name ?? connectorId} #${scopeId}`
+          : label,
+      updatedAt: "",
+      groups: [] as typeof taskGroups,
+    };
+    runProjects.set(key, project);
+    return project;
+  }
+  if (serverHistory) {
+    for (const { connectorId, scopeId, instanceKey, scopeName, issueUrl } of firstPass.data
+      ?.projects ?? []) {
+      projectGroup({ connectorId, scopeId, instanceKey }, scopeName, issueUrl);
+    }
+  }
   for (const group of taskGroups) {
     const { latest } = group;
-    const key = JSON.stringify([latest.connectorId, latest.execution?.instanceKey, latest.scopeId]);
-    let project = runProjects.get(key);
-    if (!project) {
-      const connector = snapshot.connectors.find((item) => item.id === latest.connectorId);
-      const instance = latest.execution?.instanceKey;
-      const historicalInstance =
-        instance && connector?.instanceKey && connector.instanceKey !== instance;
-      const scopeName = historicalInstance
-        ? `${latest.scopeName || latest.scopeId} · ${URL.canParse(latest.issueUrl) ? new URL(latest.issueUrl).host : latest.connectorId} (${instance.slice(0, 8)})`
-        : latest.scopeName || latest.scopeId;
-      const name =
-        snapshot.connectors.length > 1
-          ? `${scopeName} · ${connector?.name ?? latest.connectorId} #${latest.scopeId}`
-          : scopeName;
-      project = { key, name, updatedAt: latest.updatedAt, groups: [] };
-      runProjects.set(key, project);
-    }
+    const project = projectGroup(
+      {
+        connectorId: latest.connectorId,
+        scopeId: latest.scopeId,
+        instanceKey: latest.execution?.instanceKey ?? latest.historicalInstanceKey ?? null,
+      },
+      latest.scopeName,
+      latest.issueUrl,
+    );
     project.groups.push(group);
     for (const attempt of group.attempts) {
       if (attempt.updatedAt > project.updatedAt) project.updatedAt = attempt.updatedAt;
     }
   }
-  const selectedProject = runProjects.get(runProjectKey);
+  const selectedProject = runProject
+    ? runProjects.get(
+        JSON.stringify([runProject.connectorId, runProject.instanceKey, runProject.scopeId]),
+      )
+    : undefined;
   const selectedRunProject = selectedProject?.key ?? "all";
   const [scanningProfileId, setScanningProfileId] = useState<IssueAutomationProfile["id"] | null>(
     null,
@@ -547,6 +613,11 @@ export function IssueAutomationPage() {
           }
         : {}),
     }));
+  };
+
+  const handleRunSearch = (value: string) => {
+    setRunQuery(value);
+    setHistoryPage(0);
   };
 
   const handleSelectRunFilter = (nextFilter: RunStatusFilter) => {
@@ -894,15 +965,17 @@ export function IssueAutomationPage() {
     if (attempt) selectRun(attempt);
   };
 
-  const handleConfirmRepair = async (
-    taskId: IssueAutomationTask["id"],
-    workspaceBranch?: string,
-  ) => {
+  const handleConfirmRepair = async (task: IssueAutomationTask) => {
     if (!environmentId || dispatching || !canConfirmRepair) return;
     setDispatching(true);
     const result = await confirmRepairCmd({
       environmentId,
-      input: { taskId, ...(workspaceBranch ? { workspaceBranch } : {}) },
+      input: {
+        taskId: task.id,
+        ...(task.workspaceSync
+          ? { workspaceBranch: task.workspaceSync.branch, repairCommit: task.workspaceSync.repair }
+          : {}),
+      },
     });
     setDispatching(false);
     if (result._tag === "Failure") {
@@ -984,8 +1057,13 @@ export function IssueAutomationPage() {
     completed: 0,
     failed: 0,
   };
-  const pagedHistory = fromAnalytics && firstPass.data?.history !== undefined;
-  if (pagedHistory && analyticsSummary)
+  const pagedHistory = serverHistory || (fromAnalytics && firstPass.data?.history !== undefined);
+  if (serverHistory && (runProject || runQuery.trim())) {
+    for (const { stage, count } of filteredCounts.data?.stageCounts ?? []) {
+      groupCounts.all += count;
+      groupCounts[isStageActive(stage) ? "active" : stage] += count;
+    }
+  } else if (pagedHistory && analyticsSummary)
     Object.assign(groupCounts, {
       all: analyticsSummary.totalRunsCount,
       completed: analyticsSummary.completedCount,
@@ -995,6 +1073,7 @@ export function IssueAutomationPage() {
       needs_human: analyticsSummary.needsHumanCount,
       failed: analyticsSummary.failedCount,
     });
+
   const query = runQuery.trim().toLowerCase();
   const visibleProjects = selectedProject
     ? [selectedProject]
@@ -1013,7 +1092,8 @@ export function IssueAutomationPage() {
           }
           return (
             (runFilter === "all" || runFilter === filter) &&
-            (!query ||
+            (serverHistory ||
+              !query ||
               [task.displayKey, task.issueTitle, task.assignedModelLabel].some((value) =>
                 value.toLowerCase().includes(query),
               ))
@@ -1826,7 +1906,8 @@ export function IssueAutomationPage() {
                       value={selectedRunProject}
                       onValueChange={(next) => {
                         if (next) {
-                          setRunProjectKey(next);
+                          setRunProject(runProjects.get(next)?.filter);
+                          setHistoryPage(0);
                           setInspectorOpen(false);
                         }
                       }}
@@ -1850,8 +1931,8 @@ export function IssueAutomationPage() {
                         value={runQuery}
                         label={gt`Search automation runs`}
                         placeholder={gt`Filter runs by bug, title, or model…`}
-                        onChange={setRunQuery}
-                        onSubmit={setRunQuery}
+                        onChange={handleRunSearch}
+                        onSubmit={handleRunSearch}
                       />
                     </div>
                   </div>
@@ -1860,16 +1941,26 @@ export function IssueAutomationPage() {
 
               {/* Independent Scrollable Run Rows */}
               <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-16 sm:px-7">
-                {sections.length === 0 ? (
+                {serverHistory && history.isPending && !history.data ? (
+                  <Spinner className="mx-auto my-12" />
+                ) : serverHistory && (history.error || filteredCounts.error) ? (
+                  <Alert variant="error">
+                    <AlertDescription>{history.error ?? filteredCounts.error}</AlertDescription>
+                  </Alert>
+                ) : sections.length === 0 ? (
                   <Empty size="compact" className="my-12">
                     <EmptyHeader>
                       <EmptyMedia variant="icon">
                         <BotIcon />
                       </EmptyMedia>
                       <EmptyTitle>
-                        {taskGroups.length ? gt`No results found.` : <T>No automation runs</T>}
+                        {taskGroups.length || runQuery.trim() || runProject ? (
+                          gt`No results found.`
+                        ) : (
+                          <T>No automation runs</T>
+                        )}
                       </EmptyTitle>
-                      {taskGroups.length === 0 && (
+                      {taskGroups.length === 0 && !runQuery.trim() && !runProject && (
                         <EmptyDescription>
                           <T>
                             Select any issue in the Issues view to start diagnosis, or enable an
@@ -2153,7 +2244,7 @@ export function IssueAutomationPage() {
                     onJumpToRuns={(targetFilter) => {
                       setHistoryPage(0);
                       setFromAnalytics(true);
-                      setRunProjectKey("all");
+                      setRunProject(undefined);
                       setRunQuery("");
                       setInspectorOpen(false);
                       setPrefs((prev) => ({

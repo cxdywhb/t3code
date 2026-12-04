@@ -23316,5 +23316,15 @@
     ["appName"],
     ". Der Bug in ZenTao bleibt unverändert."
   ],
-  "94670e28eac603cb": "Produkt- und Repository-Zuordnungen bestätigen"
+  "94670e28eac603cb": "Produkt- und Repository-Zuordnungen bestätigen",
+  "6e440d40e936a0c8": [
+    "Laufanzahl, Abschlussquote und Erfolgsquote beim ersten Versuch beziehen sich auf die gesamte Auswahl. Die übrigen Kennzahlen beruhen auf den ",
+    {
+      "i": 1,
+      "k": "runs",
+      "v": "v"
+    },
+    " geladenen Läufen."
+  ],
+  "ec64d28e76d0073d": "Unbekannte Instanz"
 }

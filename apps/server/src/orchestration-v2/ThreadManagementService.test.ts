@@ -1510,6 +1510,14 @@ it.effect.each([
                         runs,
                         runtimeRequests,
                         messages,
+                        subagents: [{ runId: otherId, status: "running" }],
+                        providerThreads: [
+                          {
+                            pendingBackgroundTasks: [
+                              { runId: otherId, kind: "command", awaited: true },
+                            ],
+                          },
+                        ],
                         turnItems: [{ type: "user_input_request", runId, requestId: "question" }],
                       }) as unknown as OrchestrationV2ThreadProjection,
                   ),
@@ -1526,6 +1534,7 @@ it.effect.each([
         projectId,
         threadId,
         timeoutMs: 25 * minute,
+        untilDelegatedWorkSettled: true,
         onUserInputResumed: () =>
           Effect.sync(() => {
             resumptions++;
