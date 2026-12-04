@@ -1562,6 +1562,7 @@ const make = Effect.gen(function* () {
                 sync,
                 message,
                 confirmed,
+                confirmed && initial.waitingOn?.approved ? initial.waitingOn.head : undefined,
               );
               if (result.status === "committed")
                 yield* updateTaskState(latest, {
@@ -3967,7 +3968,7 @@ const make = Effect.gen(function* () {
               task,
               project,
               sync,
-              sync.waitingOn.approved && head === sync.waitingOn.head,
+              sync.waitingOn.approved,
             );
             if (result.status === "committed" && result.resolveAfterCommit) {
               yield* resolveCommittedRepair(task, result);

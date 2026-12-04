@@ -149,6 +149,7 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
     sync: IssueAutomationWorkspaceSync,
     message: string,
     confirmed: boolean,
+    approvedHead?: string,
   ) {
     const root = yield* read(cwd, ["rev-parse", "--show-toplevel"]);
     return yield* withWorkspaceLease(
@@ -165,6 +166,11 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
           return pending("当前工作区有未完成的 Git 操作。请处理后确认同步。");
 
         const head = yield* resolveRepairBase(root, "HEAD");
+        if (approvedHead !== undefined && approvedHead !== head)
+          return {
+            ...pending("目标分支已偏离上次确认的提交，请重新核对后确认同步。"),
+            requiresConfirmation: true,
+          };
         if (!confirmed && sync.requireValidatedBase && head !== sync.base)
           return {
             ...pending("目标分支已偏离修复验证时的基线，请重新核对后确认同步。"),
