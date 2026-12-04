@@ -1,4 +1,8 @@
-import { ISSUE_AUTOMATION_HISTORY_PAGE_SIZE, IssueAutomationStage } from "@t3tools/contracts";
+import {
+  ISSUE_AUTOMATION_HISTORY_PAGE_SIZE,
+  IssueAutomationStage,
+  issueAutomationRepairTargetHead,
+} from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -250,6 +254,7 @@ export function IssueAutomationPage() {
   const activeTab = prefs.activeTab;
   const setActiveTab = (next: WorkbenchTab) => {
     setFromAnalytics(false);
+    setHistoryPage(0);
     setPrefs((prev) => ({ ...prev, activeTab: next }));
   };
 
@@ -310,16 +315,17 @@ export function IssueAutomationPage() {
           ? IssueAutomationStage.literals.filter(isStageActive)
           : [runFilter],
   };
-  const serverHistory = drillDown && snapshot.supportsHistoryQuery;
+  const serverHistory = activeTab === "runs" && snapshot.supportsHistoryQuery;
+  const historyScope = showAnalytics ? analyticsScope : {};
   const firstPass = useEnvironmentQuery(
-    showAnalytics && environmentId && snapshot.supportsFirstPassQuery
+    (showAnalytics || serverHistory) && environmentId && snapshot.supportsFirstPassQuery
       ? issueAutomationEnvironment.firstPass({
           environmentId,
           input: {
             revision,
             filter: {
-              ...analyticsScope,
-              ...(largeHistory && snapshot.supportsHistoryQuery
+              ...historyScope,
+              ...((serverHistory || largeHistory) && snapshot.supportsHistoryQuery
                 ? { includeHistoryProjects: true }
                 : {}),
               ...(drillDown && !snapshot.supportsHistoryQuery ? { historyPage: pageFilter } : {}),
@@ -329,7 +335,7 @@ export function IssueAutomationPage() {
       : null,
   );
   const historyFilter = {
-    ...analyticsScope,
+    ...historyScope,
     ...(runQuery.trim() ? { keyword: runQuery.trim() } : {}),
     ...(runProject ? { project: runProject } : {}),
   };
@@ -341,8 +347,9 @@ export function IssueAutomationPage() {
         })
       : null,
   );
+  const needsFilteredCounts = !!(runQuery.trim() || runProject) || !snapshot.supportsFirstPassQuery;
   const filteredCounts = useEnvironmentQuery(
-    serverHistory && environmentId && (runQuery.trim() || runProject)
+    serverHistory && environmentId && needsFilteredCounts
       ? issueAutomationEnvironment.history({
           environmentId,
           input: { filter: historyFilter, revision },
@@ -363,11 +370,10 @@ export function IssueAutomationPage() {
       })
     : undefined;
 
-  const runTasks =
-    fromAnalytics && analyticsSummary
-      ? serverHistory
-        ? (history.data?.tasks ?? [])
-        : (firstPass.data?.history ?? analyticsSummary.filteredTasks)
+  const runTasks = serverHistory
+    ? (history.data?.tasks ?? [])
+    : fromAnalytics && analyticsSummary
+      ? (firstPass.data?.history ?? analyticsSummary.filteredTasks)
       : snapshot.tasks;
   const taskGroups = groupIssueAutomationTasks(runTasks);
   const runProjects = new Map<
@@ -976,7 +982,7 @@ export function IssueAutomationPage() {
           ? {
               workspaceBranch: task.workspaceSync.branch,
               repairCommit: task.workspaceSync.repair,
-              targetHead: task.workspaceSync.confirmationHead ?? task.workspaceSync.base,
+              targetHead: issueAutomationRepairTargetHead(task.workspaceSync),
             }
           : {}),
       },
@@ -1062,8 +1068,11 @@ export function IssueAutomationPage() {
     failed: 0,
   };
   const pagedHistory = serverHistory || (fromAnalytics && firstPass.data?.history !== undefined);
-  if (serverHistory && (runProject || runQuery.trim())) {
-    for (const { stage, count } of filteredCounts.data?.stageCounts ?? []) {
+  if (serverHistory) {
+    const counts = needsFilteredCounts
+      ? filteredCounts.data?.stageCounts
+      : firstPass.data?.stageCounts;
+    for (const { stage, count } of counts ?? []) {
       groupCounts.all += count;
       groupCounts[isStageActive(stage) ? "active" : stage] += count;
     }
@@ -1273,9 +1282,11 @@ export function IssueAutomationPage() {
                     <WorkflowIcon className="size-3.5" />
                   )}
                   <T>Runs</T> (
-                  {fromAnalytics && analyticsSummary
-                    ? analyticsSummary.totalRunsCount
-                    : runTasks.length}
+                  {serverHistory && firstPass.data?.stageCounts
+                    ? firstPass.data.stageCounts.reduce((total, row) => total + row.count, 0)
+                    : fromAnalytics && analyticsSummary
+                      ? analyticsSummary.totalRunsCount
+                      : snapshot.tasks.length}
                   )
                 </Toggle>
                 <Toggle value="analytics">
@@ -1902,7 +1913,14 @@ export function IssueAutomationPage() {
                         </>
                       )}
                     {fromAnalytics && (
-                      <Button size="xs" variant="ghost" onClick={() => setFromAnalytics(false)}>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          setFromAnalytics(false);
+                          setHistoryPage(0);
+                        }}
+                      >
                         <T>Clear analytics scope</T>
                       </Button>
                     )}
@@ -1947,9 +1965,11 @@ export function IssueAutomationPage() {
               <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-16 sm:px-7">
                 {serverHistory && history.isPending && !history.data ? (
                   <Spinner className="mx-auto my-12" />
-                ) : serverHistory && (history.error || filteredCounts.error) ? (
+                ) : serverHistory && (history.error || filteredCounts.error || firstPass.error) ? (
                   <Alert variant="error">
-                    <AlertDescription>{history.error ?? filteredCounts.error}</AlertDescription>
+                    <AlertDescription>
+                      {history.error ?? filteredCounts.error ?? firstPass.error}
+                    </AlertDescription>
                   </Alert>
                 ) : sections.length === 0 ? (
                   <Empty size="compact" className="my-12">

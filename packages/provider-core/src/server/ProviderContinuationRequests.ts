@@ -18,6 +18,7 @@ export interface ProviderContinuationRequest {
   readonly driver: ProviderDriverKind;
   readonly detail: string | null;
   readonly notification?: OrchestrationV2Notification;
+  readonly sourceRunIds?: ReadonlyArray<RunId>;
   readonly delegatedCompletion?: {
     readonly parentRunId: RunId;
     readonly generation: number;
@@ -36,10 +37,11 @@ export interface ProviderContinuationRequest {
 
 /** The default drops requests; share the live layer with the worker that drains them. */
 export class ProviderContinuationRequests extends Context.Reference<{
+  readonly disabled?: true;
   readonly offer: (request: ProviderContinuationRequest) => Effect.Effect<void>;
   readonly take: Effect.Effect<ProviderContinuationRequest>;
 }>("@t3tools/provider-core/server/ProviderContinuationRequests", {
-  defaultValue: () => ({ offer: () => Effect.void, take: Effect.never }),
+  defaultValue: () => ({ disabled: true, offer: () => Effect.void, take: Effect.never }),
 }) {}
 
 export const layer = Layer.effect(

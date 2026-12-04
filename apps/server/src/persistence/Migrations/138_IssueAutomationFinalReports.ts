@@ -2,9 +2,11 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import correctOutcomes from "./135_IssueAutomationOutcomes.ts";
 
-export default Effect.gen(function* () {
+export const correctFinalReports = Effect.fn("IssueAutomation.correctFinalReports")(function* (
+  includeDelegated: boolean,
+) {
   const sql = yield* SqlClient.SqlClient;
-  // Only undo untouched migration-generated reports that match an asynchronous message.
+  // A generated report can be withdrawn only while both its text and the task are untouched.
   yield* sql`UPDATE issue_automation_tasks AS a
     SET stage = 'needs_human', diagnosis_report = NULL,
       steps_json = json_insert(steps_json, '$[#]', json_object('at', updated_at, 'stage', 'needs_human',
@@ -20,6 +22,14 @@ export default Effect.gen(function* () {
         JOIN orchestration_v2_projection_messages m ON m.message_id = json_extract(i.payload_json, '$.messageId')
           AND m.run_id = i.run_id
         WHERE i.run_id = a.primary_run_id AND i.thread_id = a.primary_thread_id AND i.type = 'assistant_message'
-          AND json_extract(i.payload_json,'$.delivery') = 'async' AND json_extract(m.payload_json,'$.text') = a.diagnosis_report)`;
+          AND json_extract(m.payload_json,'$.text') = a.diagnosis_report AND (
+            json_extract(i.payload_json,'$.delivery') = 'async' OR (${includeDelegated ? 1 : 0} AND EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_nodes n
+              JOIN orchestration_v2_projection_runs r ON r.run_id = n.run_id
+              WHERE n.node_id = i.node_id AND n.run_id = i.run_id AND n.root_node_id = json_extract(r.payload_json,'$.rootNodeId')
+                AND (n.kind = 'subagent' OR (n.kind = 'assistant_message' AND n.parent_node_id IS NOT NULL AND n.parent_node_id <> n.root_node_id))
+            ))))`;
   yield* correctOutcomes;
 });
+
+export default correctFinalReports(false);

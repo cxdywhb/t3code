@@ -7,11 +7,12 @@ import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
 type RepairPublication = Pick<
   IssueAutomationWorkspaceSync,
-  "status" | "waitingOn" | "requiresConfirmation" | "confirmationHead"
-> & {
-  message: string;
-  conflict?: { head: string; start: string; paths: readonly string[] };
-};
+  "waitingOn" | "requiresConfirmation" | "confirmationHead"
+> &
+  ({ status: "pending" } | { status: "committed"; confirmationHead: string }) & {
+    message: string;
+    conflict?: { head: string; start: string; paths: readonly string[] };
+  };
 
 export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem.FileSystem) => {
   const run = (cwd: string, args: string[], allowNonZeroExit = false) =>
@@ -34,17 +35,29 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
       "sequencer",
       "BISECT_START",
     ];
-    const paths = yield* read(cwd, [
+    const [refFormat, ...paths] = (yield* read(cwd, [
       "rev-parse",
       "--path-format=absolute",
+      "--show-ref-format",
       ...markers.flatMap((marker) => ["--git-path", marker]),
-    ]);
-    for (const path of paths.split("\n")) {
+    ])).split("\n");
+    for (const path of paths) {
       if (
         yield* fs.exists(path).pipe(Effect.mapError(() => failure(cwd, "无法检查当前 Git 操作。")))
       )
         return true;
     }
+    if (
+      refFormat === "reftable" &&
+      (yield* read(cwd, [
+        "for-each-ref",
+        "--include-root-refs",
+        "--format=%(refname)",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+      ])) !== ""
+    )
+      return true;
     return (yield* read(cwd, ["ls-files", "--unmerged"])) !== "";
   });
 
@@ -235,6 +248,7 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
         if (tree === (yield* read(root, ["rev-parse", `${head}^{tree}`])))
           return {
             status: "committed" as const,
+            confirmationHead: head,
             message: `${sync.branch} 已包含该修复，无需重复提交。`,
           };
         const waitingOn = { head, tree, approved: confirmed };
@@ -249,7 +263,14 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
             cwd: root,
             branch: sync.branch,
             targetCommit: commit,
-            fastForwardMergeFrom: head,
+            fastForwardMerge: {
+              from: head,
+              checkWorktree: Effect.gen(function* () {
+                if (yield* hasUnfinishedOperation(root)) {
+                  return yield* failure(root, "当前工作区有未完成的 Git 操作。请处理后确认同步。");
+                }
+              }),
+            },
           }),
         );
         if (applied._tag === "Failure" || !applied.success.onTarget) {
@@ -269,6 +290,7 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
         }
         return {
           status: "committed" as const,
+          confirmationHead: head,
           message: `修复已同步到 ${sync.branch} 并提交 ${commit.slice(0, 12)}，合并由你决定。`,
         };
       }),

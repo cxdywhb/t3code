@@ -109,6 +109,55 @@ describe("issue evidence release decisions", () => {
       ).eligible,
     ).toBe(true);
   });
+  it("credits each log only with records attributed to that file", () => {
+    const second = { ...sources[0]!, id: "log-2", path: "/evidence/second.log" };
+    const receipt = report({
+      observations: [...observations, { ...observations[0]!, id: second.id }],
+    });
+    const judge = (read: typeof reads) =>
+      assessIssueEvidence(receipt, [...sources, second], [read, ...runs.slice(1)], 3, views);
+    const both = command(
+      0,
+      "rg -H RECORD_MISSING /evidence/application.log /evidence/second.log",
+      0,
+      `${sources[0]!.path}:${reads.output}`,
+    );
+    expect(judge(both)).toMatchObject({ eligible: false, blocked: true });
+    expect(
+      judge({ ...both, output: `${both.output}\n${second.path}:${reads.output}` }).eligible,
+    ).toBe(true);
+    expect(
+      judge({
+        ...both,
+        input: both.input.replace("-H", "--no-filename"),
+        output: `${both.output}\n${second.path}:${reads.output}`,
+      }).blocked,
+    ).toBe(true);
+    for (const [input, output] of [
+      [`rg -H RECORD_MISSING ${second.path} application.log`, `application.log:${reads.output}`],
+      [`rg RECORD_MISSING ${second.path} application.log`, `application.log:${reads.output}`],
+      [`cat ${second.path} application.log`, reads.output],
+      [`python3 parser.py ${second.path} application.log`, reads.output],
+    ] as const) {
+      const mixed = command(1, input, 0, output);
+      expect(
+        assessIssueEvidence(
+          receipt,
+          [...sources, second],
+          [reads, mixed, ...runs.slice(1)],
+          3,
+          views,
+        ).blocked,
+      ).toBe(true);
+    }
+    for (const input of ["cat", "python3 parser.py"]) {
+      expect(
+        judge(
+          command(0, `${input} /evidence/application.log /evidence/second.log`, 0, reads.output),
+        ).blocked,
+      ).toBe(true);
+    }
+  });
   it("aligns by elapsed time across minute boundaries and rejects inconsistent anchors", () => {
     const receipt = (anchor: string) =>
       report({

@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import type * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 
 import {
@@ -58,6 +59,7 @@ export interface ExecuteGitInput {
   readonly cwd: string;
   readonly args: ReadonlyArray<string>;
   readonly stdin?: string;
+  readonly stdinStream?: Stream.Stream<string>;
   readonly env?: NodeJS.ProcessEnv;
   readonly allowNonZeroExit?: boolean;
   readonly timeoutMs?: number | null;
@@ -266,7 +268,9 @@ export interface GitRefreshCheckedOutBranchInput {
   /** Pre-fetch upstream commit; resetting away is safe only if HEAD stayed here. */
   resetWhenHeadCommit?: string | null | undefined;
   /** Original tip of a fast-forward merge that carries forward unrelated local edits. */
-  fastForwardMergeFrom?: string | undefined;
+  fastForwardMerge?:
+    | { from: string; checkWorktree: Effect.Effect<void, GitCommandError> }
+    | undefined;
 }
 
 export interface GitRefreshCheckedOutBranchResult {

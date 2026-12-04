@@ -2809,13 +2809,13 @@ describe("CursorAdapterV2", () => {
         assert.deepStrictEqual(
           yield* runtime.awaitBackgroundTasks!({
             providerThread,
-            taskIds: ["70", "missing"],
+            taskIds: ["70", "8", "missing"],
             awaited: true,
           }),
-          { matched: ["70"] },
+          { matched: ["70", "8"] },
         );
         assert.deepStrictEqual(yield* nextUpdate, [
-          { tasks: ["7 awaited", "8"], sessionScoped: true },
+          { tasks: ["7 awaited", "8 awaited"], sessionScoped: true },
         ]);
 
         yield* report({
@@ -2825,6 +2825,15 @@ describe("CursorAdapterV2", () => {
           exitCode: 1,
           outputPath: "/terminals/8.txt",
         });
+        // The provider finished shell 8, but its result run is still queued in the worker.
+        assert.deepStrictEqual(
+          yield* runtime.awaitBackgroundTasks!({ providerThread, taskIds: ["8"], awaited: true }),
+          { matched: ["8"] },
+        );
+        assert.deepStrictEqual(yield* nextUpdate, [
+          { tasks: ["7 awaited", "8 awaited"], sessionScoped: true },
+        ]);
+        yield* wakes.at(-1)!.dispatchIfCurrent!(Effect.void);
         assert.deepStrictEqual(yield* nextUpdate, [{ tasks: ["7 awaited"], sessionScoped: true }]);
 
         // Rolling back stops what the discarded runs left running, so it cannot wake the thread.
@@ -2866,18 +2875,22 @@ describe("CursorAdapterV2", () => {
         assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
 
         assert.deepStrictEqual(
-          wakes.map(({ threadId, providerThreadId, delivery, detail, notification }) => ({
-            threadId,
-            providerThreadId,
-            delivery,
-            detail,
-            notification,
-          })),
+          wakes.map(
+            ({ threadId, sourceRunIds, providerThreadId, delivery, detail, notification }) => ({
+              sourceRunIds,
+              threadId,
+              providerThreadId,
+              delivery,
+              detail,
+              notification,
+            }),
+          ),
           [
             {
               threadId,
               providerThreadId: providerThread.id,
               delivery: "message_text",
+              sourceRunIds: [RunId.make("cursor-background-run")],
               detail: "Background command completed (exit 0): sleep 6",
               notification: {
                 source: { kind: "command" },
@@ -2890,6 +2903,7 @@ describe("CursorAdapterV2", () => {
               threadId,
               providerThreadId: providerThread.id,
               delivery: "message_text",
+              sourceRunIds: [RunId.make("cursor-background-run")],
               detail: "Background command completed (exit 1): sleep 8\n\nOutput: /terminals/8.txt",
               notification: {
                 source: { kind: "command" },

@@ -212,6 +212,7 @@ export class IssueAutomationRepository extends Context.Service<
     >;
     readonly hasPendingResume: (
       id: IssueAutomationProfileId,
+      instanceKey: string,
     ) => Effect.Effect<boolean, IssueAutomationRepositoryError>;
     readonly recordProfilePoll: (
       id: IssueAutomationProfileId,
@@ -249,7 +250,6 @@ export class IssueAutomationRepository extends Context.Service<
       issueKey: string,
       version: string | null,
       instanceKey: string,
-      issueUrl: string,
     ) => Effect.Effect<boolean, IssueAutomationRepositoryError>;
     readonly listIssueTasks: (
       connectorId: IssueAutomationConnectorId,
@@ -716,13 +716,10 @@ const make = Effect.gen(function* () {
     issueKey,
     version,
     instanceKey,
-    issueUrl,
   ) =>
     sql`
     SELECT 1 FROM issue_automation_tasks WHERE connector_id = ${connectorId} AND scope_id = ${scopeId}
-      AND issue_key = ${issueKey} AND (json_extract(execution_json,'$.instanceKey') = ${instanceKey}
-        OR (execution_json IS NULL AND (issue_url = ${issueUrl} OR EXISTS (SELECT 1 FROM issue_automation_connectors
-          WHERE connector_id = ${connectorId} AND binding_version = 0))))
+      AND issue_key = ${issueKey} AND history_instance_key = ${instanceKey}
       AND (stage NOT IN ('completed','needs_human','failed','cancelled')
         OR (stage = 'needs_human' AND (repair_of_task_id IS NOT NULL OR json_extract(workspace_sync_json,'$.status') = 'pending'
           OR json_extract(workspace_sync_json,'$.resolveAfterCommit') = 1))
@@ -761,10 +758,11 @@ const make = Effect.gen(function* () {
   );
 
   const hasPendingResume = Effect.fn("IssueAutomationRepository.hasPendingResume")(
-    function* (id: IssueAutomationProfileId) {
+    function* (id: IssueAutomationProfileId, instanceKey: string) {
       const rows = yield* sql`
         SELECT 1 FROM issue_automation_tasks
-        WHERE profile_id = ${id} AND stage IN ('pausing', 'paused') AND last_error IS NULL
+        WHERE profile_id = ${id} AND history_instance_key = ${instanceKey}
+          AND stage IN ('pausing', 'paused') AND last_error IS NULL
         LIMIT 1
       `;
       return rows.length > 0;

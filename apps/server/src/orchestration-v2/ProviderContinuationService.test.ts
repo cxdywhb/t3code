@@ -174,6 +174,7 @@ describe("ProviderContinuationService", () => {
           providerThreadId,
           driver,
           detail: "Delegated task completed.",
+          sourceRunIds: [parentRunId],
           notification: {
             source: { kind: "monitor" },
             outcome: "updated",
@@ -190,6 +191,7 @@ describe("ProviderContinuationService", () => {
         assert.equal(command.creationSource, "server");
         assert.equal(command.text, "Delegated task completed.");
         assert.deepEqual(command.notification, {
+          sourceRunIds: [parentRunId],
           source: { kind: "monitor" },
           outcome: "updated",
           summary: "Monitor updated",

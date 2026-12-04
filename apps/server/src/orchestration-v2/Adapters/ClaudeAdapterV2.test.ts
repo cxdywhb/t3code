@@ -15679,6 +15679,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.equal(monitorItem?.type, "turn_item.updated");
       if (monitorItem?.type !== "turn_item.updated") return;
       assert.deepEqual(roster?.[0], {
+        runId: RunId.make("run-attempt-claude-many-monitors"),
         taskId: longRunning.taskId,
         kind: "monitor",
         awaited: true,

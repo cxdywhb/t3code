@@ -1,4 +1,4 @@
-import { IssueAutomationConnectorId } from "@t3tools/contracts";
+import { IssueAutomationConnectorId, IssueAutomationProfileId } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -20,12 +20,16 @@ it.effect("aggregates the original attempt beyond the 1,000-row snapshot", () =>
         CASE n WHEN 0 THEN '2026-11-01T00:00:00.000Z' ELSE '2026-12-01T00:00:00.000Z' END FROM attempts`;
     yield* sql`INSERT INTO issue_automation_connectors(connector_id,platform,name,base_url,status,updated_at)
       VALUES ('tracker','zentao','Tracker','https://example.test','connected','2026-12-01')`;
-    const guard = (url = "https://b.example.test/4") =>
-      repo.blocksPoll(IssueAutomationConnectorId.make("tracker"), "7", "4", null, "B", url);
-    expect(yield* guard()).toBe(true);
-    yield* sql`UPDATE issue_automation_connectors SET binding_version=1`;
+    const tracker = IssueAutomationConnectorId.make("tracker");
+    const guard = () => repo.blocksPoll(tracker, "7", "4", null, "B");
+    const resume = () => repo.hasPendingResume(IssueAutomationProfileId.make("rule"), "B");
+    yield* sql`UPDATE issue_automation_tasks SET stage='paused', profile_id='rule' WHERE task_id='00000'`;
     expect(yield* guard()).toBe(false);
-    expect(yield* guard("https://example.test")).toBe(true);
+    expect(yield* resume()).toBe(false);
+    yield* sql`UPDATE issue_automation_tasks SET legacy_instance_key='B' WHERE task_id='00000'`;
+    expect(yield* guard()).toBe(true);
+    expect(yield* resume()).toBe(true);
+    yield* sql`UPDATE issue_automation_tasks SET stage='completed', legacy_instance_key=NULL WHERE task_id='00000'`;
     const completedPage = yield* repo.firstPass({
       scopeId: "7",
       historyPage: { index: 0, stages: ["completed"] },
@@ -37,7 +41,6 @@ it.effect("aggregates the original attempt beyond the 1,000-row snapshot", () =>
     });
     expect(lastFailedPage.history?.map((task) => task.id)).toEqual(["00001"]);
     yield* sql`UPDATE issue_automation_tasks SET display_key='#Other', scope_id='8', scope_name='Eight' WHERE task_id='00001'`;
-    const tracker = IssueAutomationConnectorId.make("tracker");
     const criteria = {
       keyword: "#other",
       project: { connectorId: tracker, scopeId: "8", instanceKey: null },

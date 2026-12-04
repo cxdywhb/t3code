@@ -1488,6 +1488,7 @@ it.effect("record reads filter notification sources without dropping matching me
     const now = yield* DateTime.now;
     for (const [id, role, kind] of [
       ["ordinary", "user", null],
+      ["command", "user", "command"],
       ["monitor", "user", "monitor"],
       ["system", "user", "system"],
       ["assistant-monitor", "assistant", "monitor"],
@@ -1524,6 +1525,9 @@ it.effect("record reads filter notification sources without dropping matching me
               : {
                   notification: {
                     source: { kind },
+                    ...(kind === "command"
+                      ? { sourceRunIds: [RunId.make("run:command-owner")] }
+                      : {}),
                     outcome: "updated",
                     summary: "Background notification",
                   },
@@ -1547,11 +1551,24 @@ it.effect("record reads filter notification sources without dropping matching me
       delegatedTaskMessages.messages.map((message) => message.id),
       ["monitor", "wake"],
     );
+    const taskWakes = yield* store.getThreadRecords(threadId, ["messages"], {
+      taskWakeMessagesOnly: true,
+      messageIds: ["command", "ordinary", "assistant-monitor", "wake"].map((id) =>
+        MessageId.make(id),
+      ),
+    });
+    assert.deepEqual(
+      taskWakes.messages.map((message) => [message.id, message.notification?.sourceRunIds]),
+      [
+        [MessageId.make("command"), [RunId.make("run:command-owner")]],
+        [MessageId.make("wake"), undefined],
+      ],
+    );
     const { statements, tracer } = traceSqlStatements();
     const userMessages = yield* store
       .getThreadRecords(threadId, ["messages"], { messageRoles: ["user"] })
       .pipe(Effect.withTracer(tracer));
-    assert.lengthOf(userMessages.messages, 4);
+    assert.lengthOf(userMessages.messages, 5);
     const ordinalLookup = statements.find((statement) => statement.includes("MIN(ordinal)"));
     // User-only reads must seek the message-ordinal index instead of scanning every turn item.
     yield* assertReadsThroughMessageOrdinalIndex(ordinalLookup, ["thread_id=?", "<expr>=?"]);
@@ -1565,7 +1582,7 @@ it.effect("record reads filter notification sources without dropping matching me
       .pipe(Effect.withTracer(withItems.tracer));
     assert.deepEqual(ordered.messages, userMessages.messages);
     assert.isFalse(withItems.statements.some((statement) => statement.includes("MIN(ordinal)")));
-    assert.lengthOf((yield* store.getThreadRecords(threadId, ["messages"])).messages, 5);
+    assert.lengthOf((yield* store.getThreadRecords(threadId, ["messages"])).messages, 6);
     assert.lengthOf(
       (yield* store.getThreadRecords(threadId, ["messages"], {
         monitorNotificationsOnly: true,
@@ -1576,7 +1593,7 @@ it.effect("record reads filter notification sources without dropping matching me
       (yield* store.getThreadRecords(threadId, ["messages"], {
         monitorNotificationsOnly: false,
       })).messages,
-      5,
+      6,
     );
   }).pipe(Effect.provide(layerTest)),
 );

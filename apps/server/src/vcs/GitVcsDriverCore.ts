@@ -1472,6 +1472,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             Effect.catchDefect((cause) => Effect.fail(spawnError(cause))),
           );
 
+        const stdin =
+          input.stdinStream?.pipe(Stream.interruptWhen(child.exitCode)) ??
+          (input.stdin === undefined ? undefined : Stream.make(input.stdin));
         const [stdout, stderr, exitCode] = yield* Effect.all(
           [
             collectOutput(
@@ -1500,9 +1503,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                   }),
               ),
             ),
-            input.stdin === undefined
+            stdin === undefined
               ? Effect.void
-              : Stream.run(Stream.encodeText(Stream.make(input.stdin)), child.stdin).pipe(
+              : Stream.run(Stream.encodeText(stdin), child.stdin).pipe(
                   Effect.mapError(
                     (cause) =>
                       new GitCommandError({
@@ -7549,7 +7552,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return { headCommit, moved: false, onTarget };
       }
 
-      const mergeFrom = input.fastForwardMergeFrom;
+      const merge = input.fastForwardMerge;
+      const mergeFrom = merge?.from;
       if (mergeFrom !== undefined) {
         if (headCommit !== mergeFrom) return { headCommit, moved: false, onTarget: false };
       } else {
@@ -7653,16 +7657,47 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               const locations = yield* runGitStdout(
                 "GitVcsDriver.refreshCheckedOutBranch.checkoutPaths",
                 input.cwd,
-                ["rev-parse", "--path-format=absolute", "--git-common-dir", "--shared-index-path"],
+                [
+                  "rev-parse",
+                  "--path-format=absolute",
+                  "--git-common-dir",
+                  "--show-object-format",
+                  "--show-ref-format",
+                  "--shared-index-path",
+                ],
               );
-              const [common, shared] = locations.trimEnd().split("\n");
+              const [common, hash, backend, shared] = locations.trimEnd().split("\n");
+              const env = { ...lockedIndex, GIT_DIR: scratch, GIT_WORK_TREE: input.cwd };
+              if (backend === "reftable") {
+                yield* executeGit(
+                  "GitVcsDriver.refreshCheckedOutBranch.initPrivateRefs",
+                  input.cwd,
+                  [
+                    "init",
+                    "--quiet",
+                    "--bare",
+                    "--template=",
+                    "--ref-format=reftable",
+                    `--object-format=${hash}`,
+                    scratch,
+                  ],
+                );
+              }
               yield* fileSystem.writeFileString(path.join(scratch, "commondir"), `${common}\n`);
               yield* fileSystem.writeFileString(
                 path.join(scratch, "gitdir"),
                 `${path.join(input.cwd, ".git")}\n`,
               );
               yield* fileSystem.writeFileString(path.join(scratch, "HEAD"), `${from}\n`);
-              yield* fileSystem.makeDirectory(path.join(scratch, "info"));
+              if (backend === "reftable") {
+                yield* executeGit(
+                  "GitVcsDriver.refreshCheckedOutBranch.setPrivateHead",
+                  input.cwd,
+                  ["update-ref", "--no-deref", "HEAD", from],
+                  { env },
+                ).pipe(Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }));
+              }
+              yield* fileSystem.makeDirectory(path.join(scratch, "info"), { recursive: true });
               for (const file of ["config.worktree", "info/sparse-checkout"]) {
                 const original = path.join(admin, file);
                 if (yield* fileSystem.exists(original)) {
@@ -7670,7 +7705,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 }
               }
               // Keep split-index entries backed by the real worktree's immutable shared index.
-              if (shared) yield* fileSystem.link(shared, path.join(scratch, path.basename(shared)));
+              if (shared) {
+                const copy = path.join(scratch, path.basename(shared));
+                yield* fileSystem
+                  .link(shared, copy)
+                  .pipe(Effect.catch(() => fileSystem.copyFile(shared, copy)));
+              }
               const args =
                 from === mergeFrom
                   ? [
@@ -7695,8 +7735,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                   ...args,
                 ],
                 {
-                  env: { ...lockedIndex, GIT_DIR: scratch, GIT_WORK_TREE: input.cwd },
+                  env,
                   timeoutMs: null,
+                  appendTruncationMarker: true,
                 },
               ).pipe(Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }));
             }),
@@ -7709,41 +7750,90 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         // Uninterruptible so a cancelled refresh cannot leave the files, branch and index apart.
         yield* Effect.uninterruptible(
           Effect.gen(function* () {
-            yield* checkout(headCommit, input.targetCommit);
-            // Moves only the branch HEAD named under the lock, and only from the commit just checked.
             const ref = headRef ?? "HEAD";
-            const moveRef =
-              mergeFrom === undefined
-                ? [
-                    "-m",
-                    `refresh: moving to ${input.targetCommit}`,
-                    ...(headRef === null ? ["--no-deref"] : []),
-                    ref,
-                    input.targetCommit,
-                    headCommit,
-                  ]
-                : [
-                    "-m",
-                    `merge ${input.targetCommit}: Fast-forward`,
-                    "--no-deref",
-                    "--stdin",
-                    "-z",
-                  ];
-            yield* executeGit(
-              "GitVcsDriver.refreshCheckedOutBranch.moveRef",
-              input.cwd,
-              ["update-ref", ...moveRef],
-              {
-                ...(mergeFrom === undefined
-                  ? {}
-                  : {
-                      stdin: `update ${ref}\0${input.targetCommit}\0${headCommit}\0update ORIG_HEAD\0${headCommit}\0\0`,
-                    }),
-                fallbackErrorDetail: "git failed to move the branch onto the target commit",
-              },
-            ).pipe(
-              Effect.tapError(() => checkout(input.targetCommit, headCommit).pipe(Effect.ignore)),
-            );
+            if (merge) {
+              const finish = yield* Deferred.make<string>();
+              let checkedOut = false;
+              let checkoutFailure: Cause.Cause<GitCommandError> | undefined;
+              const refCommand = {
+                operation: "GitVcsDriver.refreshCheckedOutBranch.mergeRef",
+                cwd: input.cwd,
+                args: [
+                  "update-ref",
+                  "-m",
+                  `merge ${input.targetCommit}: Fast-forward`,
+                  "--no-deref",
+                  "--stdin",
+                  "-z",
+                ],
+              };
+              const prepare = `start\0update ${ref}\0${input.targetCommit}\0${headCommit}\0update ORIG_HEAD\0${headCommit}\0\0prepare\0`;
+              const transaction = yield* Effect.result(
+                execute({
+                  ...refCommand,
+                  timeoutMs: null,
+                  appendTruncationMarker: true,
+                  keepLineCallbacksAfterTruncation: true,
+                  stdinStream: Stream.make(prepare).pipe(
+                    Stream.concat(Stream.fromEffect(Deferred.await(finish))),
+                  ),
+                  progress: {
+                    onStdoutLine: (line) =>
+                      line !== "prepare: ok"
+                        ? Effect.void
+                        : Effect.gen(function* () {
+                            const result = yield* Effect.exit(
+                              Effect.gen(function* () {
+                                if ((yield* readHeadRef) !== headRef)
+                                  return yield* new GitCommandError({
+                                    ...gitCommandContext(refCommand),
+                                    detail: "当前工作区的分支已改变，请核对后确认同步。",
+                                  });
+                                yield* merge.checkWorktree;
+                                yield* checkout(headCommit, input.targetCommit);
+                              }),
+                            );
+                            if (Exit.isFailure(result)) checkoutFailure = result.cause;
+                            else checkedOut = true;
+                            yield* Deferred.succeed(finish, checkedOut ? "commit\0" : "abort\0");
+                          }),
+                  },
+                }),
+              );
+              if (checkoutFailure) return yield* Effect.failCause(checkoutFailure);
+              if (transaction._tag === "Failure") {
+                if (!checkedOut) return yield* transaction.failure;
+                // The process may lose its reply after Git durably commits the reference transaction.
+                const published = yield* resolveCommit({ cwd: input.cwd, revision: ref });
+                if (published.commitSha !== input.targetCommit) {
+                  yield* checkout(input.targetCommit, headCommit);
+                  return yield* transaction.failure;
+                }
+              }
+              if (!checkedOut)
+                return yield* new GitCommandError({
+                  ...gitCommandContext(refCommand),
+                  detail: "Git 未确认目标分支事务，请重试。",
+                });
+            } else {
+              yield* checkout(headCommit, input.targetCommit);
+              yield* executeGit(
+                "GitVcsDriver.refreshCheckedOutBranch.moveRef",
+                input.cwd,
+                [
+                  "update-ref",
+                  "-m",
+                  `refresh: moving to ${input.targetCommit}`,
+                  ...(headRef === null ? ["--no-deref"] : []),
+                  ref,
+                  input.targetCommit,
+                  headCommit,
+                ],
+                { fallbackErrorDetail: "git failed to move the branch onto the pull request head" },
+              ).pipe(
+                Effect.tapError(() => checkout(input.targetCommit, headCommit).pipe(Effect.ignore)),
+              );
+            }
             yield* Effect.try({
               try: () => {
                 NodeFS.renameSync(lockPath, indexPath);

@@ -1,15 +1,16 @@
 import { WORKSPACE_TAB_PANEL_CLASS } from "~/components/WorkspacePageHeader";
-import type {
-  EnvironmentId,
-  IssueAutomationActionMode,
-  IssueAutomationConnector,
-  IssueAutomationProfile,
-  IssueAutomationRemoteIssue,
-  IssueAutomationRemoteIssueDetail,
-  IssueAutomationSyncRepairAction,
-  IssueAutomationTask,
-  ModelSelection,
-  ThreadId,
+import {
+  issueAutomationRepairTargetHead,
+  type EnvironmentId,
+  type IssueAutomationActionMode,
+  type IssueAutomationConnector,
+  type IssueAutomationProfile,
+  type IssueAutomationRemoteIssue,
+  type IssueAutomationRemoteIssueDetail,
+  type IssueAutomationSyncRepairAction,
+  type IssueAutomationTask,
+  type ModelSelection,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import {
@@ -272,8 +273,8 @@ export function IssueAutomationInspectorContent({
       : (issueDetail?.url ?? issueSummary?.url ?? activeTask?.issueUrl ?? "");
   const sync = activeTask?.workspaceSync;
   const approvalTarget =
-    sync?.status === "pending" && !sync.waitingOn
-      ? `${sync.branch}@${sync.confirmationHead ?? sync.base}`
+    activeTask?.stage === "needs_human" && sync && !sync.waitingOn
+      ? `${sync.branch}@${issueAutomationRepairTargetHead(sync)}`
       : null;
   const targetIssueKey = issueDetail?.key ?? issueSummary?.key ?? activeTask?.issueKey ?? null;
   const formattedBugKey = formatIssueNumber(displayKey, targetIssueKey ?? undefined);

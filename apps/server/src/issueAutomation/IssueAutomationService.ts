@@ -10,6 +10,7 @@ import * as NodePath from "node:path";
 import {
   CommandId,
   isIssueAutomationFeishuWebhook,
+  issueAutomationRepairTargetHead,
   isOrchestrationV2WorkActive,
   IssueAutomationConnectorId,
   IssueAutomationError,
@@ -413,7 +414,9 @@ export function finalDiagnosisText(
     if (!message || message.streaming || !message.text.trim()) continue;
     if (item.phase === "final_answer") return message.text.trim();
     if (
-      ["codex", "cursor", "pi"].includes(item.nativeItemRef?.driver ?? run.providerInstanceId) &&
+      ["codex", "cursor", "pi", "muse", "opencode"].includes(
+        item.nativeItemRef?.driver ?? run.providerInstanceId,
+      ) &&
       run.status === "completed" &&
       !item.phase &&
       item === items[0] &&
@@ -1348,11 +1351,7 @@ const make = Effect.gen(function* () {
       profile.scopeId === task.scopeId
     ) {
       const connector = yield* getConnector(profile.connectorId);
-      if (
-        !connector ||
-        (task.execution && connectorInstanceKey(connector) !== task.execution.instanceKey)
-      )
-        return;
+      if (!connector || connectorInstanceKey(connector) !== task.execution?.instanceKey) return;
       return profile;
     }
   });
@@ -1573,15 +1572,15 @@ const make = Effect.gen(function* () {
       },
     ) {
       const {
-        waitingOn,
+        waitingOn: _waiting,
         requiresConfirmation: _confirmation,
-        confirmationHead,
+        confirmationHead: _target,
         ...prepared
       } = initial;
-      const approvedHead = waitingOn?.approved
-        ? waitingOn.head
-        : (confirmationHead ?? initial.base);
-      let sync: IssueAutomationWorkspaceSync = prepared;
+      const approvedHead = issueAutomationRepairTargetHead(initial);
+      let sync: IssueAutomationWorkspaceSync = confirmed
+        ? { ...prepared, confirmationHead: approvedHead }
+        : prepared;
       const message = `fix: ${task.displayKey} ${task.issueTitle}`;
       const publish = Effect.gen(function* () {
         const outcome = yield* withRepairTransition(
@@ -1601,9 +1600,7 @@ const make = Effect.gen(function* () {
               confirmed ? approvedHead : undefined,
             );
             if (result.status === "committed")
-              yield* updateTaskState(latest, {
-                workspaceSync: { ...sync, status: result.status, message: result.message },
-              });
+              yield* updateTaskState(latest, { workspaceSync: { ...sync, ...result } });
             return result;
           }),
         );
@@ -2614,12 +2611,6 @@ const make = Effect.gen(function* () {
           });
         if (!profile || (requireEnabled && !profile.enabled)) return;
         yield* requireSourceWriteAccess(profile.policy, canWriteToSourceControl, "triggerPoll");
-        if (requireEnabled && canPauseAutomaticDiagnosis(profile.policy)) {
-          const pending = yield* repo
-            .hasPendingResume(profileId)
-            .pipe(Effect.mapError(mapRepoErr("pollProfile")));
-          if (pending) return;
-        }
         return { profile, generation: pollGenerations.get(profileId) };
       }),
     );
@@ -2641,6 +2632,13 @@ const make = Effect.gen(function* () {
     }
 
     const { connector, plugin, credentials } = credResult.success;
+    const instanceKey = connectorInstanceKey(connector);
+    if (requireEnabled && canPauseAutomaticDiagnosis(profile.policy)) {
+      const pending = yield* repo
+        .hasPendingResume(profileId, instanceKey)
+        .pipe(Effect.mapError(mapRepoErr("pollProfile")));
+      if (pending) return { enqueuedCount: 0, skippedCount: 0 };
+    }
     const pageResult = yield* Effect.result(
       plugin.listIssues({
         credentials,
@@ -2679,14 +2677,7 @@ const make = Effect.gen(function* () {
       }
 
       const blocked = repo
-        .blocksPoll(
-          connector.id,
-          profile.scopeId,
-          item.key,
-          item.updatedAt,
-          connectorInstanceKey(connector),
-          item.url,
-        )
+        .blocksPoll(connector.id, profile.scopeId, item.key, item.updatedAt, instanceKey)
         .pipe(Effect.mapError(mapRepoErr("blocksPoll")));
       if (yield* blocked) {
         skippedCount += 1;
@@ -4275,22 +4266,22 @@ const make = Effect.gen(function* () {
           operation: "confirmRepair",
           detail: "缺少目标分支提交记录，请重新修复。",
         });
-      if (workspaceSync?.resolveAfterCommit && workspaceBranch !== workspaceSync.branch)
-        return yield* new IssueAutomationError({
-          operation: "confirmRepair",
-          detail: "请确认本次修复的目标分支。",
-        });
-      if (workspaceSync?.status === "pending") {
+      if (workspaceSync) {
+        const pinned =
+          workspaceSync.confirmationHead !== undefined ||
+          workspaceSync.waitingOn?.approved === true;
         if (
-          (targetHead !== undefined || workspaceSync.confirmationHead !== undefined) &&
-          targetHead !== (workspaceSync.confirmationHead ?? workspaceSync.base)
+          (targetHead !== undefined || pinned) &&
+          targetHead !== issueAutomationRepairTargetHead(workspaceSync)
         )
           return yield* new IssueAutomationError({
             operation: "confirmRepair",
             detail: "目标分支提交已改变，请刷新并确认当前提交。",
           });
         if (
-          (repairCommit !== undefined || workspaceSync.resolutionThreadId !== undefined) &&
+          (repairCommit !== undefined ||
+            pinned ||
+            workspaceSync.resolutionThreadId !== undefined) &&
           repairCommit !== workspaceSync.repair
         ) {
           return yield* new IssueAutomationError({
@@ -4298,12 +4289,23 @@ const make = Effect.gen(function* () {
             detail: "修复候选已改变，请刷新并确认新的修复提交。",
           });
         }
-        if (workspaceBranch !== workspaceSync.branch) {
+        if (
+          (workspaceBranch !== undefined ||
+            pinned ||
+            workspaceSync.status === "pending" ||
+            workspaceSync.resolveAfterCommit) &&
+          workspaceBranch !== workspaceSync.branch
+        ) {
           return yield* new IssueAutomationError({
             operation: "confirmRepair",
             detail: "请明确确认目标分支后再同步代码。",
           });
         }
+      }
+      if (
+        workspaceSync &&
+        (workspaceSync.status === "pending" || !workspaceSync.confirmationHead)
+      ) {
         const project = (yield* projects
           .listShells()
           .pipe(Effect.mapError(mapRepoErr("getProject")))).find(
@@ -4314,14 +4316,30 @@ const make = Effect.gen(function* () {
             operation: "confirmRepair",
             detail: "找不到目标工作区。",
           });
-        workspaceSync = yield* publishWorkspaceRepair(task, project, workspaceSync, true);
-        if (workspaceSync.status === "pending") {
-          const message = workspaceSync.message ?? "等待同步";
-          yield* updateTaskState(task, { workspaceSync }, { message });
-          if (workspaceSync.requiresConfirmation || workspaceSync.waitingOn) return;
-          return yield* new IssueAutomationError({ operation: "confirmRepair", detail: message });
+        if (workspaceSync.status === "committed") {
+          const head = yield* git
+            .resolveRepairBase(project.workspaceRoot, `refs/heads/${workspaceSync.branch}`)
+            .pipe(Effect.mapError(mapRepoErr("confirmRepair")));
+          workspaceSync = { ...workspaceSync, confirmationHead: head };
+          if (head !== targetHead) {
+            const message = "修复已提交，请核对目标分支当前提交后确认。";
+            yield* updateTaskState(
+              task,
+              { workspaceSync: { ...workspaceSync, message } },
+              { message },
+            );
+            return;
+          }
+        } else {
+          workspaceSync = yield* publishWorkspaceRepair(task, project, workspaceSync, true);
+          if (workspaceSync.status === "pending") {
+            const message = workspaceSync.message ?? "等待同步";
+            yield* updateTaskState(task, { workspaceSync }, { message });
+            if (workspaceSync.requiresConfirmation || workspaceSync.waitingOn) return;
+            return yield* new IssueAutomationError({ operation: "confirmRepair", detail: message });
+          }
+          yield* updateTaskState(task, {}, { message: workspaceSync.message ?? "修复已同步。" });
         }
-        yield* updateTaskState(task, {}, { message: workspaceSync.message ?? "修复已同步。" });
       }
       if (workspaceSync?.resolveAfterCommit) {
         const result = yield* resolveCommittedRepair(task, workspaceSync);

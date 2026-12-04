@@ -642,21 +642,51 @@ export function userInputProgress(
     runs,
     (run) => run.restartContinuationOfRunId ?? run.manualContinuationOfRunId,
   );
-  const deliveries = Map.groupBy(
-    messages.filter((m) => m.delegatedCompletion),
-    (m) => m.delegatedCompletion?.parentRunId,
+  const deliveries = new Map<RunId, RunId[]>();
+  const messagesById = new Map(messages.map((message) => [message.id, message]));
+  const messagesByRun = new Map(
+    messages.flatMap((message) =>
+      message.runId !== null && message.delegatedCompletion
+        ? [[message.runId, message] as const]
+        : [],
+    ),
   );
+  // Older providers named the work but omitted its owner. Only one preceding root is unambiguous.
+  let solePrecedingRoot: RunId | null | undefined;
+  for (const run of runs.toSorted((left, right) => left.ordinal - right.ordinal)) {
+    if (cancelledBeforeStart(run)) continue;
+    const message = messagesById.get(run.userMessageId) ?? messagesByRun.get(run.id);
+    const notice = message?.notification;
+    const legacyCompletion =
+      notice !== undefined &&
+      (notice.source.kind === "command" || notice.source.kind === "subagent") &&
+      notice.outcome !== "updated" &&
+      message?.createdBy === "agent";
+    const parents = message?.delegatedCompletion
+      ? [message.delegatedCompletion.parentRunId]
+      : (notice?.sourceRunIds ??
+        (legacyCompletion && solePrecedingRoot ? [solePrecedingRoot] : []));
+    if (parents.length) {
+      for (const parent of parents) {
+        const children = deliveries.get(parent);
+        if (children) children.push(run.id);
+        else deliveries.set(parent, [run.id]);
+      }
+    } else if (
+      run.startedAt !== null &&
+      !run.restartContinuationOfRunId &&
+      !run.manualContinuationOfRunId
+    ) {
+      solePrecedingRoot = solePrecedingRoot === undefined ? run.id : null;
+    }
+  }
   const runIds = new Set([source.id]);
   const questions = [];
   let awaitingDispatch = false;
   // Set iteration follows newly discovered runs, including questions asked after an earlier answer.
   for (const id of runIds) {
     for (const run of continuations.get(id) ?? []) runIds.add(run.id);
-    for (const message of deliveries.get(id) ?? []) {
-      const deliveryId = answerRuns.get(message.id);
-      const delivery = deliveryId && knownRuns.get(deliveryId);
-      if (delivery && !cancelledBeforeStart(delivery)) runIds.add(delivery.id);
-    }
+    for (const delivery of deliveries.get(id) ?? []) runIds.add(delivery);
     for (const request of questionsByRun.get(id) ?? []) {
       questions.push(request);
       if (
@@ -1348,7 +1378,8 @@ const make = Effect.gen(function* () {
         const deliveries =
           untilDelegatedWorkSettled && records.runs.length > 1
             ? (yield* getProjectThreadRecords(input, ["messages"], {
-                delegatedTaskMessagesOnly: true,
+                taskWakeMessagesOnly: true,
+                messageIds: records.runs.map((run) => run.userMessageId),
               })).messages
             : [];
         const progress = userInputProgress(

@@ -88,7 +88,7 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
-  backgroundWorkNotification,
+  backgroundWorkContinuation,
   type BackgroundWorkReport,
 } from "@t3tools/provider-core/server/notification";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -806,6 +806,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           if (status === "running") observedChildren.set(item.itemId, turn);
           else if (observedChildren.delete(item.itemId) && active !== turn)
             finishedBackground.push({
+              runId: turn.input.runId,
               kind: item.kind === "subagent" ? "subagent" : "background_task",
               label: item.objective ?? item.entryId ?? item.fallbackText,
               outcome:
@@ -1462,14 +1463,14 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           else if (!active && !wake) {
             const held = { nativeId: params.turnId, events: [] };
             wake = held;
-            const notification = backgroundWorkNotification(finishedBackground.splice(0));
+            const continuation = backgroundWorkContinuation(finishedBackground.splice(0));
             if (thread?.appThreadId && options.continuationRequests)
               yield* options.continuationRequests.offer({
                 threadId: thread.appThreadId,
                 providerThreadId: thread.id,
                 driver: MUSE_PROVIDER,
                 detail: null,
-                ...(notification ? { notification } : {}),
+                ...continuation,
                 dispatchIfCurrent: (dispatch) =>
                   wake === held ? Effect.asSome(dispatch) : Effect.succeedNone,
                 clearIfCurrent: () =>

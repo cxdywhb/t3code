@@ -399,7 +399,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       nodeId: childNode.id,
       text: "Delegated detail",
     };
-    for (const driver of ["codex", "claudeAgent", "cursor", "pi"]) {
+    for (const driver of ["codex", "claudeAgent", "cursor", "pi", "muse", "opencode"]) {
       const { phase: _phase, ...unphased } = reportItem;
       const mainItem = {
         ...unphased,
@@ -767,10 +767,18 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
               waitingOn: { head: "base", tree: "tree", approved: false },
             });
           if (sync.branch === "feature" && !waitForEdits)
-            return Effect.succeed({ status: "committed" as const, message: "resumed" });
+            return Effect.succeed({
+              status: "committed" as const,
+              message: "resumed",
+              confirmationHead: approvedHead ?? "base",
+            });
           return Effect.succeed(
             confirmed
-              ? { status: "committed" as const, message: "committed" }
+              ? {
+                  status: "committed" as const,
+                  message: "committed",
+                  confirmationHead: approvedHead ?? "main-head",
+                }
               : {
                   status: "pending" as const,
                   message: "main requires confirmation",
@@ -1468,6 +1476,9 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       expect(writeBacks).toEqual([]);
       yield* confirmTarget(movedHead);
       expect(confirmedHeads.at(-1)).toBe(movedHead);
+      expect((yield* repository.getTask(repair.id))?.workspaceSync?.confirmationHead).toBe(
+        movedHead,
+      );
       movedHead = undefined;
       expect((yield* Effect.result(sync(false)))._tag).toBe("Failure");
       expect((yield* Effect.result(sync(false, "unknown")))._tag).toBe("Failure");
@@ -1517,6 +1528,52 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         repairConfirmedAt: _confirmed,
         ...ordinary
       } = (yield* repository.getTask(repair.id))!;
+      const replayId = IssueAutomationTaskId.make("approved-workspace-replay");
+      const replay = (targetHead: string, repairCommit: string) =>
+        service.confirmRepair({
+          taskId: replayId,
+          workspaceBranch: "main",
+          targetHead,
+          repairCommit,
+        });
+      const replayTask = { ...ordinary, id: replayId, stage: "needs_human" as const };
+      const replaySync = { branch: "main", base: "A", repair: "resolved" };
+      yield* repository.upsertTask({
+        ...replayTask,
+        workspaceSync: {
+          ...replaySync,
+          status: "pending",
+          waitingOn: { head: "C", tree: "tree", approved: true },
+        },
+      });
+      const beforeReplay = confirmedHeads.length;
+      expect((yield* Effect.result(replay("A", "resolved")))._tag).toBe("Failure");
+      expect(confirmedHeads).toHaveLength(beforeReplay);
+      yield* repository.upsertTask({
+        ...replayTask,
+        workspaceSync: {
+          ...replaySync,
+          status: "committed",
+          confirmationHead: "C",
+        },
+      });
+      expect((yield* Effect.result(replay("C", "superseded")))._tag).toBe("Failure");
+      expect((yield* Effect.result(replay("A", "resolved")))._tag).toBe("Failure");
+      expect((yield* repository.getTask(replayId))?.stage).toBe("needs_human");
+      yield* replay("C", "resolved");
+      expect((yield* repository.getTask(replayId))?.stage).toBe("completed");
+      yield* repository.upsertTask({
+        ...replayTask,
+        workspaceSync: { ...replaySync, status: "committed" },
+      });
+      yield* replay("A", "resolved");
+      expect(yield* repository.getTask(replayId)).toMatchObject({
+        stage: "needs_human",
+        workspaceSync: { confirmationHead: "base", status: "committed" },
+      });
+      yield* replay("base", "resolved");
+      expect((yield* repository.getTask(replayId))?.stage).toBe("completed");
+
       waitForEdits = true;
       yield* repository.upsertTask({
         ...ordinary,

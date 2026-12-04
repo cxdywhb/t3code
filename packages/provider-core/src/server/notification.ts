@@ -5,6 +5,7 @@ import type {
   OrchestrationV2Subagent,
   OrchestrationV2TurnItem,
   ThreadId,
+  RunId,
 } from "@t3tools/contracts";
 
 type NotificationOutcome = OrchestrationV2Notification["outcome"];
@@ -18,7 +19,21 @@ export type BackgroundWork = {
   | { readonly kind: "background_task" }
 );
 
-export type BackgroundWorkReport = BackgroundWork & { readonly outcome: NotificationOutcome };
+export type BackgroundWorkReport = BackgroundWork & {
+  readonly outcome: NotificationOutcome;
+  readonly runId?: RunId | null | undefined;
+};
+
+export function backgroundWorkContinuation(reports: ReadonlyArray<BackgroundWorkReport>) {
+  const notification = backgroundWorkNotification(reports);
+  const sourceRunIds = [
+    ...new Set(reports.flatMap((report) => (report.runId ? [report.runId] : []))),
+  ];
+  return {
+    ...(notification && { notification }),
+    ...(sourceRunIds.length > 0 && { sourceRunIds }),
+  };
+}
 
 const LABEL_MAX_LENGTH = 80;
 

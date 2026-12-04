@@ -31,10 +31,49 @@ export const feedbackExportReceipt = Schema.Struct({
   verifiedModel: Schema.optionalKey(Schema.String),
 });
 const decodeState = Schema.decodeUnknownSync(Schema.fromJsonString(feedbackExportReceipt));
+const scalar = Schema.optional(Schema.Union([Schema.String, Schema.Number, Schema.Null]));
+const textField = Schema.optional(Schema.NullOr(Schema.String));
+const submission = Schema.Struct({
+  taskId: scalar,
+  task_id: scalar,
+  url: textField,
+  downloadUrl: textField,
+  download_url: textField,
+});
+const decodeSubmission = Schema.decodeUnknownOption(submission);
+const readSubmission = (value: unknown): typeof submission.Type => {
+  if (typeof value === "string") return { url: value };
+  const decoded = decodeSubmission(value);
+  return decoded._tag === "Some" ? decoded.value : {};
+};
+const exportRow = Schema.Struct({
+  ...submission.fields,
+  id: scalar,
+  name: textField,
+  fileName: textField,
+  taskName: textField,
+  status: scalar,
+  state: scalar,
+});
+const readExportRow = Schema.decodeUnknownSync(exportRow);
+const exportPage = Schema.Struct({
+  list: Schema.Array(exportRow),
+  page: Schema.optional(Schema.Number),
+  pageSize: Schema.optional(Schema.Number),
+  total: Schema.optional(Schema.Number),
+});
+const decodeExportPage = Schema.decodeUnknownSync(exportPage);
+function readExportPage(value: unknown): typeof exportPage.Type {
+  if (Array.isArray(value)) return decodeExportPage({ list: value });
+  if (typeof value === "object" && value !== null && !("list" in value)) {
+    if ("items" in value) return decodeExportPage({ ...value, list: value.items });
+    if ("rows" in value) return decodeExportPage({ ...value, list: value.rows });
+    if ("result" in value) return readExportPage(value.result);
+    if ("data" in value) return readExportPage(value.data);
+  }
+  return decodeExportPage(value);
+}
 const reply = Schema.Struct({
-  taskId: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
-  taskName: Schema.optional(Schema.String),
-  url: Schema.optional(Schema.String),
   environment: Schema.optional(Schema.String),
   path: Schema.optional(Schema.String),
   list: Schema.optional(
@@ -52,6 +91,35 @@ const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown
 const readReply = Schema.decodeUnknownSync(reply);
 const pending = (detail: string) =>
   new IssueAutomationError({ operation: "iotFeedbackLog", detail });
+
+function exactId(value: string | number | null | undefined) {
+  if (typeof value === "number") return Number.isSafeInteger(value) ? String(value) : undefined;
+  return value && value.trim() === value && !value.includes("***") ? value : undefined;
+}
+
+function exportId(row: typeof exportRow.Type) {
+  const id = [row.id, row.taskId, row.task_id].find((value) => value != null && value !== "");
+  return exactId(id);
+}
+
+function intactUrl(value: string | null | undefined) {
+  const url = value ? URL.parse(value) : null;
+  return url?.protocol === "https:" &&
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash &&
+    !url.href.includes("***")
+    ? url.href
+    : undefined;
+}
+
+function exportUrl(row: typeof submission.Type) {
+  return row.url || row.downloadUrl || row.download_url;
+}
+
+const exportPageSize = 200;
+const maxExportPageReads = 50;
 
 // The companion CLI enforces this per file, including when Content-Length is missing.
 const cliMaxBytes = 200 * 1024 * 1024;
@@ -94,6 +162,15 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
       .digest("hex");
     const dir = NodePath.join(input.stateDir, "issue-automation-assets", "feedback", key);
     const journal = NodePath.join(dir, "export.json");
+    const recovery = `请在绑定的 IoT 账号核对反馈 ${input.feedbackId}，按运维说明用已核实的导出 ID 或原文件恢复记录 ${key} 后重试。`;
+    const notListed = new IssueAutomationError({
+      operation: "feedbackNotListed",
+      detail: `待补证：IoT 查询未找到已核定的导出 ID。${recovery}`,
+    });
+    const waiting = new IssueAutomationError({
+      operation: "waitingForFeedback",
+      detail: "反馈日志仍在准备中。",
+    });
     const io = <T>(f: () => Promise<T>) =>
       Effect.tryPromise({ try: f, catch: () => pending("待补证：无法读取或保存 IoT 导出记录。") });
     const save = (record: typeof feedbackExportReceipt.Type) =>
@@ -102,7 +179,12 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
         await NodeFSP.writeFile(temp, JSON.stringify(record), { mode: 0o600 });
         await NodeFSP.rename(temp, journal);
       });
-    const call = (args: string[], onSpawn?: () => void, download = false) =>
+    const call = <A>(
+      args: string[],
+      decode: (value: unknown) => A,
+      onSpawn?: () => void,
+      download = false,
+    ) =>
       input
         .run({
           ...(download && platform !== "win32"
@@ -120,38 +202,34 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
           onSpawn,
           cwd: dir,
           timeout: "75 seconds",
-          maxOutputBytes: args[0] === "feedback" && args[1] === "list" ? 512 * 1024 : 64 * 1024,
+          maxOutputBytes: args[1] === "list" ? 512 * 1024 : 64 * 1024,
         })
         .pipe(
           Effect.mapError(() =>
             pending("待补证：本机 IoT 工具不可用或请求超时，请核对已提交的任务。"),
           ),
-          Effect.flatMap((result) =>
-            result.code !== 0 && args[1] === "wait" && result.stderr.includes("等待导出任务超时")
-              ? Effect.fail(
-                  new IssueAutomationError({
-                    operation: result.stderr.includes("没有找到")
-                      ? "feedbackNotListed"
-                      : "waitingForFeedback",
-                    detail: result.stderr.includes("没有找到")
-                      ? "待补证：IoT 平台无法找到已提交的导出任务，请核对原任务。"
-                      : "反馈日志仍在准备中。",
-                  }),
-                )
-              : Effect.try({
-                  try: () => {
-                    if (result.code !== 0) throw new Error();
-                    const json = decodeJson(result.stdout);
-                    return readReply(
-                      typeof json === "object" && json !== null && "result" in json
-                        ? json.result
-                        : json,
-                    );
-                  },
-                  catch: () =>
-                    pending("待补证：IoT 工具未返回可用结果，请检查登录、权限或任务进度。"),
-                }),
-          ),
+          Effect.flatMap((result) => {
+            const invalid = () =>
+              pending("待补证：IoT 工具未返回可用结果，请检查登录、权限或任务进度。");
+            if (result.code !== 0) {
+              if (args[1] === "download" && result.stderr.includes("没有找到导出任务 ID="))
+                return Effect.fail(notListed);
+              if (args[1] === "wait" && result.stderr.includes("等待导出任务超时"))
+                return Effect.fail(result.stderr.includes("没有找到") ? notListed : waiting);
+              return Effect.fail(invalid());
+            }
+            return Effect.try({
+              try: () => {
+                const json = decodeJson(result.stdout);
+                return decode(
+                  typeof json === "object" && json !== null && "result" in json
+                    ? json.result
+                    : json,
+                );
+              },
+              catch: invalid,
+            });
+          }),
         );
     yield* io(() => NodeFSP.mkdir(dir, { recursive: true, mode: 0o700 }));
     const claim = Effect.acquireRelease(
@@ -211,25 +289,28 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
       let found = false;
       if (config.model) {
         for (let page = 1; page <= 5; page++) {
-          const records = yield* call([
-            "feedback",
-            "list",
-            ...profile,
-            "--region",
-            config.region,
-            "--model",
-            config.model,
-            "--status",
-            "all",
-            "--start",
-            formatTime.format(now - 30 * 86400_000),
-            "--end",
-            formatTime.format(now),
-            "--page",
-            String(page),
-            "--page-size",
-            "20",
-          ]);
+          const records = yield* call(
+            [
+              "feedback",
+              "list",
+              ...profile,
+              "--region",
+              config.region,
+              "--model",
+              config.model,
+              "--status",
+              "all",
+              "--start",
+              formatTime.format(now - 30 * 86400_000),
+              "--end",
+              formatTime.format(now),
+              "--page",
+              String(page),
+              "--page-size",
+              "20",
+            ],
+            readReply,
+          );
           if (
             records.list?.some(
               (row) =>
@@ -252,6 +333,19 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
           "待补证：无法核实反馈所属的设备型号和 Region。请由产品管理员在 IoT 平台核实后，将反馈编号加入本产品绑定的 confirmedFeedbackIds。",
         );
     }
+    if (previous?.name !== undefined) {
+      // 旧版可能把同名任务的文件记入缓存；补录 ID 后也必须重新按 ID 下载。
+      const {
+        name: _name,
+        file: _file,
+        downloadDirectory: _downloadDirectory,
+        ...receipt
+      } = previous;
+      previous = receipt;
+      yield* save(previous);
+    }
+    if (previous?.taskId !== undefined && !exactId(previous.taskId))
+      return yield* pending(`待补证：回执中的导出 ID 无效。${recovery}`);
     if (previous && verifiedModel !== previous.verifiedModel && verifiedModel) {
       previous = { ...previous, verifiedModel };
       yield* save(previous);
@@ -268,7 +362,14 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
           throw new Error();
         const path = NodePath.join(sourceDir, file);
         const stat = await NodeFSP.lstat(path);
-        if (!stat.isFile() || !stat.size || stat.size > input.maxBytes) throw new Error();
+        if (!stat.isFile() || !stat.size || stat.size > Math.min(input.maxBytes, cliMaxBytes))
+          throw new Error();
+        if (sourceDir === dir && file.toLowerCase().endsWith(".zip")) {
+          await using handle = await NodeFSP.open(path, "r");
+          const prefix = Buffer.alloc(2);
+          await handle.read(prefix, 0, prefix.length, 0);
+          if (!prefix.equals(Buffer.from("PK"))) throw new Error();
+        }
         const dest = NodePath.join(
           input.inputsDirectory,
           `feedback-${input.feedbackId}-${file.slice(-100)}`,
@@ -324,7 +425,7 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
       );
     let direct: string | undefined;
     if (!previous) {
-      const auth = yield* call(["auth", "verify", ...profile]);
+      const auth = yield* call(["auth", "verify", ...profile], readReply);
       if (
         auth.environment &&
         auth.environment !== (config.region === "cn" ? "mainland" : "overseas")
@@ -342,64 +443,99 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
           config.region,
           "--confirm",
         ],
+        readSubmission,
         () => {
           // ProcessRunner calls this synchronously after spawn. A pre-spawn interruption leaves only the expiring lock.
           NodeFS.writeFileSync(journal, JSON.stringify({ submitted }), { flag: "wx", mode: 0o600 });
         },
       );
-      previous = result.taskId
-        ? { taskId: String(result.taskId) }
-        : result.taskName
-          ? { name: result.taskName, submitted }
-          : { submitted };
+      const taskId = exactId(result.taskId ?? result.task_id);
+      previous = taskId ? { taskId } : { submitted };
       if (verifiedModel) previous = { ...previous, verifiedModel };
       yield* save(previous);
-      const url = result.url ? URL.parse(result.url) : null;
-      if (
-        !result.taskId &&
-        !result.taskName &&
-        url?.protocol === "https:" &&
-        !url.username &&
-        !url.password &&
-        !url.search &&
-        !url.hash &&
-        !url.href.includes("***")
-      )
-        direct = url.href;
+      if (!taskId) direct = intactUrl(exportUrl(result));
     }
-    const selector = previous.taskId
-      ? ["--task-id", previous.taskId]
-      : previous.name && previous.submitted
-        ? ["--name", previous.name, "--submitted-after", previous.submitted]
-        : [];
-    if (!direct && !selector.length)
-      return yield* pending(
-        `待补证：无法确认反馈 ${input.feedbackId} 是否已提交。请在对应 IoT 账号核对，并按运维说明恢复导出记录 ${key}。`,
-      );
-    if (!direct) {
+    const taskId = previous.taskId;
+    if (!direct && !taskId)
+      return yield* pending(`待补证：提交回执缺少可核实的导出 ID。${recovery}`);
+    let selector: string[] = [];
+    let nameFilter: string[] = [];
+    let exactRowUrl: string | undefined;
+    if (taskId) {
+      selector = [...profile, "--task-id", taskId, "--page-size", String(exportPageSize)];
       if (input.onWaiting)
-        yield* input.onWaiting(
-          `等待反馈 ${input.feedbackId} 的 IoT 日志（${previous.taskId ?? previous.name}）。`,
-        );
-      yield* call(["exports", "wait", ...profile, ...selector, "--timeout", "45"]).pipe(
+        yield* input.onWaiting(`等待反馈 ${input.feedbackId} 的 IoT 日志（${taskId}）。`);
+      let reads = 0;
+      const row = yield* call(
+        ["exports", "wait", ...selector, "--timeout", "45", "--interval", "10"],
+        readExportRow,
+      ).pipe(
+        Effect.catchIf(
+          (error) => error.operation === "feedbackNotListed",
+          () =>
+            Effect.gen(function* () {
+              for (let page = 1; reads < maxExportPageReads; page++) {
+                reads++;
+                const result = yield* call(
+                  [
+                    "exports",
+                    "list",
+                    ...profile,
+                    "--page",
+                    String(page),
+                    "--page-size",
+                    String(exportPageSize),
+                  ],
+                  readExportPage,
+                );
+                const match = result.list.find((item) => exportId(item) === taskId);
+                if (match) {
+                  const status = String(match.status ?? match.state).toLowerCase();
+                  if (["-1", "failed", "failure", "error"].includes(status))
+                    return yield* pending(`待补证：IoT 导出任务执行失败。${recovery}`);
+                  if (exportUrl(match)) return match;
+                  return yield* waiting;
+                }
+                if (result.page !== undefined && result.page !== page)
+                  return yield* pending(`待补证：IoT 导出列表返回了不同的页码。${recovery}`);
+                const size = result.pageSize ?? result.list.length;
+                if (
+                  !result.list.length ||
+                  (result.total !== undefined && page * size >= result.total)
+                )
+                  return yield* notListed;
+              }
+              return yield* pending(`待补证：本次导出列表查询已达上限。${recovery}`);
+            }),
+        ),
         Effect.retry({ times: 3, while: (error) => error.operation === "feedbackNotListed" }),
         Effect.retry({ times: 12, while: (error) => error.operation === "waitingForFeedback" }),
       );
+      if (exportId(row) !== taskId)
+        return yield* pending(`待补证：IoT 返回的导出 ID 与回执不符。${recovery}`);
+      const name = row.name || row.fileName || row.taskName;
+      if (name && !name.includes("***")) nameFilter = ["--name", name];
+      exactRowUrl = intactUrl(exportUrl(row));
     }
     downloadDir = yield* io(() => NodeFSP.mkdtemp(NodePath.join(dir, "download-")));
     previous = { ...previous, downloadDirectory: NodePath.basename(downloadDir) };
     yield* save(previous);
-    const result = yield* call(
-      [
-        "exports",
-        "download",
-        ...(direct ? ["--url", direct] : [...profile, ...selector]),
-        "--output-dir",
-        downloadDir,
-      ],
-      undefined,
-      true,
-    ).pipe(
+    const download = (args: string[]) =>
+      call(
+        ["exports", "download", ...args, "--output-dir", downloadDir],
+        readReply,
+        undefined,
+        true,
+      );
+    const result = yield* download(direct ? ["--url", direct] : [...selector, ...nameFilter]).pipe(
+      Effect.catchIf(
+        (error) => error.operation === "feedbackNotListed" && nameFilter.length > 0,
+        () => download(selector),
+      ),
+      Effect.catchIf(
+        (error) => error.operation === "feedbackNotListed",
+        (error) => (exactRowUrl ? download(["--url", exactRowUrl]) : Effect.fail(error)),
+      ),
       Effect.ensuring(
         Effect.promise(async () => {
           for (const entry of await NodeFSP.readdir(downloadDir, { withFileTypes: true })) {

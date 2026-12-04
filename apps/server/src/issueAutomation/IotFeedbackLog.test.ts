@@ -13,6 +13,236 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireIotFeedbackLog } from "./IotFeedbackLog.ts";
 
+function cliResult(payload: unknown, stderr = "") {
+  return {
+    stdout: JSON.stringify(payload),
+    stderr,
+    code: ChildProcessSpawner.ExitCode(stderr ? 1 : 0),
+    timedOut: false,
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    stdoutInvalidUtf8: false,
+    stderrInvalidUtf8: false,
+  };
+}
+
+function exportFixture(
+  submission: unknown,
+  newerNames: string[] = [],
+  url = "https://cdn.example/feedback.zip?***",
+  pageCap = 200,
+) {
+  return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const stateDir = yield* fs.makeTempDirectoryScoped();
+    const inputsDirectory = yield* fs.makeTempDirectoryScoped();
+    const workers = yield* Semaphore.make(1);
+    const target = { id: 71, fileName: "feedback.zip", status: 1, createTime: 1, url };
+    const rows = [
+      ...newerNames.map((fileName, i) => ({
+        ...target,
+        id: 100 + i,
+        fileName,
+        url: `https://cdn.example/${100 + i}.zip?***`,
+      })),
+      target,
+    ];
+    const calls: string[][] = [];
+    const run: ProcessRunner.ProcessRunner["Service"]["run"] = ({ args: raw, command, onSpawn }) =>
+      Effect.gen(function* () {
+        const args = command === "python3" ? raw.slice(4) : raw;
+        const flag = (name: string) => {
+          const index = args.indexOf(name);
+          return index < 0 ? undefined : args[index + 1];
+        };
+        calls.push([...args]);
+        onSpawn?.();
+        if (args[0] === "auth") return cliResult({ environment: "mainland" });
+        if (args[0] === "feedback") return cliResult({ result: submission });
+        if (args[1] === "download")
+          rows.unshift({ ...target, id: 72, createTime: 2, url: "https://cdn.example/72.zip?***" });
+        const requestedSize = Number(flag("--page-size") ?? 10);
+        expect(requestedSize).toBeGreaterThan(0);
+        expect(requestedSize).toBeLessThanOrEqual(200);
+        const size = Math.min(pageCap, requestedSize);
+        const name = flag("--name");
+        const filtered = name ? rows.filter((row) => row.fileName.includes(name)) : rows;
+        const page = Number(flag("--page") ?? 1);
+        const list = filtered.slice((page - 1) * size, page * size);
+        if (args[1] === "list")
+          return cliResult({ result: { list, total: filtered.length, page, pageSize: size } });
+        expect(flag("--page")).toBeUndefined();
+        const id = flag("--task-id");
+        // 配套 CLI 在等待和下载时分别查询第一页，同名任务按创建时间取最新项。
+        const match = id ? list.find((row) => String(row.id) === id) : list[0];
+        if (!match && !flag("--url"))
+          return cliResult(
+            {},
+            args[1] === "wait" ? "等待导出任务超时: 没有找到导出任务" : "没有找到导出任务 ID=" + id,
+          );
+        if (args[1] === "wait") return cliResult(match);
+        expect(args[1]).toBe("download");
+        const direct = flag("--url");
+        if (direct) {
+          expect(direct).toBe(target.url);
+          expect(direct).not.toContain("***");
+        }
+        const file = path.join(flag("--output-dir")!, "feedback.zip");
+        yield* fs.writeFileString(file, direct || match?.id === target.id ? "A" : "B");
+        return cliResult({ path: yield* fs.realPath(file) });
+      }).pipe(Effect.orDie);
+    const acquire = (maxBytes = 256 * 1024 * 1024) =>
+      acquireIotFeedbackLog({
+        stateDir,
+        inputsDirectory,
+        workers,
+        maxBytes,
+        command: "fixture",
+        run,
+        bindingKey: "scope",
+        issueKey: "5",
+        feedbackId: "42",
+        bindings: '{"scope":{"profile":"operator","region":"cn","confirmedFeedbackIds":["42"]}}',
+      });
+    const cache = Effect.gen(function* () {
+      const root = path.join(stateDir, "issue-automation-assets", "feedback");
+      const [key] = yield* fs.readDirectory(root);
+      return path.join(root, key!);
+    });
+    return { fs, path, acquire, calls, cache, inputsDirectory };
+  });
+}
+
+it.effect(
+  "requires a verified task ID for name-only receipts, including legacy cached downloads",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, acquire, calls, cache, inputsDirectory } = yield* exportFixture({
+        taskName: "feedback.zip",
+      });
+      expect(yield* Effect.result(acquire())).toMatchObject({ _tag: "Failure" });
+      expect(calls.some((args) => args[0] === "exports")).toBe(false);
+      const dir = yield* cache;
+      const journal = path.join(dir, "export.json");
+      const old = {
+        name: "feedback.zip",
+        submitted: "2026-12-01 00:00:00",
+        downloadDirectory: "download-old123",
+      };
+      const staging = path.join(dir, old.downloadDirectory);
+      yield* fs.makeDirectory(staging);
+      yield* fs.writeFileString(path.join(staging, "wrong.zip"), "B");
+      for (const receipt of [old, { ...old, file: "wrong.zip" }]) {
+        yield* fs.writeFileString(journal, JSON.stringify(receipt));
+        expect(yield* Effect.result(acquire())).toMatchObject({ _tag: "Failure" });
+        expect(yield* fs.readDirectory(inputsDirectory)).toEqual([]);
+      }
+      yield* fs.writeFileString(
+        journal,
+        JSON.stringify({ ...old, file: "wrong.zip", taskId: "71" }),
+      );
+      expect(yield* fs.readFileString((yield* acquire()).path)).toBe("A");
+      expect(calls.filter((args) => args[1] === "log-export")).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("downloads the exact signed export beyond 400 newer tasks when a namesake arrives", () =>
+  Effect.gen(function* () {
+    const { fs, acquire, calls } = yield* exportFixture(
+      { taskId: 71 },
+      Array<string>(410).fill("other.zip"),
+    );
+    const result = yield* acquire();
+    expect(yield* fs.readFileString(result.path)).toBe("A");
+    expect(
+      calls.some((args) => args[1] === "list" && Number(args[args.indexOf("--page") + 1]) >= 3),
+    ).toBe(true);
+    const downloads = calls.filter((args) => args[1] === "download");
+    expect(downloads).toHaveLength(1);
+    expect(downloads[0]).toContain("--task-id");
+    expect(downloads[0]).not.toContain("--url");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "recovers a verified local file when the signed export is outside the name-filtered window",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, acquire, calls, cache } = yield* exportFixture(
+        { taskId: 71 },
+        Array<string>(205).fill("feedback.zip"),
+      );
+      const failure = yield* Effect.result(acquire());
+      const dir = yield* cache;
+      expect(failure).toMatchObject({
+        _tag: "Failure",
+        failure: { detail: expect.stringContaining(path.basename(dir)) },
+      });
+      expect(calls.some((args) => args.includes("--url"))).toBe(false);
+      yield* fs.writeFileString(path.join(dir, "verified.zip"), "verified");
+      yield* fs.writeFileString(
+        path.join(dir, "export.json"),
+        '{"taskId":"71","file":"verified.zip"}',
+      );
+      expect(yield* Effect.result(acquire())).toMatchObject({ _tag: "Failure" });
+      yield* fs.writeFileString(path.join(dir, "verified.zip"), "PKverified");
+      expect(yield* Effect.result(acquire(7))).toMatchObject({ _tag: "Failure" });
+      expect(yield* fs.readFileString((yield* acquire()).path)).toBe("PKverified");
+      expect(calls.filter((args) => args[1] === "log-export")).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("uses an intact URL from the exact row beyond the name-filtered download window", () =>
+  Effect.gen(function* () {
+    const { fs, acquire } = yield* exportFixture(
+      { task_id: "71" },
+      Array<string>(205).fill("feedback.zip"),
+      "https://cdn.example/71.zip",
+    );
+    expect(yield* fs.readFileString((yield* acquire()).path)).toBe("A");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("retains unidentifiable submissions for manual recovery without re-exporting", () =>
+  Effect.gen(function* () {
+    for (const submission of [
+      null,
+      { id: 42 },
+      { taskId: "***" },
+      { taskId: 2 ** 53 },
+      "https://cdn.example/42.zip?***",
+    ]) {
+      const { acquire, calls, cache, path } = yield* exportFixture(submission);
+      const first = yield* Effect.result(acquire());
+      expect(first).toMatchObject({
+        _tag: "Failure",
+        failure: { detail: expect.stringContaining(path.basename(yield* cache)) },
+      });
+      expect((yield* Effect.result(acquire()))._tag).toBe("Failure");
+      expect(calls.map((args) => args[1])).toEqual(["verify", "log-export"]);
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("bounds deep searches when the platform returns smaller pages", () =>
+  Effect.gen(function* () {
+    const { acquire, calls, cache, path } = yield* exportFixture(
+      { taskId: 71 },
+      Array<string>(51).fill("other.zip"),
+      undefined,
+      1,
+    );
+    const failure = yield* Effect.result(acquire());
+    expect(failure).toMatchObject({
+      _tag: "Failure",
+      failure: { detail: expect.stringContaining(path.basename(yield* cache)) },
+    });
+    expect(calls.filter((args) => args[1] === "list")).toHaveLength(50);
+    expect(calls.some((args) => args[1] === "download")).toBe(false);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect(
   "resumes the reserved export by task ID across attempts and reuses only the matching product log",
   () =>
@@ -51,6 +281,7 @@ it.effect(
             stdout = JSON.stringify({ result: { list: [{ id: 42, model, region }], total: 1 } });
           }
           if (operation === "feedback log-export") stdout = '{"result":{"taskId":99}}';
+          if (operation === "exports wait") stdout = '{"id":99}';
           if (operation.startsWith("exports "))
             expect(args.slice(args.indexOf("--task-id"), args.indexOf("--task-id") + 2)).toEqual([
               "--task-id",
@@ -171,6 +402,7 @@ it.effect(
             yield* Deferred.succeed(entered, undefined);
             return yield* Effect.never;
           }
+          if (op === "exports wait") result = { id: 10 };
           if (op === "exports download") {
             const path = args.at(-1)! + "/log.txt";
             yield* fs.writeFileString(path, "test").pipe(Effect.orDie);

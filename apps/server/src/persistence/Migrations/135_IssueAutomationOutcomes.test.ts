@@ -1,19 +1,82 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as Migrator from "effect/sql/Migrator";
+import original135 from "../testkit/originalIssueAutomationOutcomes.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import { runMigrations } from "../Migrations.ts";
 import correctOutcomes from "./135_IssueAutomationOutcomes.ts";
 
 const memory = NodeSqliteClient.layer({ filename: ":memory:" });
 describe("Issue automation outcome migrations", () => {
-  it.effect(
-    "recovers primary message nodes after 137 without promoting asynchronous or delegated replies",
-    () =>
+  it.effect.each([135, 139] as const)(
+    "repairs reports on databases upgraded from original migration %s",
+    (version) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations({ toMigrationInclusive: 137 });
+        yield* runMigrations({ toMigrationInclusive: 134 });
+        for (const id of ["child-only", "edited", "primary", "synced"]) {
+          yield* sql`INSERT INTO issue_automation_tasks
+          (task_id,connector_id,platform,scope_id,scope_name,issue_key,display_key,issue_title,issue_url,
+          issue_status,trigger_kind,action_mode,stage,primary_thread_id,primary_run_id,assigned_model_label,last_error,created_at,updated_at)
+          VALUES(${id},'tracker','zentao','7','Seven','4','#4','Bug','https://example.test','active','manual','auto_resolve',
+          'failed',${id},${id},'custom','runModelTurn: 模型执行超时（超过 25 分钟）','2026-12-01','2026-12-02')`;
+          const root = "root:" + id;
+          yield* sql`INSERT INTO orchestration_v2_projection_runs
+          (run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
+          VALUES(${id},${id},1,'custom','completed','2026-12-01','2026-12-02',json_object('rootNodeId',${root}))`;
+          for (const [ordinal, kind] of ["primary", "child"].entries()) {
+            if (kind === "primary" && id === "child-only") continue;
+            const node = id + ":" + kind;
+            yield* sql`INSERT INTO orchestration_v2_projection_nodes
+            (node_id,thread_id,run_id,parent_node_id,root_node_id,kind,status,payload_json)
+            VALUES(${node},${id},${id},${kind === "child" ? "delegated" : root},${root},'assistant_message','completed','{}')`;
+            yield* sql`INSERT INTO orchestration_v2_projection_messages
+            (message_id,thread_id,run_id,node_id,role,streaming,created_at,updated_at,payload_json)
+            VALUES(${node},${id},${id},${node},'assistant',0,'2026-12-01','2026-12-02',json_object('text',${kind}))`;
+            yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id,thread_id,run_id,node_id,ordinal,type,status,updated_at,payload_json)
+            VALUES(${node},${id},${id},${node},${ordinal + 1},'assistant_message','completed','2026-12-02',
+            json_object('phase',${kind === "child" ? "final_answer" : null},'nativeItemRef',json_object('driver','muse'),'messageId',${node}))`;
+          }
+        }
+        yield* Migrator.make({})({
+          loader: Migrator.fromRecord({ "135_IssueAutomationOutcomes": original135 }),
+        });
+        assert.deepEqual(yield* sql`SELECT DISTINCT diagnosis_report FROM issue_automation_tasks`, [
+          { diagnosis_report: "child" },
+        ]);
+        yield* sql`UPDATE issue_automation_tasks SET updated_at='2026-12-03', diagnosis_report='edited by user' WHERE task_id='edited'`;
+        yield* sql`UPDATE issue_automation_tasks SET comment_synced_at='2026-12-03' WHERE task_id='synced'`;
+        if (version === 139) {
+          yield* runMigrations({ toMigrationInclusive: 139 });
+          assert.deepEqual(
+            yield* sql`SELECT diagnosis_report FROM issue_automation_tasks WHERE task_id='primary'`,
+            [{ diagnosis_report: "child" }],
+          );
+        }
+        yield* runMigrations();
+        assert.deepEqual(
+          yield* sql`SELECT task_id, diagnosis_report FROM issue_automation_tasks ORDER BY task_id`,
+          [
+            { task_id: "child-only", diagnosis_report: null },
+            { task_id: "edited", diagnosis_report: "edited by user" },
+            { task_id: "primary", diagnosis_report: "primary" },
+            { task_id: "synced", diagnosis_report: "child" },
+          ],
+        );
+        assert.deepEqual(yield* runMigrations(), []);
+      }).pipe(Effect.provide(memory)),
+  );
+  it.effect.each([137, 139] as const)(
+    "recovers primary message nodes after %s without promoting asynchronous or delegated replies",
+    (version) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: version });
         for (const id of [
+          "muse",
+          "opencode",
           "timed-out",
           "async",
           "corrected",
@@ -54,16 +117,18 @@ describe("Issue automation outcome migrations", () => {
             (turn_item_id,thread_id,run_id,node_id,ordinal,type,status,updated_at,payload_json)
             VALUES(${key},${id},${id},${node},${ordinal + 1},'assistant_message','completed','2026-12-02',
             json_object('phase',${kind === "child" ? "final_answer" : null},
-              'nativeItemRef',json_object('driver','codex'),'delivery',${kind === "question" ? "async" : null},'messageId',${key}))`;
+              'nativeItemRef',json_object('driver',${id === "muse" || id === "opencode" ? id : "codex"}),'delivery',${kind === "question" ? "async" : null},'messageId',${key}))`;
           }
         }
-        yield* runMigrations({ toMigrationInclusive: 138 });
+        yield* runMigrations({ toMigrationInclusive: version === 137 ? 138 : 140 });
         assert.deepEqual(
           yield* sql`SELECT task_id,stage,diagnosis_report FROM issue_automation_tasks ORDER BY task_id`,
           [
             { task_id: "async", stage: "failed", diagnosis_report: null },
             { task_id: "corrected", stage: "needs_human", diagnosis_report: "primary" },
             { task_id: "edited", stage: "needs_human", diagnosis_report: "question" },
+            { task_id: "muse", stage: "needs_human", diagnosis_report: "primary" },
+            { task_id: "opencode", stage: "needs_human", diagnosis_report: "primary" },
             { task_id: "timed-out", stage: "needs_human", diagnosis_report: "primary" },
             { task_id: "unlinked-child", stage: "needs_human", diagnosis_report: "primary" },
             { task_id: "unlinked-main", stage: "failed", diagnosis_report: null },

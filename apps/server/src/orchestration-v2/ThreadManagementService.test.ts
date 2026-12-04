@@ -508,6 +508,119 @@ it.effect(
     }),
 );
 
+it.effect("waitForThread follows the native command wake that belongs to the task", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:native-wake");
+    const threadId = ThreadId.make("thread:native-wake");
+    const run = (id: string, ordinal: number, status: OrchestrationV2Run["status"]) =>
+      ({
+        id: RunId.make(id),
+        ordinal,
+        status,
+        userMessageId: MessageId.make("message:" + id),
+        startedAt: DateTime.makeUnsafe(ordinal * 1000),
+        completedAt: status === "running" ? null : DateTime.makeUnsafe(ordinal * 1000 + 1),
+      }) as OrchestrationV2Run;
+    const source = run("source", 1, "completed");
+    const unrelated = run("unrelated", 2, "running");
+    const wake = run("command-wake", 3, "running");
+    const otherWake = run("unrelated-wake", 4, "running");
+    const cancelled = { ...run("cancelled-wake", 5, "cancelled"), startedAt: null };
+    const rows = [source, unrelated, wake, otherWake, cancelled];
+    const notification = (owner: typeof source, delivery: typeof source) => ({
+      id: delivery.userMessageId,
+      runId: delivery.id,
+      role: "user",
+      createdBy: "agent",
+      notification: {
+        source: { kind: "command" },
+        outcome: "completed",
+        summary: "Finished",
+        sourceRunIds: [owner.id],
+      },
+    });
+    const messages = [
+      notification(source, wake),
+      notification(unrelated, otherWake),
+      notification(wake, cancelled),
+    ];
+    const { sourceRunIds: _sourceRunIds, ...legacyNotice } = notification(
+      source,
+      wake,
+    ).notification;
+    const oldWake = { ...notification(source, wake), notification: legacyNotice };
+    const legacy = (runs: typeof rows) =>
+      ThreadManagementService.userInputProgress(
+        {
+          runs,
+          messages: [oldWake],
+          turnItems: [],
+          runtimeRequests: [],
+        } as unknown as OrchestrationV2ThreadProjection,
+        source,
+      );
+    expect(legacy([source, wake]).run.id).toBe(wake.id);
+    expect(legacy([source, unrelated, wake]).run.id).toBe(source.id);
+    const subscribed = yield* Deferred.make<void>();
+    const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+      Effect.provide(
+        ThreadManagementService.layer.pipe(
+          Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              getThreadEventSequence: () => Effect.succeed(0),
+              getLatestRunProgressAt: () => Effect.succeed(null),
+              streamStoredEventsFrom: (input) =>
+                input?.eventType === "run.updated"
+                  ? Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
+                      Stream.drain,
+                      Stream.concat(Stream.fromQueue(events)),
+                    )
+                  : Stream.never,
+              restartContinuationPending: () => Effect.succeed(false),
+              getThreadRecords: (_threadId, _sections, filter) =>
+                Effect.succeed({
+                  thread: { id: threadId, projectId, deletedAt: null },
+                  runs: rows,
+                  runtimeRequests: [],
+                  turnItems: [],
+                  subagents: [],
+                  providerThreads: [],
+                  messages: filter?.taskWakeMessagesOnly ? messages : [],
+                } as unknown as OrchestrationV2ThreadProjection),
+            }),
+          ),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(layerReceiptsTest),
+        ),
+      ),
+    );
+    const waiting = yield* service
+      .waitForThread({
+        projectId,
+        threadId,
+        runId: source.id,
+        timeoutMs: 1_000,
+        untilDelegatedWorkSettled: true,
+        onUserInputPending: () => Effect.void,
+      })
+      .pipe(Effect.forkChild);
+    yield* Effect.raceFirst(Deferred.await(subscribed), Fiber.await(waiting));
+    expect(waiting.pollUnsafe()).toBeUndefined();
+    const completed = run("command-wake", 3, "completed");
+    rows[2] = completed;
+    yield* Queue.offer(events, {
+      sequence: 1,
+      event: { type: "run.updated", threadId, payload: completed },
+    } as unknown as OrchestrationV2StoredEvent);
+    expect(yield* Fiber.join(waiting)).toMatchObject({
+      timedOut: false,
+      resultRun: { id: wake.id },
+    });
+  }),
+);
+
 it.effect.each(["thread", "pending", "claimed"] as const)(
   "waitForThread waits for delegated completion and selects its wake (%s)",
   (delivery) =>

@@ -626,6 +626,23 @@ it("confirms and syncs a repair from its diagnosis report", async () => {
     repairCommit: "repair",
     targetHead: "abc123def4567890",
   });
+  publish({
+    ...repair,
+    workspaceSync: {
+      ...repair.workspaceSync,
+      status: "committed",
+      repair: "published-repair",
+      confirmationHead: "approved-target",
+    },
+  });
+  await expect.element(page.getByText("main@approved-target")).toBeVisible();
+  await page.getByRole("button", { name: "Confirm repair", exact: true }).click();
+  expect(confirm).toHaveBeenLastCalledWith({
+    taskId: repair.id,
+    workspaceBranch: "main",
+    repairCommit: "published-repair",
+    targetHead: "approved-target",
+  });
   expect(writeBack).not.toHaveBeenCalled();
   await page.getByRole("button", { name: "Sync repair to ZenTao" }).click();
   const dialog = page.getByRole("dialog", { name: "Sync repair to ZenTao" });
@@ -723,6 +740,16 @@ it("filters historical runs before paging and keeps project choices across pages
       id: IssueAutomationTaskId.make(`visible-${index}`),
     })),
   });
+  await page.getByRole("button", { name: /^Runs/ }).click();
+  await expect.element(page.getByRole("button", { name: "All 1001", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect.element(page.getByText("Oldest pairing failure")).toBeVisible();
+  await page.getByRole("searchbox", { name: "Search automation runs" }).fill("pairing");
+  await expect.element(page.getByRole("button", { name: "All 1", exact: true })).toBeVisible();
+  expect(history).toHaveBeenCalledWith({ keyword: "pairing", page: { index: 0, stages: [] } });
+  await page.getByRole("combobox", { name: "Project scope" }).click();
+  await page.getByRole("option", { name: "Archive", exact: true }).click();
+  await expect.element(page.getByText("Oldest pairing failure")).toBeVisible();
   await page.getByRole("button", { name: "Analytics", exact: true }).click();
   await page.getByRole("button", { name: "All time", exact: true }).click();
   await expect.element(page.getByText(/Other metrics use the/)).toBeVisible();

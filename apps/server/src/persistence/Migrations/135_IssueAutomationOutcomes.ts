@@ -24,6 +24,7 @@ export default Effect.gen(function* () {
     WHERE r.completed_at IS NOT NULL AND r.status IN ('completed','failed','interrupted','cancelled')
       AND a.review_run_id IS NULL AND a.review_thread_id IS NULL AND a.repair_of_task_id IS NULL
       AND a.comment_synced_at IS NULL AND a.state_synced_at IS NULL
+      AND a.repair_confirmed_at IS NULL AND a.workspace_sync_json IS NULL
       AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs other
         WHERE other.thread_id = r.thread_id AND other.run_id <> r.run_id)
       AND ((a.stage = 'failed' AND a.diagnosis_report IS NULL AND a.last_error IN (
@@ -51,7 +52,7 @@ export default Effect.gen(function* () {
         ON m.message_id = json_extract(i.payload_json, '$.messageId') AND m.run_id = i.run_id
       WHERE i.status = 'completed' AND json_extract(i.payload_json, '$.streaming') IS NOT 1
         AND (json_extract(i.payload_json, '$.phase') = 'final_answer' OR (
-          coalesce(json_extract(i.payload_json, '$.nativeItemRef.driver'), ${row.provider}) IN ('codex','cursor','pi')
+          coalesce(json_extract(i.payload_json, '$.nativeItemRef.driver'), ${row.provider}) IN ('codex','cursor','pi','muse','opencode')
           AND ${row.status} = 'completed'
           AND json_extract(i.payload_json, '$.phase') IS NULL
           AND NOT EXISTS (SELECT 1 FROM main_items later WHERE later.ordinal > i.ordinal)
