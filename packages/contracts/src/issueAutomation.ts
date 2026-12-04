@@ -344,13 +344,30 @@ export const IssueAutomationRemoteIssueDetail = Schema.Struct({
 });
 export type IssueAutomationRemoteIssueDetail = typeof IssueAutomationRemoteIssueDetail.Type;
 
+export const ISSUE_AUTOMATION_HISTORY_PAGE_SIZE = 50;
 export const IssueAutomationFirstPassInput = Schema.Struct({
+  historyPage: Schema.optionalKey(
+    Schema.Struct({
+      index: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10000000 })),
+      stages: Schema.Array(IssueAutomationStage),
+    }),
+  ),
   instanceKey: Schema.optionalKey(Schema.String),
   connectorId: Schema.optionalKey(IssueAutomationConnectorId),
   scopeId: Schema.optionalKey(Schema.String),
   since: Schema.optionalKey(IsoDateTime),
 });
 export type IssueAutomationFirstPassInput = typeof IssueAutomationFirstPassInput.Type;
+
+export const IssueAutomationFirstPassResult = Schema.Struct({
+  total: Schema.Int,
+  completed: Schema.Int,
+  history: Schema.optionalKey(Schema.Array(IssueAutomationTask)),
+  stageCounts: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ stage: IssueAutomationStage, count: Schema.Int })),
+  ),
+});
+export type IssueAutomationFirstPassResult = typeof IssueAutomationFirstPassResult.Type;
 
 export const IssueAutomationStateSnapshot = Schema.Struct({
   supportsFirstPassQuery: Schema.optionalKey(Schema.Boolean),
@@ -517,6 +534,7 @@ export const IssueAutomationTriggerPollResult = Schema.Struct({
 export type IssueAutomationTriggerPollResult = typeof IssueAutomationTriggerPollResult.Type;
 
 export const IssueAutomationAnalyzeIssuesInput = Schema.Struct({
+  instanceKey: Schema.optionalKey(Schema.String),
   connectorId: IssueAutomationConnectorId,
   scopeId: TrimmedNonEmptyString,
   scopeName: Schema.String,

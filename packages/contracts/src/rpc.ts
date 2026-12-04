@@ -247,6 +247,7 @@ import {
   IssueAutomationListRemoteIssuesInput,
   IssueAutomationListRemoteIssuesResult,
   IssueAutomationFirstPassInput,
+  IssueAutomationFirstPassResult,
   IssueAutomationPauseStagesInput,
   IssueAutomationProfile,
   IssueAutomationRefreshScopesInput,
@@ -1722,7 +1723,7 @@ const IssueAutomationRpcError = Schema.Union([IssueAutomationError, EnvironmentA
 
 const WsIssueAutomationFirstPassRpc = Rpc.make(WS_METHODS.issueAutomationFirstPass, {
   payload: IssueAutomationFirstPassInput,
-  success: Schema.Struct({ total: Schema.Int, completed: Schema.Int }),
+  success: IssueAutomationFirstPassResult,
   error: IssueAutomationRpcError,
 });
 

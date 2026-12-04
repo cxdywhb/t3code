@@ -206,7 +206,7 @@ export interface ThreadManagementWaitInput {
   readonly untilOutput?: boolean;
   /** Use a run-scoped inactivity timeout and pause it while waiting for user input. */
   readonly onUserInputResumed?: () => Effect.Effect<void>;
-  readonly onUserInputPending?: () => Effect.Effect<void>;
+  readonly onUserInputPending?: (stillPending: Effect.Effect<boolean>) => Effect.Effect<void>;
 }
 
 export interface ThreadManagementWaitResult {
@@ -1349,7 +1349,19 @@ const make = Effect.gen(function* () {
           yield* input.onUserInputResumed();
         if (!pending && !progress.awaitingDispatch && current.settled)
           return settledResult(current);
-        if (pending && !wasPending) yield* input.onUserInputPending();
+        if (pending && !wasPending)
+          yield* input.onUserInputPending(
+            getProjectThreadRecords(input, ["runtimeRequests"]).pipe(
+              Effect.map(({ runtimeRequests }) =>
+                runtimeRequests.some(
+                  (q) =>
+                    q.status === "pending" &&
+                    progress.questions.some((question) => question.id === q.id),
+                ),
+              ),
+              Effect.orElseSucceed(() => false),
+            ),
+          );
         wasPending = pending || (wasPending && progress.awaitingDispatch);
 
         const wake = changes(

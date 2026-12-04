@@ -13,7 +13,10 @@ import {
   IssueAutomationStepLog,
   IssueAutomationTask,
   IssueAutomationTaskId,
+  ISSUE_AUTOMATION_HISTORY_PAGE_SIZE,
+  type IssueAutomationStage,
   type IssueAutomationFirstPassInput,
+  type IssueAutomationFirstPassResult,
   IssueAutomationExecution,
   IssueAutomationWorkspaceSync,
   ProjectId,
@@ -229,13 +232,14 @@ export class IssueAutomationRepository extends Context.Service<
     >;
     readonly firstPass: (
       input: IssueAutomationFirstPassInput,
-    ) => Effect.Effect<{ total: number; completed: number }, IssueAutomationRepositoryError>;
+    ) => Effect.Effect<IssueAutomationFirstPassResult, IssueAutomationRepositoryError>;
     readonly blocksPoll: (
       connectorId: IssueAutomationConnectorId,
       scopeId: string,
       issueKey: string,
       version: string | null,
       instanceKey: string,
+      issueUrl: string,
     ) => Effect.Effect<boolean, IssueAutomationRepositoryError>;
     readonly listIssueTasks: (
       connectorId: IssueAutomationConnectorId,
@@ -594,33 +598,57 @@ const make = Effect.gen(function* () {
       },
       Effect.mapError(toRepoError("latestTasksForIssues", "IssueAutomationTask")),
     );
-  const firstPass: IssueAutomationRepository["Service"]["firstPass"] = (input) =>
-    sql<{ total: number; completed: number }>`
-    SELECT count(*) AS total, count(*) FILTER (WHERE task.stage = 'completed') AS completed
-    FROM issue_automation_tasks task
-    WHERE task.stage IN ('completed','failed','needs_human','cancelled')
-      ${input.since ? sql`AND task.created_at >= ${input.since}` : sql``}
+  const firstPass: IssueAutomationRepository["Service"]["firstPass"] = Effect.fn(
+    "IssueAutomationRepository.firstPass",
+  )(
+    function* (input) {
+      const scope = sql`${input.since ? sql`AND task.created_at >= ${input.since}` : sql``}
       ${input.connectorId ? sql`AND task.connector_id = ${input.connectorId}` : sql``}
       ${input.instanceKey !== undefined ? sql`AND json_extract(task.execution_json,'$.instanceKey') = ${input.instanceKey}` : sql``}
-      ${input.scopeId ? sql`AND task.scope_id = ${input.scopeId}` : sql``}
-      AND NOT EXISTS (SELECT 1 FROM issue_automation_tasks earlier
+      ${input.scopeId ? sql`AND task.scope_id = ${input.scopeId}` : sql``}`;
+      const rows = yield* sql<{ stage: IssueAutomationStage; count: number; firsts: number }>`
+      SELECT task.stage, count(*) AS count, count(*) FILTER (
+        WHERE task.stage IN ('completed','failed','needs_human','cancelled') AND NOT EXISTS (SELECT 1 FROM issue_automation_tasks earlier
         WHERE earlier.connector_id = task.connector_id AND earlier.scope_id = task.scope_id AND earlier.issue_key = task.issue_key
           AND json_extract(earlier.execution_json,'$.instanceKey') IS json_extract(task.execution_json,'$.instanceKey')
           AND (earlier.created_at, earlier.task_id) < (task.created_at, task.task_id))
-    `.pipe(
-      Effect.map((rows) => rows[0]!),
-      Effect.mapError(toRepoError("firstPass", "IssueAutomationTask")),
-    );
+      ) AS firsts FROM issue_automation_tasks task WHERE 1=1
+      ${scope}
+      GROUP BY task.stage
+    `;
+      const page = input.historyPage;
+      const history = page
+        ? yield* sql<TaskRow>`
+      SELECT task.* FROM issue_automation_tasks task WHERE 1=1 ${scope}
+      ${page.stages.length ? sql`AND task.stage IN ${sql.in(page.stages)}` : sql``}
+      ORDER BY task.created_at DESC, task.task_id DESC LIMIT ${ISSUE_AUTOMATION_HISTORY_PAGE_SIZE}
+      OFFSET ${page.index * ISSUE_AUTOMATION_HISTORY_PAGE_SIZE}`.pipe(
+            Effect.flatMap((rows) => Effect.forEach(rows, rowToTask)),
+          )
+        : undefined;
+      return {
+        ...(history ? { history } : {}),
+        stageCounts: rows.map(({ stage, count }) => ({ stage, count })),
+        total: rows.reduce((sum, row) => sum + row.firsts, 0),
+        completed: rows.find((row) => row.stage === "completed")?.firsts ?? 0,
+      };
+    },
+    sql.withTransaction,
+    Effect.mapError(toRepoError("firstPass", "IssueAutomationTask")),
+  );
   const blocksPoll: IssueAutomationRepository["Service"]["blocksPoll"] = (
     connectorId,
     scopeId,
     issueKey,
     version,
     instanceKey,
+    issueUrl,
   ) =>
     sql`
     SELECT 1 FROM issue_automation_tasks WHERE connector_id = ${connectorId} AND scope_id = ${scopeId}
-      AND issue_key = ${issueKey} AND json_extract(execution_json,'$.instanceKey') = ${instanceKey}
+      AND issue_key = ${issueKey} AND (json_extract(execution_json,'$.instanceKey') = ${instanceKey}
+        OR (execution_json IS NULL AND (issue_url = ${issueUrl} OR EXISTS (SELECT 1 FROM issue_automation_connectors
+          WHERE connector_id = ${connectorId} AND binding_version = 0))))
       AND (stage NOT IN ('completed','needs_human','failed','cancelled')
         OR (stage = 'needs_human' AND (repair_of_task_id IS NOT NULL OR json_extract(workspace_sync_json,'$.status') = 'pending'
           OR json_extract(workspace_sync_json,'$.resolveAfterCommit') = 1))

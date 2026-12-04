@@ -74,6 +74,26 @@ it("counts same-number issues separately across instances, products and legacy h
     currentScopeId: first.scopeId,
     projectTitleById: new Map(),
   };
+  expect(
+    computeIssueAutomationAnalytics({
+      ...options,
+      scopeMode: "all",
+      firstPass: {
+        total: 1001,
+        completed: 1000,
+        stageCounts: [
+          { stage: "completed", count: 1000 },
+          { stage: "failed", count: 1 },
+        ],
+      },
+    }),
+  ).toMatchObject({
+    totalRunsCount: 1001,
+    completedCount: 1000,
+    failedCount: 1,
+    firstPassTotal: 1001,
+    activeCount: 0,
+  });
   expect(computeIssueAutomationAnalytics({ ...options, scopeMode: "all" })).toMatchObject({
     firstPassCompleted: 1,
     firstPassTotal: 2,

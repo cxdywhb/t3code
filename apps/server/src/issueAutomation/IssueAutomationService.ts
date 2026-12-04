@@ -1,3 +1,4 @@
+import * as UserInputAdmission from "../orchestration-v2/UserInputAdmission.ts";
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -26,6 +27,7 @@ import {
   type IssueAutomationDeleteProfileInput,
   type IssueAutomationGetRemoteIssueDetailInput,
   type IssueAutomationFirstPassInput,
+  type IssueAutomationFirstPassResult,
   type IssueAutomationListRemoteIssuesInput,
   type IssueAutomationListRemoteIssuesResult,
   type IssueAutomationMessageSummary,
@@ -123,6 +125,7 @@ import type {
 import * as PluginRegistry from "./plugin/PluginRegistry.ts";
 
 const MODEL_INACTIVITY_TIMEOUT_MS = 25 * 60 * 1000;
+const MISSING_FINAL_REPORT = "missingFinalReport";
 const MODEL_RUN_STOPPED = "modelRunStopped";
 const WAIT_FOR_MODEL_RESULT = "waitForModelResult";
 const encodeConflictPaths = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -358,6 +361,51 @@ type TaskContinuation =
   | { readonly kind: "repair"; readonly diagnosisReport: string }
   | { readonly kind: "resume" };
 
+export function finalDiagnosisText(
+  projection: Pick<OrchestrationV2ThreadProjection, "turnItems" | "messages">,
+  run: OrchestrationV2ThreadProjection["runs"][number],
+) {
+  const items = projection.turnItems
+    .filter(
+      (item) =>
+        item.type === "assistant_message" &&
+        item.runId === run.id &&
+        item.nodeId === run.rootNodeId,
+    )
+    .toSorted((left, right) => right.ordinal - left.ordinal);
+  const messages = projection.messages.filter(
+    (message) => message.runId === run.id && message.role === "assistant",
+  );
+  for (const item of items) {
+    if (
+      item.type !== "assistant_message" ||
+      item.status !== "completed" ||
+      item.streaming ||
+      item.delivery === "async"
+    )
+      continue;
+    const message = messages.find((m) => m.id === item.messageId);
+    if (!message || message.streaming || !message.text.trim()) continue;
+    if (item.phase === "final_answer") return message.text.trim();
+    if (
+      run.providerInstanceId === "codex" &&
+      !item.phase &&
+      item === items[0] &&
+      !messages.some(
+        (m) =>
+          m.id !== message.id &&
+          DateTime.toEpochMillis(m.createdAt) >= DateTime.toEpochMillis(message.createdAt) &&
+          !projection.turnItems.some(
+            (link) =>
+              link.type === "assistant_message" && link.messageId === m.id && link.runId === run.id,
+          ),
+      )
+    )
+      return message.text.trim();
+  }
+  return null;
+}
+
 function hasRunBackgroundWork(projection: OrchestrationV2ThreadProjection, runId: RunId): boolean {
   return (
     projection.providerThreads.some((thread) =>
@@ -401,7 +449,7 @@ export class IssueAutomationService extends Context.Service<
   {
     readonly firstPass: (
       input: IssueAutomationFirstPassInput,
-    ) => Effect.Effect<{ total: number; completed: number }, IssueAutomationError>;
+    ) => Effect.Effect<IssueAutomationFirstPassResult, IssueAutomationError>;
     readonly getState: Effect.Effect<IssueAutomationStateSnapshot, IssueAutomationError>;
     readonly subscribe: Stream.Stream<IssueAutomationStateSnapshot, IssueAutomationError>;
     readonly startConnectorAuth: (
@@ -461,6 +509,7 @@ export class IssueAutomationService extends Context.Service<
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
+  const admission = yield* UserInputAdmission.UserInputAdmission;
   const repo = yield* IssueAutomationRepository.IssueAutomationRepository;
   const plugins = yield* PluginRegistry.IssuePlatformPluginRegistry;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
@@ -897,7 +946,7 @@ const make = Effect.gen(function* () {
       readonly summary: IssueAutomationMessageSummary;
       readonly existingThreadId?: ThreadId | undefined;
       readonly automaticDiagnosisId?: IssueAutomationTaskId | undefined;
-      readonly onUserInputPending: () => Effect.Effect<void>;
+      readonly onUserInputPending: (notify?: boolean) => Effect.Effect<void>;
       readonly onResume?: (() => Effect.Effect<void>) | undefined;
       readonly onIdle?: (() => Effect.Effect<void, IssueAutomationError>) | undefined;
       readonly onStarted: (
@@ -986,31 +1035,86 @@ const make = Effect.gen(function* () {
       readonly threadId: ThreadId;
       readonly runId: RunId;
       readonly messageId?: MessageId;
-      readonly onUserInputPending: () => Effect.Effect<void>;
+      readonly onUserInputPending: (notify?: boolean) => Effect.Effect<void>;
       readonly onResume?: (() => Effect.Effect<void>) | undefined;
       readonly onIdle?: (() => Effect.Effect<void, IssueAutomationError>) | undefined;
     }) {
       const { threadId, runId } = input;
-      const wait = threadManagement.waitForThread({
-        projectId: input.projectId,
-        threadId,
-        runId,
-        timeoutMs: MODEL_INACTIVITY_TIMEOUT_MS,
-        onUserInputPending: input.onUserInputPending,
-        ...(input.onResume ? { onUserInputResumed: input.onResume } : {}),
-        untilDelegatedWorkSettled: true,
+      let parked = false;
+      const waitForResult = Effect.gen(function* () {
+        const resume = input.onResume;
+        if (resume)
+          yield* admission.register(threadId, (id) =>
+            Effect.gen(function* () {
+              if (!parked) return;
+              const p = yield* threadManagement.getThreadProjection(threadId);
+              const source = p.runs.find((run) => run.id === runId);
+              if (
+                source &&
+                ThreadManagementService.userInputProgress(p, source).questions.some(
+                  (q) => q.id === id && q.status === "pending",
+                )
+              ) {
+                yield* resume();
+                parked = false;
+                // A rejected answer leaves the original question open.
+                return Effect.suspend(() => {
+                  parked = true;
+                  return input.onUserInputPending(false);
+                });
+              }
+            }),
+          );
+        const wait = threadManagement.waitForThread({
+          projectId: input.projectId,
+          threadId,
+          runId,
+          timeoutMs: MODEL_INACTIVITY_TIMEOUT_MS,
+          onUserInputPending: (stillPending) =>
+            admission.withLock(
+              threadId,
+              Effect.gen(function* () {
+                // A reply can win the lock between the waiter's projection read and releasing capacity.
+                if (!(yield* stillPending)) return;
+                parked = true;
+                yield* input.onUserInputPending();
+              }),
+            ),
+          ...(resume
+            ? {
+                onUserInputResumed: () =>
+                  admission.withLock(
+                    threadId,
+                    resume().pipe(
+                      Effect.andThen(
+                        Effect.sync(() => {
+                          parked = false;
+                        }),
+                      ),
+                    ),
+                  ),
+              }
+            : {}),
+          untilDelegatedWorkSettled: true,
+        });
+        let waited = yield* wait;
+        const idle = input.onIdle;
+        if (waited.timedOut && waited.run !== null && idle) {
+          yield* admission.withLock(
+            threadId,
+            Effect.suspend(() => {
+              parked = true;
+              return idle();
+            }),
+          );
+          do {
+            waited = yield* wait;
+          } while (waited.timedOut && waited.run !== null);
+          if (resume) yield* admission.withLock(threadId, resume());
+        }
+        return waited;
       });
-
-      // A quiet provider can still return its report. Keep the original run and pipeline alive.
-      let waited = yield* wait;
-      if (waited.timedOut && waited.run !== null && input.onIdle) {
-        yield* input.onIdle();
-        do {
-          waited = yield* wait;
-        } while (waited.timedOut && waited.run !== null);
-        if (input.onResume) yield* input.onResume();
-      }
-
+      const waited = yield* Effect.scoped(waitForResult);
       const projection = yield* threadManagement.getThreadProjection(threadId);
       const source = projection.runs.find((run) => run.id === runId);
       const progress = source
@@ -1029,11 +1133,6 @@ const make = Effect.gen(function* () {
             taskRunIds.has(resultMessage.delegatedCompletion.parentRunId)))
           ? result
           : (progress?.run ?? (waited.run?.id === runId ? waited.run : undefined));
-      const assistantMessages = projection.messages.filter(
-        (m) => m.runId === terminalRun?.id && m.role === "assistant" && m.text.trim().length > 0,
-      );
-      const latestText = assistantMessages.at(-1)?.text.trim() ?? "";
-
       const providerFailure = latestRootProviderFailure(terminalRun ?? null, projection.turnItems);
       if (waited.timedOut) {
         const timeout = `连续 ${MODEL_INACTIVITY_TIMEOUT_MS / 60_000} 分钟未检测到任务进展`;
@@ -1055,11 +1154,17 @@ const make = Effect.gen(function* () {
             providerFailure?.message ?? `模型会话以状态 ${terminalRun?.status ?? "unknown"} 结束`,
         });
       }
+      const reportText = finalDiagnosisText(projection, terminalRun);
+      if (!reportText)
+        return yield* new IssueAutomationError({
+          operation: MISSING_FINAL_REPORT,
+          detail: "模型轮次已结束，但没有可核实的最终报告，请检查关联会话。",
+        });
       return {
         threadId,
         worktreePath: projection.thread.worktreePath,
         branch: projection.thread.branch,
-        reportText: latestText || "（模型已完成运行，请点击关联会话查看详细操作记录）",
+        reportText,
         hasConfirmedChanges: projection.checkpoints.some(
           (checkpoint) =>
             (checkpoint.runId === terminalRun.id ||
@@ -1328,7 +1433,7 @@ const make = Effect.gen(function* () {
       initial: IssueAutomationWorkspaceSync,
       confirmed: boolean,
       tracking?: {
-        readonly onUserInputPending: () => Effect.Effect<void>;
+        readonly onUserInputPending: (notify?: boolean) => Effect.Effect<void>;
         onIdle: () => Effect.Effect<void, IssueAutomationError>;
         onResume: () => Effect.Effect<void>;
       },
@@ -1539,8 +1644,10 @@ const make = Effect.gen(function* () {
     );
 
     let current = initialTask;
-    const onUserInputPending = () =>
-      releasePermits.pipe(Effect.andThen(notifyTask(current, false, true)));
+    const onUserInputPending = (notify = true) =>
+      notify
+        ? releasePermits.pipe(Effect.andThen(notifyTask(current, false, true)))
+        : releasePermits;
     let permits: Scope.Closeable | undefined;
     const releasePermits = Effect.suspend(() => {
       const held = permits;
@@ -1549,9 +1656,13 @@ const make = Effect.gen(function* () {
     });
     const acquirePermits = Effect.gen(function* () {
       if (permits) return;
-      permits = yield* Scope.make();
-      yield* profileSem.takeScoped(1).pipe(Scope.provide(permits));
-      yield* globalSemaphore.takeScoped(1).pipe(Scope.provide(permits));
+      const scope = yield* Scope.make();
+      yield* profileSem.takeScoped(1).pipe(
+        Effect.andThen(globalSemaphore.takeScoped(1)),
+        Scope.provide(scope),
+        Effect.onInterrupt(() => Scope.close(scope, Exit.succeed(undefined))),
+      );
+      permits = scope;
     });
     const onResume = () => acquirePermits;
     const onIdle = () =>
@@ -1593,7 +1704,18 @@ const make = Effect.gen(function* () {
                 onUserInputPending,
                 onIdle,
                 onResume,
-              });
+              }).pipe(
+                Effect.catchIf(
+                  (e) => isIssueAutomationError(e) && e.operation === MISSING_FINAL_REPORT,
+                  () => Effect.succeed(null),
+                ),
+              );
+              if (!result)
+                return yield* updateTaskState(
+                  current,
+                  { stage: "needs_human" },
+                  { message: "模型轮次已结束，但没有可核实的最终报告，请检查关联会话。" },
+                );
               const connector = yield* getConnector(current.connectorId).pipe(
                 Effect.orElseSucceed(() => undefined),
               );
@@ -1806,6 +1928,7 @@ const make = Effect.gen(function* () {
             !(
               isIssueAutomationError(primaryOutcome.failure) &&
               (primaryOutcome.failure.operation === WAIT_FOR_MODEL_RESULT ||
+                primaryOutcome.failure.operation === MISSING_FINAL_REPORT ||
                 primaryOutcome.failure.operation === MODEL_RUN_STOPPED)
             )
           ) {
@@ -1857,11 +1980,16 @@ const make = Effect.gen(function* () {
           if (primaryOutcome._tag === "Failure") {
             if (
               isIssueAutomationError(primaryOutcome.failure) &&
-              primaryOutcome.failure.operation === MODEL_RUN_STOPPED
+              [MODEL_RUN_STOPPED, MISSING_FINAL_REPORT].includes(primaryOutcome.failure.operation)
             ) {
               return yield* updateTaskState(
                 current,
-                { stage: "cancelled" },
+                {
+                  stage:
+                    primaryOutcome.failure.operation === MODEL_RUN_STOPPED
+                      ? "cancelled"
+                      : "needs_human",
+                },
                 { message: primaryOutcome.failure.detail },
               );
             }
@@ -2327,6 +2455,7 @@ const make = Effect.gen(function* () {
           item.key,
           item.updatedAt,
           connectorInstanceKey(connector),
+          item.url,
         )
         .pipe(Effect.mapError(mapRepoErr("blocksPoll")));
       if (yield* blocked) {
@@ -3113,7 +3242,22 @@ const make = Effect.gen(function* () {
   const analyzeIssues: IssueAutomationService["Service"]["analyzeIssues"] = Effect.fn(
     "IssueAutomationService.analyzeIssues",
   )(function* (input, canWriteToSourceControl = true) {
-    const { connector } = yield* readConnectorCredentials(input.connectorId, input.scopeId);
+    const { connector } = yield* readConnectorCredentials(
+      input.connectorId,
+      input.scopeId,
+      undefined,
+      input.instanceKey,
+    );
+    if (
+      input.instanceKey === undefined &&
+      (connector.bindingVersion ?? 0) > 0 &&
+      !input.retryTaskId &&
+      !input.repairFromTaskId
+    )
+      return yield* new IssueAutomationError({
+        operation: "analyzeIssues",
+        detail: "平台实例已变更，请刷新缺陷列表后重试。",
+      });
     const sourceId = input.retryTaskId ?? input.repairFromTaskId;
     const previous =
       sourceId === undefined
@@ -3998,4 +4142,6 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(IssueAutomationService, make);
+export const layer = Layer.effect(IssueAutomationService, make).pipe(
+  Layer.provide(UserInputAdmission.layer),
+);

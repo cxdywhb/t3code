@@ -338,10 +338,57 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       "",
       "本次使用 skill：example-review",
     ].join("\n");
+    const finalItem = (runId: RunId, owner = threadId) => ({
+      id: TurnItemId.make(`final:${runId}`),
+      type: "assistant_message" as const,
+      threadId: owner,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed" as const,
+      title: null,
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+      phase: "final_answer" as const,
+      messageId: MessageId.make(`reply:${runId}`),
+      text: "",
+      streaming: false,
+    });
+    const reportRun = makeRun(newRunId, MessageId.make("question"), "completed");
+    const reportItem = finalItem(newRunId);
+    const answer = reply(newRunId, diagnosisReport);
+    for (const turnItems of [
+      [],
+      [{ ...reportItem, phase: "commentary" as const }],
+      [{ ...reportItem, delivery: "async" as const }],
+      [{ ...reportItem, nodeId: NodeId.make("child") }],
+    ]) {
+      expect(
+        IssueAutomationService.finalDiagnosisText({ turnItems, messages: [answer] }, reportRun),
+      ).toBeNull();
+    }
+    expect(
+      IssueAutomationService.finalDiagnosisText(
+        { turnItems: [reportItem], messages: [{ ...answer, streaming: true }] },
+        reportRun,
+      ),
+    ).toBeNull();
+    expect(
+      IssueAutomationService.finalDiagnosisText(
+        { turnItems: [reportItem], messages: [answer] },
+        reportRun,
+      ),
+    ).toBe(diagnosisReport);
     const projection = () => ({
       ...baseProjection,
       turnItems: failedModelRun
         ? [
+            finalItem(newRunId),
             {
               type: "error" as const,
               id: TurnItemId.make("capacity-error"),
@@ -366,7 +413,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
               },
             },
           ]
-        : [],
+        : [finalItem(newRunId)],
       thread: oldPermissions
         ? { ...baseProjection.thread, runtimeMode: "full-access" as const }
         : baseProjection.thread,
@@ -396,6 +443,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         worktreePath: "/repos/example-worktree",
         branch: repairBranch,
       },
+      turnItems: [finalItem(repairRunId, repairThreadId)],
       runs: [repairRun()],
       messages: [{ ...reply(repairRunId, repairReport), threadId: repairThreadId }],
       checkpoints: [
@@ -715,6 +763,15 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
             return Effect.succeed({
               ...baseProjection,
               thread: { ...baseProjection.thread, id },
+              turnItems: [
+                {
+                  ...finalItem(quiet.id, id),
+                  phase:
+                    quiet.id === "#quiet-progress-only"
+                      ? ("commentary" as const)
+                      : ("final_answer" as const),
+                },
+              ],
               runs: [quiet],
               messages: [{ ...reply(quiet.id, "Quiet final"), threadId: id }],
             });
@@ -779,7 +836,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
             const quiet = quietRuns.get(input.threadId);
             if (quiet) {
               if (quiet.id.startsWith("#quiet-ask-")) {
-                yield* input.onUserInputPending!();
+                yield* input.onUserInputPending!(Effect.succeed(true));
                 pendingInputs.add(quiet.id);
                 if (pendingInputs.size === 3) yield* Deferred.succeed(threeQuestions, undefined);
                 yield* Deferred.await(answerQuestions);
@@ -820,7 +877,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
                   timedOut: true,
                 };
               }
-              yield* input.onUserInputPending!();
+              yield* input.onUserInputPending!(Effect.succeed(true));
               yield* Deferred.succeed(repairWaiting, undefined);
               yield* Deferred.await(answerRepair);
               return { threadId: repairThreadId, run: repairRun(), timedOut: false };
@@ -1718,13 +1775,18 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         policy: { ...input.policy, autoWriteComment: false },
         feishuNotification: { enabled: true, webhook: Redacted.make(webhook) },
       });
-      const dispatch = (profileId: typeof waitingRule.id, issueKeys: string[]) =>
+      const dispatch = (
+        profileId: typeof waitingRule.id,
+        issueKeys: string[],
+        instanceKey?: string,
+      ) =>
         service.analyzeIssues({
           connectorId: connector.id,
           scopeId: scope.id,
           scopeName: scope.name,
           profileId,
           issueKeys,
+          ...(instanceKey ? { instanceKey } : {}),
         });
       const waiting = yield* dispatch(waitingRule.id, [
         "quiet-ask-1",
@@ -1737,6 +1799,21 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
 
       const instanceB = { ...connector, baseUrl: "https://b.example.test" };
       yield* repository.upsertConnector(instanceB, true);
+      for (const stale of [{}, { instanceKey: waiting.tasks[0]!.execution!.instanceKey }]) {
+        const rejected = yield* Effect.result(
+          service.analyzeIssues({
+            connectorId: connector.id,
+            scopeId: scope.id,
+            scopeName: scope.name,
+            issueKeys: ["stale"],
+            ...stale,
+          }),
+        );
+        expect(rejected).toMatchObject({
+          _tag: "Failure",
+          failure: { operation: "instanceKey" in stale ? "readConnector" : "analyzeIssues" },
+        });
+      }
       const saveB = { ...input, id: waitingRule.id, enabled: false };
       for (const stale of [saveB, { ...saveB, bindingVersion: 0 }])
         expect((yield* Effect.result(service.saveProfile(stale)))._tag).toBe("Failure");
@@ -1790,9 +1867,26 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       yield* Deferred.succeed(answerQuestions, undefined);
       yield* whenSettled(selected.id);
       expect(outbound.filter((post) => post.url === webhookB)).toHaveLength(0);
-      const currentTask = (yield* dispatch(waitingRule.id, ["quiet-current"])).tasks[0]!;
+      const currentTask = (yield* dispatch(
+        waitingRule.id,
+        ["quiet-current"],
+        (yield* service.getState).connectors[0]!.instanceKey,
+      )).tasks[0]!;
       yield* whenSettled(currentTask.id);
       expect(outbound.some((post) => post.url === webhookB)).toBe(true);
+      const beforeProgress = writeBacks.length;
+      const progressOnly = (yield* dispatch(
+        waitingRule.id,
+        ["quiet-progress-only"],
+        currentTask.execution!.instanceKey,
+      )).tasks[0]!;
+      const afterProgress = yield* whenSettled(progressOnly.id);
+      expect(afterProgress.tasks.find((task) => task.id === progressOnly.id)).toMatchObject({
+        stage: "needs_human",
+        diagnosisReport: null,
+        commentSyncedAt: null,
+      });
+      expect(writeBacks).toHaveLength(beforeProgress);
     }).pipe(Effect.provide(IssueAutomationService.layer.pipe(Layer.provideMerge(dependencies))));
   }),
 );

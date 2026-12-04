@@ -1,3 +1,4 @@
+import { ISSUE_AUTOMATION_HISTORY_PAGE_SIZE, IssueAutomationStage } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -243,6 +244,7 @@ export function IssueAutomationPage() {
 
   const projectTitleById = new Map(envProjects.map((p) => [p.id as string, p.title]));
 
+  const [historyPage, setHistoryPage] = useState(0);
   const [fromAnalytics, setFromAnalytics] = useState(false);
   const activeTab = prefs.activeTab;
   const setActiveTab = (next: WorkbenchTab) => {
@@ -291,6 +293,19 @@ export function IssueAutomationPage() {
           environmentId,
           input: {
             filter: {
+              ...(fromAnalytics && activeTab === "runs" && snapshot.tasks.length >= 1000
+                ? {
+                    historyPage: {
+                      index: historyPage,
+                      stages:
+                        runFilter === "all"
+                          ? []
+                          : runFilter === "active"
+                            ? IssueAutomationStage.literals.filter(isStageActive)
+                            : [runFilter],
+                    },
+                  }
+                : {}),
               ...(cutoff === null ? {} : { since: new Date(cutoff).toISOString() }),
               ...(analyticsScopeMode === "current" && activeConnector && effectiveScopeId
                 ? {
@@ -310,9 +325,7 @@ export function IssueAutomationPage() {
   const analyticsSummary = showAnalytics
     ? computeIssueAutomationAnalytics({
         tasks: snapshot.tasks,
-        firstPass: snapshot.supportsFirstPassQuery
-          ? (firstPass.data ?? { total: 0, completed: 0 })
-          : undefined,
+        firstPass: snapshot.supportsFirstPassQuery ? (firstPass.data ?? undefined) : undefined,
         nowMs,
         range: analyticsRange,
         scopeMode: analyticsScopeMode,
@@ -324,7 +337,9 @@ export function IssueAutomationPage() {
     : undefined;
 
   const runTasks =
-    fromAnalytics && analyticsSummary ? analyticsSummary.filteredTasks : snapshot.tasks;
+    fromAnalytics && analyticsSummary
+      ? (firstPass.data?.history ?? analyticsSummary.filteredTasks)
+      : snapshot.tasks;
   const taskGroups = groupIssueAutomationTasks(runTasks);
   const runProjects = new Map<
     string,
@@ -535,6 +550,7 @@ export function IssueAutomationPage() {
   };
 
   const handleSelectRunFilter = (nextFilter: RunStatusFilter) => {
+    setHistoryPage(0);
     setPrefs((prev) => ({ ...prev, runFilter: nextFilter }));
   };
 
@@ -580,7 +596,9 @@ export function IssueAutomationPage() {
     remoteIssuesQuery.data?.issues.find((issue) => issue.key === selectedIssueKey) ?? null;
   const activeTask: IssueAutomationTask | null =
     selectedTaskId !== null
-      ? (snapshot.tasks.find((t) => t.id === selectedTaskId) ?? null)
+      ? (runTasks.find((t) => t.id === selectedTaskId) ??
+        snapshot.tasks.find((t) => t.id === selectedTaskId) ??
+        null)
       : (snapshot.tasks.find((task) => task.id === selectedIssueSummary?.latestTaskId) ?? null);
   const inspectingRun = selectedTaskId !== null;
   const detailConnectorId = inspectingRun ? activeTask?.connectorId : activeConnector?.id;
@@ -795,6 +813,7 @@ export function IssueAutomationPage() {
       environmentId,
       input: {
         connectorId: activeConnector.id,
+        ...(activeConnector.instanceKey ? { instanceKey: activeConnector.instanceKey } : {}),
         scopeId: effectiveScopeId,
         scopeName: effectiveScopeName,
         issueKeys: [...keysToRun],
@@ -853,6 +872,7 @@ export function IssueAutomationPage() {
       environmentId,
       input: {
         connectorId: task.connectorId,
+        ...(task.execution ? { instanceKey: task.execution.instanceKey } : {}),
         scopeId: task.scopeId,
         scopeName: task.scopeName,
         issueKeys: [task.issueKey],
@@ -964,6 +984,17 @@ export function IssueAutomationPage() {
     completed: 0,
     failed: 0,
   };
+  const pagedHistory = fromAnalytics && firstPass.data?.history !== undefined;
+  if (pagedHistory && analyticsSummary)
+    Object.assign(groupCounts, {
+      all: analyticsSummary.totalRunsCount,
+      completed: analyticsSummary.completedCount,
+      active: analyticsSummary.activeCount,
+      cancelled: analyticsSummary.cancelledCount,
+      paused: analyticsSummary.pausedCount,
+      needs_human: analyticsSummary.needsHumanCount,
+      failed: analyticsSummary.failedCount,
+    });
   const query = runQuery.trim().toLowerCase();
   const visibleProjects = selectedProject
     ? [selectedProject]
@@ -976,8 +1007,10 @@ export function IssueAutomationPage() {
       groups: project.groups.flatMap(({ key, attempts }) => {
         const matching = attempts.filter((task) => {
           const filter = isStageActive(task.stage) ? "active" : task.stage;
-          groupCounts.all += 1;
-          groupCounts[filter] += 1;
+          if (!pagedHistory) {
+            groupCounts.all += 1;
+            groupCounts[filter] += 1;
+          }
           return (
             (runFilter === "all" || runFilter === filter) &&
             (!query ||
@@ -1155,7 +1188,11 @@ export function IssueAutomationPage() {
                   ) : (
                     <WorkflowIcon className="size-3.5" />
                   )}
-                  <T>Runs</T> ({runTasks.length})
+                  <T>Runs</T> (
+                  {fromAnalytics && analyticsSummary
+                    ? analyticsSummary.totalRunsCount
+                    : runTasks.length}
+                  )
                 </Toggle>
                 <Toggle value="analytics">
                   <BarChart3Icon className="size-3.5" />
@@ -1750,6 +1787,36 @@ export function IssueAutomationPage() {
                   </ToggleGroup>
 
                   <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+                    {pagedHistory &&
+                      (historyPage > 0 ||
+                        groupCounts[runFilter] > ISSUE_AUTOMATION_HISTORY_PAGE_SIZE) && (
+                        <>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={gt`Previous page`}
+                            disabled={historyPage === 0}
+                            onClick={() => setHistoryPage(historyPage - 1)}
+                          >
+                            <ChevronLeftIcon />
+                          </Button>
+                          <span>
+                            <T>Page</T> {historyPage + 1}
+                          </span>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={gt`Next page`}
+                            disabled={
+                              (historyPage + 1) * ISSUE_AUTOMATION_HISTORY_PAGE_SIZE >=
+                              groupCounts[runFilter]
+                            }
+                            onClick={() => setHistoryPage(historyPage + 1)}
+                          >
+                            <ChevronRightIcon />
+                          </Button>
+                        </>
+                      )}
                     {fromAnalytics && (
                       <Button size="xs" variant="ghost" onClick={() => setFromAnalytics(false)}>
                         <T>Clear analytics scope</T>
@@ -2084,6 +2151,7 @@ export function IssueAutomationPage() {
                   <IssueAutomationAnalyticsView
                     summary={analyticsSummary}
                     onJumpToRuns={(targetFilter) => {
+                      setHistoryPage(0);
                       setFromAnalytics(true);
                       setRunProjectKey("all");
                       setRunQuery("");

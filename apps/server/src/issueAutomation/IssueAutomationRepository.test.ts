@@ -1,3 +1,4 @@
+import { IssueAutomationConnectorId } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -17,23 +18,48 @@ it.effect("aggregates the original attempt beyond the 1,000-row snapshot", () =>
         CASE n WHEN 0 THEN 'completed' ELSE 'failed' END,'model',
         CASE n WHEN 0 THEN '2026-11-01T00:00:00.000Z' ELSE '2026-12-01T00:00:00.000Z' END,
         CASE n WHEN 0 THEN '2026-11-01T00:00:00.000Z' ELSE '2026-12-01T00:00:00.000Z' END FROM attempts`;
+    yield* sql`INSERT INTO issue_automation_connectors(connector_id,platform,name,base_url,status,updated_at)
+      VALUES ('tracker','zentao','Tracker','https://example.test','connected','2026-12-01')`;
+    const guard = (url = "https://b.example.test/4") =>
+      repo.blocksPoll(IssueAutomationConnectorId.make("tracker"), "7", "4", null, "B", url);
+    expect(yield* guard()).toBe(true);
+    yield* sql`UPDATE issue_automation_connectors SET binding_version=1`;
+    expect(yield* guard()).toBe(false);
+    expect(yield* guard("https://example.test")).toBe(true);
+    const completedPage = yield* repo.firstPass({
+      scopeId: "7",
+      historyPage: { index: 0, stages: ["completed"] },
+    });
+    expect(completedPage.history?.map((task) => task.id)).toEqual(["00000"]);
+    const lastFailedPage = yield* repo.firstPass({
+      scopeId: "7",
+      historyPage: { index: 20, stages: ["failed"] },
+    });
+    expect(lastFailedPage.history?.map((task) => task.id)).toEqual(["00001"]);
     const visible = yield* repo.listTasks();
     expect(visible.length).toBe(1000);
     expect(visible.every((task) => task.isRepeatAttempt)).toBe(true);
-    expect(yield* repo.firstPass({ scopeId: "7" })).toEqual({ total: 1, completed: 1 });
-    expect(yield* repo.firstPass({ since: "2026-12-01T00:00:00.000Z" })).toEqual({
+    expect(yield* repo.firstPass({ scopeId: "7" })).toMatchObject({
+      total: 1,
+      completed: 1,
+      stageCounts: [
+        { stage: "completed", count: 1 },
+        { stage: "failed", count: 1001 },
+      ],
+    });
+    expect(yield* repo.firstPass({ since: "2026-12-01T00:00:00.000Z" })).toMatchObject({
       total: 0,
       completed: 0,
     });
-    expect(yield* repo.firstPass({ scopeId: "8" })).toEqual({ total: 0, completed: 0 });
+    expect(yield* repo.firstPass({ scopeId: "8" })).toMatchObject({ total: 0, completed: 0 });
     yield* sql`UPDATE issue_automation_tasks SET execution_json = json_object('instanceKey',
       CASE WHEN task_id='00000' THEN 'A' ELSE 'B' END, 'autoWriteComment', json('false'),
       'reviewRequired', json('false'), 'requiresWorkspaceSync', json('false'))`;
     const firstB = (yield* repo.listTasks(1002)).find((task) => task.id === "00001");
     expect(firstB).toBeDefined();
     expect(firstB?.isRepeatAttempt).toBeUndefined();
-    expect(yield* repo.firstPass({ scopeId: "7" })).toEqual({ total: 2, completed: 1 });
-    expect(yield* repo.firstPass({ scopeId: "7", instanceKey: "B" })).toEqual({
+    expect(yield* repo.firstPass({ scopeId: "7" })).toMatchObject({ total: 2, completed: 1 });
+    expect(yield* repo.firstPass({ scopeId: "7", instanceKey: "B" })).toMatchObject({
       total: 1,
       completed: 0,
     });

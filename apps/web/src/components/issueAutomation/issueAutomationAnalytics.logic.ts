@@ -4,6 +4,7 @@ import {
   ModelSelection,
   ProviderInstanceId,
   type IssueAutomationStage,
+  type IssueAutomationFirstPassResult,
   type IssueAutomationTask,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -424,7 +425,7 @@ export function computeIssueAutomationAnalytics(input: {
   readonly currentConnectorId: string | null;
   readonly currentScopeId: string;
   readonly projectTitleById: ReadonlyMap<string, string>;
-  readonly firstPass?: { total: number; completed: number } | undefined;
+  readonly firstPass?: IssueAutomationFirstPassResult | undefined;
   readonly nowMs?: number;
 }): IssueAutomationAnalyticsSummary {
   const nowMs = input.nowMs ?? Date.now();
@@ -503,7 +504,24 @@ export function computeIssueAutomationAnalytics(input: {
 
   concludedDurations.sort((a, b) => a - b);
 
-  const totalRunsCount = filteredTasks.length;
+  const sampleConcluded = completedCount + needsHumanCount;
+  let totalRunsCount = filteredTasks.length;
+  if (input.firstPass?.stageCounts) {
+    const counts = new Map(input.firstPass.stageCounts.map(({ stage, count }) => [stage, count]));
+    completedCount = counts.get("completed") ?? 0;
+    needsHumanCount = counts.get("needs_human") ?? 0;
+    failedCount = counts.get("failed") ?? 0;
+    cancelledCount = counts.get("cancelled") ?? 0;
+    pausedCount = counts.get("paused") ?? 0;
+    totalRunsCount = input.firstPass.stageCounts.reduce((sum, row) => sum + row.count, 0);
+    activeCount =
+      totalRunsCount -
+      completedCount -
+      needsHumanCount -
+      failedCount -
+      cancelledCount -
+      pausedCount;
+  }
   const validRunsCount = totalRunsCount - cancelledCount;
   const concludedRunsCount = completedCount + needsHumanCount;
   // Select from the whole history first: a retry inside the window cannot become a first attempt.
@@ -597,15 +615,15 @@ export function computeIssueAutomationAnalytics(input: {
   const estimatedPersonDaysSaved = Math.round((estimatedHoursSaved / 8) * 10) / 10;
 
   const codeFixRate =
-    concludedRunsCount > 0 ? Math.round((codeFixCount / concludedRunsCount) * 1000) / 10 : null;
+    sampleConcluded > 0 ? Math.round((codeFixCount / sampleConcluded) * 1000) / 10 : null;
   const resolutionAdoptionRate =
     uniqueIssuesCount > 0 ? Math.round((resolvedIssueCount / uniqueIssuesCount) * 1000) / 10 : null;
   const unattendedRate =
-    totalRunsCount > 0 ? Math.round((unattendedCount / totalRunsCount) * 1000) / 10 : null;
-  const offHoursRate =
-    concludedRunsCount > 0
-      ? Math.round((offHoursConcludedCount / concludedRunsCount) * 1000) / 10
+    filteredTasks.length > 0
+      ? Math.round((unattendedCount / filteredTasks.length) * 1000) / 10
       : null;
+  const offHoursRate =
+    sampleConcluded > 0 ? Math.round((offHoursConcludedCount / sampleConcluded) * 1000) / 10 : null;
   const criticalSuccessRate =
     criticalUniqueCount > 0
       ? Math.round((criticalResolvedCount / criticalUniqueCount) * 1000) / 10
