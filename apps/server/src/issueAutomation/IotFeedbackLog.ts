@@ -12,6 +12,7 @@ import type * as Semaphore from "effect/Semaphore";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { IssueAutomationError } from "@t3tools/contracts";
 import * as ProcessRunner from "../processRunner.ts";
+import type { EvidenceSource } from "./IssueEvidence.ts";
 
 const binding = Schema.Struct({
   profile: Schema.NonEmptyString,
@@ -146,17 +147,32 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
       run: ProcessRunner.ProcessRunner["Service"]["run"];
       onWaiting?: (message: string) => Effect.Effect<void, IssueAutomationError>;
     } & (
-      | { inputsDirectory: string; verifyCopy?: never }
-      | { verifyCopy: string; inputsDirectory?: never }
+      | { inputsDirectory: string; retained?: never }
+      | { retained: Pick<EvidenceSource, "path" | "feedbackVerified">; inputsDirectory?: never }
     ),
   ) {
+    if (!/^\d+$/.test(input.feedbackId)) return yield* pending("待补证：反馈编号无效。");
+    if (!Number.isSafeInteger(input.maxBytes) || input.maxBytes <= 0)
+      return yield* pending("待补证：现场材料已达到本次任务的下载上限。");
+    const io = <T>(f: () => Promise<T>) =>
+      Effect.tryPromise({ try: f, catch: () => pending("待补证：无法读取或保存 IoT 导出记录。") });
+    const fileStat = async (file: string) => {
+      const stat = await NodeFSP.lstat(file);
+      if (!stat.isFile() || !stat.size || stat.size > Math.min(input.maxBytes, cliMaxBytes))
+        throw new Error();
+      return stat;
+    };
+    const retained = input.retained;
+    if (retained?.feedbackVerified)
+      return yield* io(async () => ({
+        path: retained.path,
+        size: (await fileStat(retained.path)).size,
+      }));
+
     const platform = yield* HostProcess.Platform;
     const bindings = decodeBindings(input.bindings);
     const config = bindings._tag === "Some" ? bindings.value[input.bindingKey] : undefined;
     if (!config) return yield* pending("待补证：当前产品尚未绑定本机 IoT 账号和 Region。");
-    if (!/^\d+$/.test(input.feedbackId)) return yield* pending("待补证：反馈编号无效。");
-    if (!Number.isSafeInteger(input.maxBytes) || input.maxBytes <= 0)
-      return yield* pending("待补证：现场材料已达到本次任务的下载上限。");
     const key = NodeCrypto.createHash("sha256")
       .update(
         [input.bindingKey, input.issueKey, input.feedbackId, config.profile, config.region].join(
@@ -175,8 +191,6 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
       operation: "waitingForFeedback",
       detail: "反馈日志仍在准备中。",
     });
-    const io = <T>(f: () => Promise<T>) =>
-      Effect.tryPromise({ try: f, catch: () => pending("待补证：无法读取或保存 IoT 导出记录。") });
     const save = (record: typeof feedbackExportReceipt.Type) =>
       io(async () => {
         const temp = journal + "." + NodeCrypto.randomUUID();
@@ -251,7 +265,7 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
     );
     yield* claim.pipe(
       Effect.catchIf(
-        (error) => error.operation === "feedbackLocked",
+        (error) => !retained && error.operation === "feedbackLocked",
         () =>
           Effect.gen(function* () {
             if (input.onWaiting)
@@ -290,7 +304,7 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
       config.confirmedFeedbackIds?.includes(input.feedbackId) ||
       (config.model !== undefined && verifiedModel === config.model);
     if (
-      input.verifyCopy !== undefined &&
+      retained &&
       (!verifiedBinding ||
         !previous?.file ||
         previous.name !== undefined ||
@@ -374,21 +388,18 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
         )
           throw new Error();
         const path = NodePath.join(sourceDir, file);
-        const stat = await NodeFSP.lstat(path);
-        if (!stat.isFile() || !stat.size || stat.size > Math.min(input.maxBytes, cliMaxBytes))
-          throw new Error();
+        const stat = await fileStat(path);
         if (sourceDir === dir && file.toLowerCase().endsWith(".zip")) {
           await using handle = await NodeFSP.open(path, "r");
           const prefix = Buffer.alloc(2);
           await handle.read(prefix, 0, prefix.length, 0);
           if (!prefix.equals(Buffer.from("PK"))) throw new Error();
         }
-        if (input.verifyCopy !== undefined) {
-          const retained = await NodeFSP.lstat(input.verifyCopy);
+        if (retained) {
+          const savedStat = await fileStat(retained.path);
           if (
-            !retained.isFile() ||
-            retained.size !== stat.size ||
-            (retained.dev === stat.dev && retained.ino === stat.ino)
+            savedStat.size !== stat.size ||
+            (savedStat.dev === stat.dev && savedStat.ino === stat.ino)
           )
             throw new Error();
           const digest = async (file: string) => {
@@ -397,9 +408,9 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
               hash.update(chunk);
             return hash.digest("hex");
           };
-          const [original, saved] = await Promise.all([digest(path), digest(input.verifyCopy)]);
+          const [original, saved] = await Promise.all([digest(path), digest(retained.path)]);
           if (original !== saved) throw new Error();
-          return { path: input.verifyCopy, size: retained.size };
+          return { path: retained.path, size: savedStat.size };
         }
         const dest = NodePath.join(
           input.inputsDirectory,
@@ -589,7 +600,7 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
     return evidence;
   },
   Effect.scoped,
-  (work, input) => input.workers.withPermits(1)(work),
+  (work, input) => (input.retained ? work : input.workers.withPermits(1)(work)),
   Effect.timeoutOrElse({
     duration: "10 minutes",
     orElse: () => Effect.fail(pending("待补证：IoT 导出等待超时，已保留回执，可稍后重试。")),

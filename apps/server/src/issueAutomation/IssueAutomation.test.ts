@@ -28,6 +28,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -678,13 +679,19 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
               issueKey.startsWith("quiet-") ||
                 issueKey === "2849" ||
                 autoResolveIssues.includes(issueKey) ||
-                (testRulePause && ["2851", "2852", "2856"].includes(issueKey))
+                (testRulePause && ["2851", "2852", "2856", "2857"].includes(issueKey))
                 ? {
                     ...detail,
                     key: issueKey,
                     displayKey: `#${issueKey}`,
                     status: "active",
                     moduleName: issueKey === "2856" ? "Routed module" : detail.moduleName,
+                    stepsMarkdown:
+                      issueKey === "2857"
+                        ? "米家反馈日志，反馈 ID 4120、反馈 ID 43"
+                        : issueKey === "2856"
+                          ? "米家反馈日志，反馈 ID 4120"
+                          : detail.stepsMarkdown,
                     statusLabel: "激活",
                     availableBuilds: [{ id: "7", name: "v1.2.0" }],
                   }
@@ -1538,6 +1545,24 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         });
       const replayTask = { ...ordinary, id: replayId, stage: "needs_human" as const };
       const replaySync = { branch: "main", base: "A", repair: "resolved" };
+      movedHead = "B";
+      yield* repository.upsertTask({
+        ...replayTask,
+        workspaceSync: {
+          ...replaySync,
+          status: "pending",
+          waitingOn: { head: movedHead, tree: "tree", approved: false },
+        },
+      });
+      yield* service.confirmRepair({ taskId: replayId, workspaceBranch: "main" });
+      expect(confirmedHeads.at(-1)).toBe("A");
+      expect(yield* repository.getTask(replayId)).toMatchObject({
+        stage: "needs_human",
+        workspaceSync: { confirmationHead: movedHead, status: "pending" },
+      });
+      yield* replay(movedHead, "resolved");
+      expect((yield* repository.getTask(replayId))?.stage).toBe("completed");
+      movedHead = undefined;
       yield* repository.upsertTask({
         ...replayTask,
         workspaceSync: {
@@ -1874,13 +1899,35 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       yield* service.setProfileEnabled({ profileId: rule.id, enabled: false });
       expect((yield* taskFor("2855")).stage).toBe("queued");
 
+      const fs = yield* FileSystem.FileSystem;
+      const retained = yield* fs.makeTempFileScoped();
+      yield* fs.writeFileString(retained, "incident");
+      const legacySource = { id: "feedback-4120", kind: "log" as const, path: retained };
+      const source = { ...legacySource, feedbackVerified: true as const };
+      const collected = {
+        at: queuedPollTask.createdAt,
+        stage: "routing" as const,
+        message: "已取得现场材料",
+      };
       const beforeLaunch = {
         ...queuedPollTask,
         id: IssueAutomationTaskId.make("paused-before-launch"),
         issueKey: "2856",
         stage: "paused" as const,
+        steps: [
+          ...queuedPollTask.steps,
+          { ...collected, evidenceSources: [source, { ...source, id: "feedback-99" }] },
+        ],
       };
       yield* repository.upsertTask(beforeLaunch);
+      const legacyId = IssueAutomationTaskId.make("paused-with-legacy-feedback");
+      yield* repository.upsertTask({
+        ...beforeLaunch,
+        id: legacyId,
+        steps: [{ ...collected, evidenceSources: [legacySource] }],
+      });
+      const addedId = IssueAutomationTaskId.make("paused-with-added-feedback");
+      yield* repository.upsertTask({ ...beforeLaunch, id: addedId, issueKey: "2857" });
       yield* service.saveProfile({
         ...input,
         id: pauseRule.id,
@@ -1891,10 +1938,26 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           moduleMappings: [{ pattern: "Routed module", projectId: routedProject.id }],
         },
       });
-      const rerouted = yield* whenSettled(beforeLaunch.id);
-      expect
-        .soft(rerouted.tasks.find((task) => task.id === beforeLaunch.id)?.targetProjectId)
-        .toBe(routedProject.id);
+      const rerouted = (yield* whenSettled(beforeLaunch.id)).tasks.find(
+        (task) => task.id === beforeLaunch.id,
+      );
+      expect(rerouted?.targetProjectId).toBe(routedProject.id);
+      expect(rerouted?.steps.findLast((step) => step.evidenceSources)?.evidenceSources).toEqual([
+        source,
+      ]);
+      for (const [taskId, message] of [
+        [legacyId, "旧任务的反馈日志"],
+        [addedId, "当前产品尚未绑定"],
+      ] as const) {
+        const task = yield* service.subscribe.pipe(
+          Stream.map((snapshot) => snapshot.tasks.find((row) => row.id === taskId)),
+          Stream.filter((task) => task?.completedAt != null),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        expect(task).toMatchObject({ stage: "needs_human", primaryThreadId: null });
+        expect(task?.steps.at(-1)?.message).toContain(message);
+      }
 
       const staleResumeId = IssueAutomationTaskId.make("stale-resuming");
       const pauseSentinelId = IssueAutomationTaskId.make("stale-paused");

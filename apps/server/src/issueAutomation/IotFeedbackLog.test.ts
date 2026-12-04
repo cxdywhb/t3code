@@ -104,14 +104,18 @@ function exportFixture(
     };
     const acquire = (maxBytes = 256 * 1024 * 1024) =>
       acquireIotFeedbackLog({ ...input, maxBytes, inputsDirectory });
-    const verify = (verifyCopy: string) =>
-      acquireIotFeedbackLog({ ...input, maxBytes: 1024, verifyCopy });
+    const verify = (path: string, feedbackVerified = false) =>
+      acquireIotFeedbackLog({
+        ...input,
+        maxBytes: 1024,
+        retained: feedbackVerified ? { path, feedbackVerified } : { path },
+      });
     const cache = Effect.gen(function* () {
       const root = path.join(stateDir, "issue-automation-assets", "feedback");
       const [key] = yield* fs.readDirectory(root);
       return path.join(root, key!);
     });
-    return { fs, path, acquire, verify, calls, cache, inputsDirectory };
+    return { fs, path, acquire, verify, calls, cache, inputsDirectory, workers };
   });
 }
 
@@ -152,10 +156,17 @@ it.effect(
   "verifies retained task bytes only against an identified export without contacting the platform",
   () =>
     Effect.gen(function* () {
-      const { fs, path, acquire, verify, calls, cache } = yield* exportFixture({ taskId: 71 });
+      const { fs, path, acquire, verify, calls, cache, workers } = yield* exportFixture({
+        taskId: 71,
+      });
       const saved = yield* acquire();
       const requests = calls.length;
+      yield* workers.takeScoped(1);
       expect(yield* verify(saved.path)).toEqual(saved);
+      const claimed = (yield* cache) + ".lock";
+      yield* fs.makeDirectory(claimed);
+      expect((yield* Effect.result(verify(saved.path)))._tag).toBe("Failure");
+      yield* fs.remove(claimed);
       yield* fs.writeFileString(saved.path, "B");
       expect((yield* Effect.result(verify(saved.path)))._tag).toBe("Failure");
       yield* fs.writeFileString(saved.path, "A");
@@ -165,6 +176,9 @@ it.effect(
       expect((yield* Effect.result(verify(saved.path)))._tag).toBe("Failure");
       yield* fs.remove(journal);
       expect((yield* Effect.result(verify(saved.path)))._tag).toBe("Failure");
+      expect(yield* verify(saved.path, true)).toEqual(saved);
+      yield* fs.remove(saved.path);
+      expect((yield* Effect.result(verify(saved.path, true)))._tag).toBe("Failure");
       expect(calls).toHaveLength(requests);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

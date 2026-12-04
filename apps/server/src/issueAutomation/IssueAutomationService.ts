@@ -988,7 +988,7 @@ const make = Effect.gen(function* () {
         acquireIotFeedbackLog({
           ...feedbackInput(task),
           feedbackId: source.id.slice("feedback-".length),
-          verifyCopy: source.path,
+          retained: source,
           maxBytes: remaining,
         }),
       );
@@ -1046,16 +1046,19 @@ const make = Effect.gen(function* () {
     }
     if (request.feedback && !request.feedbackIds.length)
       return yield* missing("待补证：工单标注了平台反馈日志，请提供对应的反馈 ID。");
+    const saved = savedEvidence(task);
     for (const feedbackId of request.feedbackIds) {
       yield* onWaiting(`正在核验并收集反馈 ${feedbackId} 的日志。`);
+      const retained = saved.find(
+        (source) => source.kind === "log" && source.id === `feedback-${feedbackId}`,
+      );
       const { path, size } = yield* acquireIotFeedbackLog({
         ...feedbackInput(task),
         issueKey: detail.key,
         feedbackId,
-        inputsDirectory: directory,
+        ...(retained ? { retained } : { inputsDirectory: directory, onWaiting }),
         maxBytes: remaining,
-        onWaiting,
-      });
+      }).pipe(Effect.mapError((error) => (retained ? missing(uncertainFeedback) : error)));
       remaining -= size;
       sources.push({ id: `feedback-${feedbackId}`, kind: "log", path, feedbackVerified: true });
     }

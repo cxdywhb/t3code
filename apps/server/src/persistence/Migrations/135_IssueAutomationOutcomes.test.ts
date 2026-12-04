@@ -9,13 +9,27 @@ import correctOutcomes from "./135_IssueAutomationOutcomes.ts";
 
 const memory = NodeSqliteClient.layer({ filename: ":memory:" });
 describe("Issue automation outcome migrations", () => {
-  it.effect.each([135, 139] as const)(
+  it.effect.each([135, 139, 141] as const)(
     "repairs reports on databases upgraded from original migration %s",
     (version) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* runMigrations({ toMigrationInclusive: 134 });
-        for (const id of ["child-only", "edited", "primary", "synced"]) {
+        const failure = "原模型失败详情";
+        for (const [id, status, primary, secondary] of [
+          ["child-only", "completed", "missing", "child"],
+          ["edited", "completed", "unphased", "child"],
+          ["primary", "completed", "unphased", "child"],
+          ["synced", "completed", "unphased", "child"],
+          ["failed-child", "failed", "missing", "child"],
+          ["failed-primary", "failed", "final_answer", "async"],
+          ["failed-edited", "failed", "final_answer", "child"],
+          ["failed-unverified", "failed", "final_answer", "child"],
+          ["cancelled-async", "cancelled", "unphased", "async"],
+          ["cancelled-synced", "cancelled", "final_answer", "child"],
+          ["interrupted-primary", "interrupted", "final_answer", "child"],
+          ["interrupted-touched", "interrupted", "missing", "child"],
+        ] as const) {
           yield* sql`INSERT INTO issue_automation_tasks
           (task_id,connector_id,platform,scope_id,scope_name,issue_key,display_key,issue_title,issue_url,
           issue_status,trigger_kind,action_mode,stage,primary_thread_id,primary_run_id,assigned_model_label,last_error,created_at,updated_at)
@@ -24,9 +38,15 @@ describe("Issue automation outcome migrations", () => {
           const root = "root:" + id;
           yield* sql`INSERT INTO orchestration_v2_projection_runs
           (run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
-          VALUES(${id},${id},1,'custom','completed','2026-12-01','2026-12-02',json_object('rootNodeId',${root}))`;
-          for (const [ordinal, kind] of ["primary", "child"].entries()) {
-            if (kind === "primary" && id === "child-only") continue;
+          VALUES(${id},${id},1,'custom',${status},'2026-12-01','2026-12-02',json_object('rootNodeId',${root}))`;
+          if (status === "failed") {
+            yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+              (turn_item_id,thread_id,run_id,node_id,ordinal,type,status,updated_at,payload_json)
+              VALUES(${id + ":error"},${id},${id},${root},3,'error','failed','2026-12-02',
+                json_object('failure',json_object('message',${failure})))`;
+          }
+          for (const [ordinal, kind] of ["primary", secondary].entries()) {
+            if (kind === "primary" && primary === "missing") continue;
             const node = id + ":" + kind;
             yield* sql`INSERT INTO orchestration_v2_projection_nodes
             (node_id,thread_id,run_id,parent_node_id,root_node_id,kind,status,payload_json)
@@ -37,32 +57,50 @@ describe("Issue automation outcome migrations", () => {
             yield* sql`INSERT INTO orchestration_v2_projection_turn_items
             (turn_item_id,thread_id,run_id,node_id,ordinal,type,status,updated_at,payload_json)
             VALUES(${node},${id},${id},${node},${ordinal + 1},'assistant_message','completed','2026-12-02',
-            json_object('phase',${kind === "child" ? "final_answer" : null},'nativeItemRef',json_object('driver','muse'),'messageId',${node}))`;
+            json_object('phase',${kind !== "primary" || primary === "final_answer" ? "final_answer" : null},
+              'delivery',${kind === "async" ? "async" : null},'nativeItemRef',json_object('driver','muse'),'messageId',${node}))`;
           }
         }
+        yield* sql`UPDATE issue_automation_tasks SET steps_json='[{"evidenceSources":[{"id":"feedback-42"}]}]' WHERE task_id='failed-unverified'`;
         yield* Migrator.make({})({
           loader: Migrator.fromRecord({ "135_IssueAutomationOutcomes": original135 }),
         });
-        assert.deepEqual(yield* sql`SELECT DISTINCT diagnosis_report FROM issue_automation_tasks`, [
-          { diagnosis_report: "child" },
-        ]);
-        yield* sql`UPDATE issue_automation_tasks SET updated_at='2026-12-03', diagnosis_report='edited by user' WHERE task_id='edited'`;
-        yield* sql`UPDATE issue_automation_tasks SET comment_synced_at='2026-12-03' WHERE task_id='synced'`;
-        if (version === 139) {
-          yield* runMigrations({ toMigrationInclusive: 139 });
+        assert.deepEqual(
+          yield* sql`SELECT DISTINCT diagnosis_report FROM issue_automation_tasks ORDER BY diagnosis_report`,
+          [{ diagnosis_report: "async" }, { diagnosis_report: "child" }],
+        );
+        yield* sql`UPDATE issue_automation_tasks SET updated_at='2026-12-03', diagnosis_report='edited by user' WHERE task_id IN ('edited','failed-edited')`;
+        yield* sql`UPDATE issue_automation_tasks SET updated_at='2026-12-03' WHERE task_id='interrupted-touched'`;
+        yield* sql`UPDATE issue_automation_tasks SET comment_synced_at='2026-12-03' WHERE task_id IN ('synced','cancelled-synced')`;
+        if (version !== 135) {
+          yield* runMigrations({ toMigrationInclusive: version });
           assert.deepEqual(
-            yield* sql`SELECT diagnosis_report FROM issue_automation_tasks WHERE task_id='primary'`,
-            [{ diagnosis_report: "child" }],
+            yield* sql`SELECT diagnosis_report FROM issue_automation_tasks WHERE task_id='failed-primary'`,
+            [{ diagnosis_report: "async" }],
           );
         }
         yield* runMigrations();
+        const rows = yield* sql<{
+          task_id: string;
+          stage: string;
+          diagnosis_report: string | null;
+          last_error: string | null;
+        }>`SELECT task_id,stage,diagnosis_report,last_error FROM issue_automation_tasks ORDER BY task_id`;
         assert.deepEqual(
-          yield* sql`SELECT task_id, diagnosis_report FROM issue_automation_tasks ORDER BY task_id`,
+          rows.map((r) => [r.task_id, r.stage, r.diagnosis_report, r.last_error]),
           [
-            { task_id: "child-only", diagnosis_report: null },
-            { task_id: "edited", diagnosis_report: "edited by user" },
-            { task_id: "primary", diagnosis_report: "primary" },
-            { task_id: "synced", diagnosis_report: "child" },
+            ["cancelled-async", "cancelled", null, null],
+            ["cancelled-synced", "cancelled", "child", null],
+            ["child-only", "needs_human", null, null],
+            ["edited", "needs_human", "edited by user", null],
+            ["failed-child", "failed", null, failure],
+            ["failed-edited", "failed", "edited by user", failure],
+            ["failed-primary", "failed", "primary", failure],
+            ["failed-unverified", "failed", null, failure],
+            ["interrupted-primary", "cancelled", "primary", null],
+            ["interrupted-touched", "cancelled", "child", null],
+            ["primary", "needs_human", "primary", null],
+            ["synced", "needs_human", "child", null],
           ],
         );
         assert.deepEqual(yield* runMigrations(), []);

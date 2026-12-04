@@ -256,7 +256,7 @@ export const IssueAutomationWorkspaceSync = Schema.Struct({
 export type IssueAutomationWorkspaceSync = typeof IssueAutomationWorkspaceSync.Type;
 
 export function issueAutomationRepairTargetHead(sync: IssueAutomationWorkspaceSync) {
-  return sync.waitingOn?.head ?? sync.confirmationHead ?? sync.base;
+  return sync.waitingOn?.approved ? sync.waitingOn.head : (sync.confirmationHead ?? sync.base);
 }
 
 /** Durable execution record of an automated diagnosis/resolution run for one issue. */
