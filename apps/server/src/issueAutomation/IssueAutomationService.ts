@@ -1,7 +1,7 @@
 import * as UserInputAdmission from "../orchestration-v2/UserInputAdmission.ts";
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
-import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import * as NodePath from "node:path";
@@ -74,6 +74,7 @@ import {
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -114,6 +115,14 @@ import {
   type StoredOAuth,
 } from "./IssueAutomationMcp.ts";
 import * as IssueAutomationRepository from "./IssueAutomationRepository.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import { acquireIotFeedbackLog } from "./IotFeedbackLog.ts";
+import {
+  assessIssueEvidence,
+  evidenceRequest,
+  evidenceInstructions,
+  type EvidenceSource,
+} from "./IssueEvidence.ts";
 import { buildManualRepairPrompt } from "./ManualRepairPrompt.ts";
 import { resolveTargetRepositories } from "./MultiRepoRouter.ts";
 import type {
@@ -179,7 +188,7 @@ function buildDiagnosisPrompt(input: {
   readonly actionMode: IssueAutomationActionMode;
   readonly targetProject: OrchestrationProjectShell;
   readonly referenceProjects: ReadonlyArray<OrchestrationProjectShell>;
-  readonly downloadedImagePaths: ReadonlyArray<string>;
+  readonly evidence: string;
   readonly customInstructions: string | null;
 }): string {
   const modeGuidance =
@@ -205,15 +214,6 @@ function buildDiagnosisPrompt(input: {
               `- **${proj.title}**: \`${proj.workspaceRoot}\`（可跨目录只读查阅接口/公共定义）`,
           )
           .join("\n");
-
-  const imageLines =
-    input.downloadedImagePaths.length === 0
-      ? ""
-      : [
-          "",
-          "### 已自动下载的内网问题截图（请用读文件工具查看图片内容辅助诊断）",
-          ...input.downloadedImagePaths.map((p, idx) => `${String(idx + 1)}. \`${p}\``),
-        ].join("\n");
 
   const recentComments =
     input.detail.comments.length === 0
@@ -244,7 +244,7 @@ function buildDiagnosisPrompt(input: {
     "",
     "## 3. 问题重现步骤与详情",
     input.detail.stepsMarkdown || "（问题未填写详细重现步骤，请结合标题与代码库全局检索分析）",
-    imageLines,
+    input.evidence,
     "",
     "## 4. 历史处理动态与备注",
     recentComments,
@@ -271,15 +271,20 @@ function buildDiagnosisPrompt(input: {
 function buildCrossReviewPrompt(input: {
   readonly detail: PlatformIssueDetail;
   readonly diagnosisReport: string;
+  readonly base: string | null;
+  readonly sources: ReadonlyArray<EvidenceSource>;
 }): string {
   return [
     `# 异构大模型独立交叉审查：${input.detail.displayKey} - ${input.detail.title}`,
     "",
     "前序主力模型已在当前 Git Worktree 中完成了问题诊断与代码修复。请你作为独立审查模型执行以下检查：",
-    "1. 运行 `git status` 与 `git diff` 检查当前工作区的所有代码改动；",
+    "1. 检查目标修复相对起点的完整差异，包含隔离分支上已提交及未提交的改动。只审查，不修改工作区；",
+    "逐项回查现场材料的时间和事件、根因调用链、修前失败与修后通过的同一复现命令及正常路径。证据矛盾或无法复核时要求人工复核。",
     "2. 核对改动是否真正解决了下述原始问题，是否存在边界遗漏、回归风险、未通过的测试或多余改动；",
     "3. 先写简要审查意见，最后一行单独写【审查通过】或【需人工复核】，只选一个。",
     "",
+    ...(input.base ? [`修复起点：${input.base}`] : []),
+    ...input.sources.map((source) => `现场材料 ${source.id}：${source.path}`),
     "### 原始问题摘要",
     input.detail.stepsMarkdown || input.detail.title,
     "",
@@ -509,6 +514,16 @@ export class IssueAutomationService extends Context.Service<
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
+  const runner = yield* ProcessRunner.ProcessRunner;
+  const iotBindings = yield* Config.String("T3_ISSUE_IOT_BINDINGS").pipe(
+    Effect.orElseSucceed(() => "{}"),
+  );
+  const iotCommand = yield* Config.String("T3_ISSUE_IOT_CLI").pipe(
+    Effect.orElseSucceed(() => "iot-platform"),
+  );
+  const pilotProfile = yield* Config.String("T3_ISSUE_EVIDENCE_PILOT_PROFILE").pipe(
+    Effect.orElseSucceed(() => ""),
+  );
   const admission = yield* UserInputAdmission.UserInputAdmission;
   const repo = yield* IssueAutomationRepository.IssueAutomationRepository;
   const plugins = yield* PluginRegistry.IssuePlatformPluginRegistry;
@@ -653,6 +668,7 @@ const make = Effect.gen(function* () {
     scopeId?: string,
   ): PlatformCredentials => ({
     baseUrl: connector.baseUrl,
+    mcpUrl,
     withClient: (operation, run) =>
       withConnectorLock(
         connector.id,
@@ -816,6 +832,9 @@ const make = Effect.gen(function* () {
     task: IssueAutomationTask,
     patch: Partial<IssueAutomationTask>,
     stepMessage?: {
+      readonly evidenceSources?: NonNullable<
+        IssueAutomationTask["steps"][number]["evidenceSources"]
+      >;
       readonly stage?: IssueAutomationStage;
       readonly modelLabel?: string;
       readonly message: string;
@@ -869,6 +888,9 @@ const make = Effect.gen(function* () {
                   stage: stepMessage.stage ?? nextStage,
                   ...(stepMessage.modelLabel ? { modelLabel: stepMessage.modelLabel } : {}),
                   message: stepMessage.message,
+                  ...(stepMessage.evidenceSources
+                    ? { evidenceSources: stepMessage.evidenceSources }
+                    : {}),
                 },
               ]
             : (patch.steps ?? latest.steps),
@@ -914,26 +936,69 @@ const make = Effect.gen(function* () {
     if (toggled) yield* Queue.offer(reconcileWake, undefined);
   });
 
-  const downloadIssueImages = Effect.fn("IssueAutomationService.downloadIssueImages")(function* (
+  const collectEvidence = Effect.fn("IssueAutomationService.collectEvidence")(function* (
     plugin: IssuePlatformPlugin,
     credentials: PlatformCredentials,
-    taskId: IssueAutomationTaskId,
-    imageUrls: ReadonlyArray<string>,
+    task: IssueAutomationTask,
+    detail: PlatformIssueDetail,
+    onWaiting: (message: string) => Effect.Effect<void, IssueAutomationError>,
   ) {
-    if (!plugin.downloadAttachment || imageUrls.length === 0) return [] as string[];
-    const targetDir = NodePath.join(config.stateDir, "issue-automation-assets", taskId);
-    yield* Effect.sync(() => NodeFS.mkdirSync(targetDir, { recursive: true }));
-    const downloaded: string[] = [];
-    for (const [idx, url] of imageUrls.slice(0, 6).entries()) {
-      const assetResult = yield* Effect.result(plugin.downloadAttachment({ credentials, url }));
-      if (assetResult._tag === "Success") {
-        const safeName = `screenshot-${String(idx + 1)}-${assetResult.success.filename.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-        const fullPath = NodePath.join(targetDir, safeName);
-        yield* Effect.sync(() => NodeFS.writeFileSync(fullPath, assetResult.success.bytes));
-        downloaded.push(fullPath);
+    const request = evidenceRequest(detail);
+    const sources: EvidenceSource[] = [];
+    const missing = (detail: string) =>
+      new IssueAutomationError({ operation: "collectEvidence", detail });
+    const files =
+      detail.evidenceFiles ??
+      detail.imageUrls.map((url, i) => ({
+        id: String(i + 1),
+        kind: "image" as const,
+        filename: "image",
+        url,
+      }));
+    if (files.length + request.feedbackIds.length > 32)
+      return yield* missing("待补证：附件超过单次处理上限，请确认与故障相关的文件。");
+    if (files.length) {
+      const download = plugin.downloadAttachment;
+      if (!download) return yield* missing("待补证：当前连接器无法下载工单附件。");
+      const directory = yield* Effect.tryPromise({
+        try: async () => {
+          const parent = NodePath.join(config.stateDir, "issue-automation-assets", task.id);
+          await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });
+          return NodeFSP.mkdtemp(NodePath.join(parent, "inputs-"));
+        },
+        catch: () => missing("待补证：无法创建本地材料目录。"),
+      });
+      for (const [index, file] of files.entries()) {
+        const path = NodePath.join(
+          directory,
+          String(index + 1) + "-" + file.filename.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100),
+        );
+        yield* download({ credentials, issueKey: detail.key, file, destination: path }).pipe(
+          Effect.mapError(() =>
+            missing(`待补证：工单附件 ${index + 1} 下载失败，请检查权限或重新提供附件。`),
+          ),
+        );
+        sources.push({ id: `attachment-${file.id}`, kind: file.kind, path });
       }
     }
-    return downloaded;
+    if (request.feedback && !request.feedbackIds.length)
+      return yield* missing("待补证：工单标注了平台反馈日志，请提供对应的反馈 ID。");
+    for (const feedbackId of request.feedbackIds) {
+      const path = yield* acquireIotFeedbackLog({
+        stateDir: config.stateDir,
+        bindingKey: `${task.connectorId}/${task.execution?.instanceKey}/${task.scopeId}`,
+        issueKey: detail.key,
+        feedbackId,
+        bindings: iotBindings,
+        command: iotCommand,
+        run: runner.run,
+        onWaiting,
+      });
+      sources.push({ id: `feedback-${feedbackId}`, kind: "log", path });
+    }
+    if (request.logMentioned && !sources.some((s) => s.kind === "log"))
+      return yield* missing("待补证：工单提到日志，尚未取得日志附件或可定位的反馈记录。");
+    return sources;
   });
 
   const runModelTurnAndExtractText = Effect.fn("IssueAutomationService.runModelTurnAndExtractText")(
@@ -1160,11 +1225,41 @@ const make = Effect.gen(function* () {
           operation: MISSING_FINAL_REPORT,
           detail: "模型轮次已结束，但没有可核实的最终报告，请检查关联会话。",
         });
+      const evidenceRuns = new Set([...taskRunIds, terminalRun.id]);
+      const runsById = new Map(projection.runs.map((run) => [run.id, run]));
+      // A paused diagnosis resumes in a new run. Earlier unrelated attempts can share the same thread.
+      for (const id of evidenceRuns) {
+        const run = runsById.get(id);
+        const parent = run?.manualContinuationOfRunId ?? run?.restartContinuationOfRunId;
+        if (parent) evidenceRuns.add(parent);
+      }
+      const recorded = projection.turnItems
+        .filter((item) => item.runId !== null && evidenceRuns.has(item.runId))
+        .toSorted(
+          (a, b) =>
+            (runsById.get(a.runId!)?.ordinal ?? 0) - (runsById.get(b.runId!)?.ordinal ?? 0) ||
+            a.ordinal - b.ordinal,
+        );
+      const commands = recorded.flatMap((item, ordinal) =>
+        item.type === "command_execution"
+          ? [
+              {
+                id: item.id,
+                input: item.input,
+                ...(item.output !== undefined ? { output: item.output } : {}),
+                ...(item.exitCode !== undefined ? { exitCode: item.exitCode } : {}),
+                ordinal,
+              },
+            ]
+          : [],
+      );
       return {
         threadId,
         worktreePath: projection.thread.worktreePath,
         branch: projection.thread.branch,
         reportText,
+        commands,
+        lastChange: recorded.findLastIndex((item) => item.type === "file_change"),
         hasConfirmedChanges: projection.checkpoints.some(
           (checkpoint) =>
             (checkpoint.runId === terminalRun.id ||
@@ -1728,6 +1823,15 @@ const make = Effect.gen(function* () {
                   title: current.issueTitle,
                 });
               }
+              const sources =
+                current.steps.findLast((step) => step.evidenceSources)?.evidenceSources ?? [];
+              const assessment = assessIssueEvidence(result.reportText, sources, result.commands);
+              if (assessment.blocked)
+                return yield* updateTaskState(
+                  current,
+                  { stage: "needs_human", diagnosisReport: result.reportText },
+                  { message: "待补证：诊断报告缺少可对齐的现场证据。" },
+                );
               return yield* updateTaskState(
                 current,
                 { stage: "completed", diagnosisReport: result.reportText },
@@ -1768,9 +1872,22 @@ const make = Effect.gen(function* () {
             assignee: detail.assignee,
             remoteUpdatedMarker: detail.updatedAt,
           };
-          const downloadedImages = repair
-            ? []
-            : yield* downloadIssueImages(plugin, credentials, current.id, detail.imageUrls);
+          const evidence = yield* Effect.result(
+            collectEvidence(plugin, credentials, current, detail, (message) =>
+              releasePermits.pipe(
+                Effect.andThen(updateTaskState(current, {}, { stage: "enriching", message })),
+                Effect.asVoid,
+              ),
+            ),
+          );
+          if (evidence._tag === "Failure")
+            return yield* updateTaskState(
+              current,
+              { ...issueDetails, stage: "needs_human" },
+              { message: evidence.failure.detail },
+            );
+          yield* acquirePermits;
+          const sources = evidence.success;
 
           // Step 2: Multi-Repository Routing
           current = yield* updateTaskState(
@@ -1779,11 +1896,10 @@ const make = Effect.gen(function* () {
             {
               stage: "routing",
               ...(models.triageModel ? { modelLabel: formatModelLabel(models.triageModel) } : {}),
-              message: repair
-                ? "已刷新缺陷信息，继续使用原诊断的代码库"
-                : downloadedImages.length > 0
-                  ? `已解析详情并下载 ${String(downloadedImages.length)} 张内网截图，正在执行多代码库定位...`
-                  : "已拉取完整重现步骤与历史记录，正在匹配目标本地代码库...",
+              evidenceSources: sources,
+              message: sources.length
+                ? `已取得现场材料：${sources.map((s) => s.id).join("、")}，正在定位代码库。`
+                : "已刷新缺陷详情，正在定位代码库。",
             },
           );
 
@@ -1880,6 +1996,7 @@ const make = Effect.gen(function* () {
             ? buildManualRepairPrompt({
                 detail,
                 diagnosisReport: repair.diagnosisReport,
+                evidence: evidenceInstructions(sources),
                 referenceProjects,
                 customInstructions: policy.customPromptInstructions,
               })
@@ -1888,7 +2005,7 @@ const make = Effect.gen(function* () {
                 actionMode: policy.actionMode,
                 targetProject,
                 referenceProjects,
-                downloadedImagePaths: downloadedImages,
+                evidence: evidenceInstructions(sources),
                 customInstructions: policy.customPromptInstructions,
               });
           const summary = {
@@ -2029,6 +2146,43 @@ const make = Effect.gen(function* () {
             },
           );
 
+          const assessment = assessIssueEvidence(
+            solved.reportText,
+            sources,
+            solved.commands,
+            solved.lastChange,
+          );
+          if (assessment.blocked)
+            return yield* updateTaskState(
+              current,
+              { stage: "needs_human" },
+              { message: "待补证：报告所列材料不完整、无法对齐或互相矛盾，请查看诊断报告。" },
+            );
+          const pilot = current.profileId !== null && current.profileId === pilotProfile;
+          if (policy.actionMode !== "diagnose_only") {
+            current = yield* updateTaskState(
+              current,
+              {},
+              {
+                message: `${pilot ? "准出评估" : "准出试算"} ${assessment.score}/10（${assessment.summary}）${assessment.commandIds.length ? "，验证记录 " + assessment.commandIds.join("、") : ""}`,
+              },
+            );
+          }
+          const reviewedBase =
+            pilot &&
+            assessment.eligible &&
+            models.reviewModel &&
+            syncTarget?.base &&
+            expectedRepairBranch &&
+            solved.worktreePath
+              ? yield* git.prepareWorkspaceRepair(
+                  targetProject.workspaceRoot,
+                  solved.worktreePath,
+                  expectedRepairBranch,
+                  syncTarget.base,
+                  `fix: ${current.displayKey} ${current.issueTitle}`,
+                )
+              : undefined;
           // Step 4: Optional Cross-Review by a Second Heterogeneous Model
           let reviewReport: string | null = null;
           let reviewThreadId: ThreadId | null = null;
@@ -2061,6 +2215,8 @@ const make = Effect.gen(function* () {
                 prompt: buildCrossReviewPrompt({
                   detail,
                   diagnosisReport: solved.reportText,
+                  base: syncTarget?.base ?? null,
+                  sources,
                 }),
                 summary: { ...summary, mode: "review" },
                 onUserInputPending,
@@ -2095,7 +2251,7 @@ const make = Effect.gen(function* () {
             }
           }
 
-          const needsHumanReview =
+          const reviewRejected =
             policy.actionMode !== "diagnose_only" &&
             models.reviewModel !== null &&
             !(
@@ -2104,6 +2260,11 @@ const make = Effect.gen(function* () {
               reviewReport.split("【审查通过】").length === 2
             );
 
+          const reviewReason = reviewRejected
+            ? "交叉审查缺少明确通过结论，请人工复核后确认。"
+            : pilot && policy.actionMode !== "diagnose_only" && !assessment.eligible
+              ? "现场证据或原故障验证未达到准出标准，请人工复核后确认。"
+              : null;
           if (syncTarget) {
             if (isTaskStoppingOrStopped(current.stage)) return current;
             if (
@@ -2129,6 +2290,14 @@ const make = Effect.gen(function* () {
               message,
             );
             hasConfirmedRepair = repairCommit !== null;
+            const changedSinceValidation =
+              reviewedBase !== undefined && reviewedBase !== repairCommit;
+            if (pilot && repairCommit === null)
+              return yield* updateTaskState(
+                current,
+                { stage: "needs_human" },
+                { message: "准出缺少本次修复提交，需人工复核。" },
+              );
             if (repairCommit === null) {
               current = yield* updateTaskState(
                 current,
@@ -2137,6 +2306,7 @@ const make = Effect.gen(function* () {
               );
             } else {
               const workspaceSync = {
+                ...(pilot && assessment.eligible ? { requireValidatedBase: true } : {}),
                 ...(policy.actionMode === "auto_resolve" && policy.autoWriteComment
                   ? { resolveAfterCommit: true }
                   : {}),
@@ -2147,11 +2317,11 @@ const make = Effect.gen(function* () {
               };
               current = yield* updateTaskState(current, { workspaceSync });
               if (isTaskStoppingOrStopped(current.stage)) return current;
-              if (needsHumanReview)
+              if (changedSinceValidation || reviewReason)
                 return yield* updateTaskState(
                   current,
                   { stage: "needs_human" },
-                  { message: "交叉审查缺少明确通过结论，请人工复核后确认。" },
+                  { message: reviewReason ?? "审查期间修复内容发生变化，需重新验证。" },
                 );
               const synced = yield* publishWorkspaceRepair(
                 current,
@@ -2168,13 +2338,21 @@ const make = Effect.gen(function* () {
             }
           }
 
-          if (needsHumanReview)
+          if (reviewReason)
             return yield* updateTaskState(
               current,
               { stage: "needs_human" },
-              { message: "交叉审查缺少明确通过结论，请人工复核后确认。" },
+              { message: reviewReason },
             );
           if (repair) {
+            if (pilot && assessment.eligible && current.workspaceSync?.status === "committed") {
+              yield* verifyCommittedRepair(current, current.workspaceSync);
+              return yield* updateTaskState(
+                current,
+                { stage: "completed", repairConfirmedAt: yield* nowIso },
+                { message: "试点规则已核实精准修复，目标分支提交已验证。" },
+              );
+            }
             return yield* updateTaskState(
               current,
               hasConfirmedRepair
@@ -4144,4 +4322,5 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(IssueAutomationService, make).pipe(
   Layer.provide(UserInputAdmission.layer),
+  Layer.provide(ProcessRunner.layer),
 );

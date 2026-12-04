@@ -598,6 +598,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         }),
     };
     const dependencies = Layer.mergeAll(
+      NodeServices.layer,
       IssueAutomationRepository.layer.pipe(Layer.provide(Sqlite.layerMemory)),
       Layer.succeed(PluginRegistry.IssuePlatformPluginRegistry, {
         descriptors: [plugin.descriptor],
@@ -1886,6 +1887,21 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         diagnosisReport: null,
         commentSyncedAt: null,
       });
+      expect(writeBacks).toHaveLength(beforeProgress);
+      const launchesBeforeEvidence = startedMessages.length;
+      detail = { ...detail, stepsMarkdown: "米家反馈日志，反馈 ID 4120" };
+      const pendingEvidence = (yield* dispatch(
+        waitingRule.id,
+        ["quiet-feedback"],
+        currentTask.execution!.instanceKey,
+      )).tasks[0]!;
+      yield* whenSettled(pendingEvidence.id);
+      expect(yield* repository.getTask(pendingEvidence.id)).toMatchObject({
+        stage: "needs_human",
+        lastError: null,
+        primaryThreadId: null,
+      });
+      expect(startedMessages).toHaveLength(launchesBeforeEvidence);
       expect(writeBacks).toHaveLength(beforeProgress);
     }).pipe(Effect.provide(IssueAutomationService.layer.pipe(Layer.provideMerge(dependencies))));
   }),

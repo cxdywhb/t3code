@@ -73,6 +73,7 @@ it.effect("returns through the HTTP callback and saves the connection only once"
     });
 
     const dependencies = Layer.mergeAll(
+      NodeServices.layer,
       IssueAutomationRepository.layer.pipe(Layer.provide(Sqlite.layerMemory)),
       Layer.succeed(PluginRegistry.IssuePlatformPluginRegistry, {
         descriptors: [plugin.descriptor],

@@ -212,6 +212,15 @@ export const IssueAutomationStage = Schema.Literals([
 export type IssueAutomationStage = typeof IssueAutomationStage.Type;
 
 export const IssueAutomationStepLog = Schema.Struct({
+  evidenceSources: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        kind: Schema.Literals(["log", "image", "video"]),
+        path: Schema.String,
+      }),
+    ),
+  ),
   at: IsoDateTime,
   stage: IssueAutomationStage,
   modelLabel: Schema.optionalKey(Schema.String),
@@ -220,6 +229,7 @@ export const IssueAutomationStepLog = Schema.Struct({
 export type IssueAutomationStepLog = typeof IssueAutomationStepLog.Type;
 
 export const IssueAutomationWorkspaceSync = Schema.Struct({
+  requireValidatedBase: Schema.optionalKey(Schema.Boolean),
   resolveAfterCommit: Schema.optionalKey(Schema.Boolean),
   requiresConfirmation: Schema.optionalKey(Schema.Boolean),
   resolutionThreadId: Schema.optionalKey(ThreadId),

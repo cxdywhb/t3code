@@ -1,3 +1,9 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeStreamPromises from "node:stream/promises";
+import * as Effect from "effect/Effect";
+import { IssueAutomationError } from "@t3tools/contracts";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
   IssueAutomationPlatformKind,
@@ -5,10 +11,12 @@ import {
   type IssueAutomationWriteKind,
 } from "@t3tools/contracts";
 
-import { McpConnectionError } from "../../IssueAutomationMcp.ts";
+import { mcpFetch, McpConnectionError } from "../../IssueAutomationMcp.ts";
 import type {
   IssuePlatformPlugin,
   PlatformIssueSummary,
+  PlatformIssueDetail,
+  PlatformCredentials,
 } from "../../plugin/IssuePlatformPlugin.ts";
 import {
   buildZenTaoBugWebUrl,
@@ -181,6 +189,105 @@ function downloadLinks(downloads: unknown): string[] {
   });
 }
 
+function evidenceFiles(data: Record<string, unknown>, bug: Record<string, unknown>) {
+  type File = NonNullable<PlatformIssueDetail["evidenceFiles"]>[number];
+  const files = new Map<string, File>();
+  const add = (item: Record<string, unknown>, key: string, image = false) => {
+    const url = text(item.downloadUrl ?? item.url);
+    const id = text(item.fileId ?? item.id) || key;
+    const filename = text(item.title ?? item.fileName ?? item.filename ?? item.name) || id;
+    const extension = (text(item.extension) || filename.split(".").at(-1) || "").toLowerCase();
+    const kind =
+      image || /^(?:png|jpe?g|gif|webp|bmp|heic)$/.test(extension)
+        ? "image"
+        : /^(?:mp4|mov|webm|mkv|avi|m4v)$/.test(extension)
+          ? "video"
+          : /^(?:log|txt|zip|gz|tgz|tar|rar|7z|jsonl?|ips|crash|bz2|xz)$/.test(extension) ||
+              /日志|log/i.test(filename)
+            ? "log"
+            : null;
+    if (!kind) return;
+    const previous = files.get(id);
+    files.set(id, { id, filename, kind, url: url || previous?.url || null });
+  };
+  for (const collection of [bug.files, data.attachments]) {
+    if (Array.isArray(collection)) {
+      collection.forEach((value, index) => add(record(value), `file-${index + 1}`));
+    } else {
+      for (const [key, value] of Object.entries(record(collection))) add(record(value), key);
+    }
+  }
+  const images = record(data.imageDownloads);
+  for (const value of [
+    ...records(images.steps),
+    ...records(images.comments).flatMap((item) =>
+      item.downloadUrl || item.url ? [item] : records(item.images ?? item.downloads ?? item),
+    ),
+  ]) {
+    if (text(value.downloadUrl ?? value.url)) add(value, `image-${files.size + 1}`, true);
+  }
+  return [...files.values()];
+}
+
+async function saveAttachment(
+  credentials: PlatformCredentials,
+  link: string,
+  destination: string,
+  signal: AbortSignal,
+) {
+  const url = URL.parse(link);
+  if (
+    !url ||
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    ![credentials.mcpUrl, credentials.baseUrl].some(
+      (origin) => origin && URL.parse(origin)?.origin === url.origin,
+    )
+  ) {
+    throw new Error("Invalid attachment origin");
+  }
+  const limit = 100 * 1024 * 1024;
+  const response = await mcpFetch(
+    url,
+    signal,
+    60_000,
+  )(url, {
+    credentials: "omit",
+    redirect: "error",
+  });
+  const body = response.body;
+  if (
+    !response.ok ||
+    !body ||
+    Number(response.headers.get("content-length")) > limit ||
+    response.headers.get("content-type")?.includes("text/html")
+  ) {
+    await body?.cancel();
+    throw new Error("Invalid attachment response");
+  }
+  const temporary = destination + ".part";
+  try {
+    let size = 0;
+    await NodeStreamPromises.pipeline(
+      body,
+      async function* (chunks) {
+        for await (const chunk of chunks) {
+          size += chunk.length;
+          if (size > limit) throw new Error("Attachment too large");
+          yield chunk;
+        }
+      },
+      NodeFS.createWriteStream(temporary, { flags: "wx", mode: 0o600 }),
+      { signal },
+    );
+    if (!size) throw new Error("Empty attachment");
+    await NodeFSP.rename(temporary, destination);
+  } finally {
+    await NodeFSP.rm(temporary, { force: true });
+  }
+}
+
 export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
   return {
     kind: platform,
@@ -280,6 +387,7 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
           moduleName: modulePath.length ? modulePath.join(" / ") : issue.moduleName,
           stepsHtml,
           stepsMarkdown: zenTaoHtmlToMarkdown(stepsHtml, credentials.baseUrl, false),
+          evidenceFiles: evidenceFiles(data, bug),
           imageUrls: downloadLinks(record(data.imageDownloads).steps),
           openedBuild: text(bug.openedBuild) || "trunk",
           availableBuilds: builds.length ? builds : [{ id: "trunk", name: "Trunk" }],
@@ -302,6 +410,33 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
             .filter((action) => action.body || action.action !== "edited"),
         };
       }),
+    downloadAttachment: Effect.fn("ZenTao.downloadAttachment")(function* ({
+      credentials,
+      issueKey,
+      file,
+      destination,
+    }) {
+      const link =
+        file.url ||
+        (yield* credentials.withClient("zentao.attachment", async (client) => {
+          const data = await callTool(client, "bug_file_download", {
+            bugId: parseId(issueKey),
+            fileId: parseId(file.id),
+          });
+          return text(data.downloadUrl ?? data.url ?? record(data.download).url);
+        }));
+      yield* Effect.tryPromise({
+        try: async (signal) => {
+          await saveAttachment(credentials, link, destination, signal);
+        },
+        catch: (cause) =>
+          new IssueAutomationError({
+            operation: "downloadAttachment",
+            detail: "无法下载工单附件，请核对权限、下载来源及附件大小。",
+            cause,
+          }),
+      });
+    }),
     writeBack: ({ credentials, action }) =>
       credentials.withClient("zentao.writeBack", async (client) => {
         const tool = writeTools[action.kind];

@@ -121,6 +121,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       assert.equal(yield* git(["show", ":unrelated"]), "staged");
       assert.equal(yield* fs.readFileString(`${cwd}/unrelated`), "unstaged");
       const published = yield* git(["rev-parse", "HEAD"]);
+      const staleProof = yield* workflow.syncWorkspaceRepair(
+        cwd,
+        { branch: "feature", base, repair: repair!, status: "pending", requireValidatedBase: true },
+        "fix issue",
+        false,
+      );
+      assert.equal(staleProof.status, "pending");
+      assert.isTrue("requiresConfirmation" in staleProof && staleProof.requiresConfirmation);
       assert.equal((yield* sync("feature", true)).status, "committed");
       assert.equal(yield* git(["rev-parse", "HEAD"]), published);
       yield* git(["remote", "add", "origin", cwd]);

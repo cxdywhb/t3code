@@ -14,6 +14,7 @@ import type {
 
 export interface PlatformCredentials {
   readonly baseUrl: string;
+  readonly mcpUrl?: string;
   readonly withClient: <A>(
     operation: string,
     run: (client: Client) => Promise<A>,
@@ -56,16 +57,16 @@ export interface PlatformIssueDetail extends PlatformIssueSummary {
   readonly stepsHtml: string;
   readonly stepsMarkdown: string;
   readonly imageUrls: ReadonlyArray<string>;
+  readonly evidenceFiles?: ReadonlyArray<{
+    id: string;
+    kind: "image" | "log" | "video";
+    filename: string;
+    url: string | null;
+  }>;
   readonly openedBuild: string;
   readonly availableBuilds: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly availableUsers: ReadonlyArray<{ readonly account: string; readonly name: string }>;
   readonly comments: ReadonlyArray<IssueAutomationRemoteComment>;
-}
-
-export interface PlatformDownloadedAsset {
-  readonly filename: string;
-  readonly mimeType: string;
-  readonly bytes: Uint8Array;
 }
 
 /**
@@ -100,8 +101,10 @@ export interface IssuePlatformPlugin {
 
   readonly downloadAttachment?: (input: {
     readonly credentials: PlatformCredentials;
-    readonly url: string;
-  }) => Effect.Effect<PlatformDownloadedAsset, IssueAutomationError>;
+    readonly file: NonNullable<PlatformIssueDetail["evidenceFiles"]>[number];
+    readonly issueKey: string;
+    readonly destination: string;
+  }) => Effect.Effect<void, IssueAutomationError>;
 
   readonly writeBack: (input: {
     readonly credentials: PlatformCredentials;

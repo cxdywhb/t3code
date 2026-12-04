@@ -112,3 +112,9 @@ rustup target add x86_64-pc-windows-msvc   # or aarch64-pc-windows-msvc
 ```
 
 WSL support also requires passing the Linux CLI archive via `--wsl-runtime`; see [release runbook](./03_release.md#windows-payload-topology-and-update-validation). For signing and macOS passkeys, see [release](./03_release.md) and [Connect setup](./02_connect-setup.md#desktop-passkeys).
+
+### Issue automation evidence pilot
+
+Evidence collection runs on the server that owns the workspace. For a product that uses IoT feedback logs, set `T3_ISSUE_IOT_CLI` to the installed skill's `scripts/iot-platform` executable (default command `iot-platform` on PATH). Set `T3_ISSUE_IOT_BINDINGS` to JSON mapping the connector ID, instance key and product ID to an existing local CLI profile and its region, for example `{"<connectorId>/<instanceKey>/5":{"profile":"mainland-xiaomi","region":"cn"}}`. The instance key is available on the connector in the issue automation snapshot. Credentials stay with the installed CLI. An ambiguous export requires checking the original platform task before retrying. Downloaded evidence and export receipts live under the server state directory in `issue-automation-assets`.
+
+Scores appear in the task's existing step history. First compare scores against human decisions on completed issues, including defects that were reopened. To enforce the threshold on one rule, set `T3_ISSUE_EVIDENCE_PILOT_PROFILE` to its profile ID on the execution server and restart it. Unset it to return the rule to score-only operation. The pilot checks the recorded commands and the actual target branch commit before confirming a repair. Missing required evidence goes to human follow-up in both modes.
