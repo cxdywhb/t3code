@@ -313,7 +313,7 @@ function redactProviderFailureText(value: string): string {
     .trim();
 }
 
-export function redactAndTruncateProviderText(value: string, maxLength: number): string {
+function boundedText(value: string, maxLength: number): string {
   const redacted = redactProviderFailureText(value);
   if (redacted.length <= maxLength) return redacted;
   let end = Math.max(0, maxLength - 1);
@@ -342,12 +342,10 @@ export function makeProviderFailure(input: {
   const rawMessage = requestTooLarge
     ? REQUEST_TOO_LARGE_MESSAGE
     : (input.message ?? curated.known ?? curated.category ?? DEFAULT_PROVIDER_FAILURE_MESSAGE);
-  const message = redactAndTruncateProviderText(rawMessage, MAX_PROVIDER_FAILURE_MESSAGE_LENGTH);
+  const message = boundedText(rawMessage, MAX_PROVIDER_FAILURE_MESSAGE_LENGTH);
   const rawCode = input.code ?? stringField(input.cause, "code") ?? null;
   const code =
-    rawCode === null
-      ? null
-      : redactAndTruncateProviderText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
+    rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
   const verificationUrl = Option.getOrUndefined(decodeVerificationUrl(input.verificationUrl));
 
   return {

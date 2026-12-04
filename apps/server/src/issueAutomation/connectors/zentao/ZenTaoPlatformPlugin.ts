@@ -267,7 +267,7 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
         const data = await callTool(client, "get_bug", { bugID: parseId(issueKey) });
         const bug = record(data.bug);
         const issue = summarize(bug, data, scopeId, credentials.baseUrl);
-        if (issue.key !== issueKey || issue.scopeId !== scopeId) {
+        if (issue.key !== issueKey || text(bug.product) !== scopeId) {
           throw McpConnectionError.create("禅道 MCP 返回的 Bug 或产品编号与请求不符。");
         }
         const stepsHtml = text(bug.steps);

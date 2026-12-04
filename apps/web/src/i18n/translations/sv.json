@@ -12645,15 +12645,12 @@
   "442f0b28549f1847": "Search repositories…",
   "000911665fdb0498": "Search repositories",
   "0f7676b618bd6cb4": "Connection verification failed.",
-  "1fd1dc795bd6b6ad": "Inga kopplade produkter är åtkomliga",
   "110545e795759447": ["Antal regler som pausas om du fortsätter: ", ["count"], "."],
   "d011cd789d40505d": "Platform adapter",
   "c1e72b2795fda9f3": "e.g. Internal ZenTao",
   "534eff1fe5e7cf9c": "Verification failed",
   "870bc5801265fa65": "Publicerar rapporten om diagnos och åtgärd som en kommentar till buggen.",
-  "aa55c3eb5856934a": "Spara reparationsrapporten i X Code.",
   "6863c7f062db822e": "Publicerar rapporten om grundorsaken som en kommentar till buggen.",
-  "c206ca87b9d8b74f": "Rapporten finns kvar i T3 Code. Buggen i ZenTao förblir oförändrad.",
   "c217f280f6caacff": "När rättningen har sparats i en commit på den aktuella grenen publiceras rapporten i ZenTao och felet markeras som löst.",
   "1bd1fa670f11260f": "Publicerar åtgärdsrapporten som en kommentar och försöker markera buggen som löst.",
   "5d5154d642c58ecd": "Felet åtgärdas i arbetsträdet. Ingen kommentar publiceras och buggen markeras inte som löst.",
@@ -12739,7 +12736,6 @@
   "f29c1e2001b26a03": "Edit platform connection",
   "28060347b0e51adc": "Connect issue platform",
   "a9ae4f0152f0d515": "Kontrollera ZenTao-kontot och instansen innan du ersätter anslutningen.",
-  "234eba3140b761b7": "T3 Code slutför anslutningen när du har godkänt åtkomsten i webbläsaren.",
   "2af8e7cbfcc99c2e": "Anslut samma ZenTao-instans via MCP för att återställa dess befintliga regler.",
   "a8aac6763511c18d": "Ange webbadressen till din ZenTao MCP-tjänst och godkänn åtkomsten i webbläsaren.",
   "d1321e3e422ce01f": "Platform adapter",
@@ -23102,5 +23098,16 @@
         "v": "v"
       }
     }
-  ]
+  ],
+  "8a7abc05c5bd0926": [
+    ["appName"],
+    " slutför anslutningen när du har godkänt åtkomsten i webbläsaren."
+  ],
+  "b69e6c395a79db61": ["Spara reparationsrapporten i ", ["appName"], "."],
+  "fdda7794fdff9e3c": [
+    "Rapporten finns kvar i ",
+    ["appName"],
+    ". Buggen i ZenTao förblir oförändrad."
+  ],
+  "94670e28eac603cb": "Bekräfta kopplingarna mellan produkter och kodförråd"
 }

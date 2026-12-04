@@ -393,6 +393,20 @@ export interface IssueAutomationAnalyticsSummary {
   readonly moduleHotspots: ReadonlyArray<HotspotRow>;
 }
 
+export function analyticsCutoff(range: AnalyticsTimeRange, nowMs: number) {
+  const startOfToday = new Date(nowMs);
+  startOfToday.setHours(0, 0, 0, 0);
+  const startOfTodayMs = startOfToday.getTime();
+
+  return range === "today"
+    ? startOfTodayMs
+    : range === "7d"
+      ? nowMs - 7 * 24 * 60 * 60 * 1000
+      : range === "30d"
+        ? nowMs - 30 * 24 * 60 * 60 * 1000
+        : null;
+}
+
 export function computeIssueAutomationAnalytics(input: {
   readonly tasks: ReadonlyArray<IssueAutomationTask>;
   readonly range: AnalyticsTimeRange;
@@ -400,22 +414,11 @@ export function computeIssueAutomationAnalytics(input: {
   readonly currentConnectorId: string | null;
   readonly currentScopeId: string;
   readonly projectTitleById: ReadonlyMap<string, string>;
+  readonly firstPass?: { total: number; completed: number } | undefined;
   readonly nowMs?: number;
 }): IssueAutomationAnalyticsSummary {
   const nowMs = input.nowMs ?? Date.now();
-  const startOfToday = new Date(nowMs);
-  startOfToday.setHours(0, 0, 0, 0);
-  const startOfTodayMs = startOfToday.getTime();
-
-  const cutoffMs =
-    input.range === "today"
-      ? startOfTodayMs
-      : input.range === "7d"
-        ? nowMs - 7 * 24 * 60 * 60 * 1000
-        : input.range === "30d"
-          ? nowMs - 30 * 24 * 60 * 60 * 1000
-          : null;
-
+  const cutoffMs = analyticsCutoff(input.range, nowMs);
   const scopeFiltered =
     input.scopeMode === "current" && input.currentConnectorId && input.currentScopeId
       ? input.tasks.filter(
@@ -510,8 +513,9 @@ export function computeIssueAutomationAnalytics(input: {
         task.stage === "needs_human" ||
         task.stage === "cancelled"),
   );
-  const firstPassTotal = firstPass.length;
-  const firstPassCompleted = firstPass.filter((task) => task.stage === "completed").length;
+  const firstPassTotal = input.firstPass?.total ?? firstPass.length;
+  const firstPassCompleted =
+    input.firstPass?.completed ?? firstPass.filter((task) => task.stage === "completed").length;
   const completedIssuesCount = [...bestTaskByIssue.values()].filter(
     (task) => task.stage === "completed",
   ).length;

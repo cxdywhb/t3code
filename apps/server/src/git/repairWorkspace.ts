@@ -5,6 +5,14 @@ import * as FileSystem from "effect/FileSystem";
 import type { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
+type RepairPublication = Pick<
+  IssueAutomationWorkspaceSync,
+  "status" | "waitingOn" | "requiresConfirmation"
+> & {
+  message: string;
+  conflict?: { head: string; start: string; paths: readonly string[] };
+};
+
 export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem.FileSystem) => {
   const run = (cwd: string, args: string[], allowNonZeroExit = false) =>
     git.execute({ operation: "repairWorkspace", cwd, args, allowNonZeroExit });
@@ -46,6 +54,7 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
     expectedBranch: string,
     base: string,
     message: string,
+    checkOriginalPatch = true,
   ) {
     const dirs = ["rev-parse", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir"];
     const [targetCommon, targetDir] = (yield* read(cwd, dirs)).split("\n");
@@ -62,6 +71,11 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
       return yield* failure(source, "修复工作区有未完成的 Git 操作，请在修复会话中处理后重试。");
     // Anchor uncommitted fixes on their own branch so a later confirmation retries the exact repair.
     yield* run(source, ["add", "-A", "--", ":/"]);
+    if (
+      checkOriginalPatch &&
+      (yield* run(source, ["diff", "--cached", "--check", base], true)).exitCode !== 0
+    )
+      return yield* failure(source, "原修复差异未通过 Git 检查，已保留在独立工作区。");
     const diff = yield* run(source, ["diff", "--cached", "--quiet", "HEAD"], true);
     if (diff.exitCode === 1) yield* run(source, ["commit", "-m", message]);
     else if (diff.exitCode !== 0) return yield* failure(source, "无法读取修复工作区的暂存内容。");
@@ -104,17 +118,42 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
     }
     return false;
   });
+  const mergeRepairTree = (cwd: string, head: string, sync: IssueAutomationWorkspaceSync) =>
+    run(
+      cwd,
+      [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        `--merge-base=${sync.base}`,
+        head,
+        sync.repair,
+      ],
+      true,
+    );
+
+  const containsWorkspaceRepair = Effect.fn("GitWorkflowService.containsWorkspaceRepair")(
+    function* (cwd: string, sync: IssueAutomationWorkspaceSync) {
+      const head = yield* resolveRepairBase(cwd, `refs/heads/${sync.branch}`);
+      const merged = yield* mergeRepairTree(cwd, head, sync);
+      return (
+        merged.exitCode === 0 &&
+        merged.stdout.split("\0")[0] === (yield* read(cwd, ["rev-parse", `${head}^{tree}`]))
+      );
+    },
+  );
   const syncWorkspaceRepair = Effect.fn("GitWorkflowService.syncWorkspaceRepair")(function* (
     cwd: string,
     sync: IssueAutomationWorkspaceSync,
     message: string,
     confirmed: boolean,
-    reviewRequired = false,
   ) {
     const root = yield* read(cwd, ["rev-parse", "--show-toplevel"]);
     return yield* withWorkspaceLease(
       root,
-      Effect.gen(function* () {
+      Effect.gen(function* (): Effect.fn.Return<RepairPublication, GitCommandError> {
         const branchRef = `refs/heads/${sync.branch}`;
         const branchMatches = () =>
           run(root, ["symbolic-ref", "-q", "HEAD"], true).pipe(
@@ -131,31 +170,20 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
           0;
         // Compute the repair on the current tip without touching its real index or leaving conflict markers.
         const merged =
-          alreadyApplied || head === sync.base
+          head === sync.base
             ? {
                 exitCode: 0,
-                stdout: yield* read(root, [
-                  "rev-parse",
-                  `${alreadyApplied ? head : sync.repair}^{tree}`,
-                ]),
+                stdout: yield* read(root, ["rev-parse", `${sync.repair}^{tree}`]),
               }
-            : yield* run(
-                root,
-                [
-                  "merge-tree",
-                  "--write-tree",
-                  "--name-only",
-                  "--no-messages",
-                  "-z",
-                  `--merge-base=${sync.base}`,
-                  head,
-                  sync.repair,
-                ],
-                true,
-              );
+            : yield* mergeRepairTree(root, head, sync);
         if ("stdoutTruncated" in merged && merged.stdoutTruncated)
           return yield* failure(root, "冲突文件列表不完整，保留修复等待重试。");
         const [tree, ...names] = merged.stdout.split("\0");
+        if (
+          alreadyApplied &&
+          (merged.exitCode === 1 || tree !== (yield* read(root, ["rev-parse", `${head}^{tree}`])))
+        )
+          return pending("原修复提交的内容已被撤销或修改，请核实后重新修复。");
         if (merged.exitCode === 1 && tree) {
           const paths = names.filter(Boolean);
           if (!paths.length) return yield* failure(root, "Git 未提供冲突文件。");
@@ -172,7 +200,7 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
         }
         if (merged.exitCode !== 0 || !tree)
           return yield* failure(root, "无法计算修复差异，请检查 Git merge-tree 支持和仓库状态。");
-        if (reviewRequired) return pending("交叉审查建议人工复核。请检查差异后确认同步。");
+
         if (!confirmed) {
           const remotes = (yield* read(root, ["remote"])).split("\n").filter(Boolean);
           const remote = remotes.includes("origin") ? "origin" : remotes[0];
@@ -181,7 +209,10 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
           if (
             ["main", "master", "trunk", defaultBranch, initial.stdout.trim()].includes(sync.branch)
           )
-            return pending(`${sync.branch} 是主分支，等待确认后同步并提交。`);
+            return {
+              ...pending(`${sync.branch} 是主分支，等待确认后同步并提交。`),
+              requiresConfirmation: true,
+            };
           if (remote && !defaultBranch)
             return pending("无法确定远程仓库的默认分支，请确认目标分支后同步。");
           if (!defaultBranch) {
@@ -244,7 +275,7 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
     message: string,
   ) {
     const repair =
-      (yield* prepareWorkspaceRepair(cwd, source, branch, conflict.start, message)) ??
+      (yield* prepareWorkspaceRepair(cwd, source, branch, conflict.start, message, false)) ??
       conflict.start;
     const changed = yield* run(source, [
       "diff",
@@ -260,9 +291,23 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
       changed.stdout.split("\0").some((name) => name && !allowed.has(name))
     )
       return yield* failure(source, "冲突处理修改了范围外的文件，已保留结果待重试。");
-    const checked = yield* run(source, ["diff", "--check", conflict.head, repair], true);
-    if (checked.exitCode !== 0)
-      return yield* failure(source, "冲突处理结果仍有差异检查错误，已保留结果待重试。");
+    for (let i = 0; i < conflict.paths.length; i += 64) {
+      const checked = yield* run(
+        source,
+        [
+          "--literal-pathspecs",
+          "diff",
+          "--check",
+          conflict.head,
+          repair,
+          "--",
+          ...conflict.paths.slice(i, i + 64),
+        ],
+        true,
+      );
+      if (checked.exitCode !== 0)
+        return yield* failure(source, "冲突处理结果仍有差异检查错误，已保留结果待重试。");
+    }
     return repair;
   });
   return {
@@ -271,5 +316,6 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
     syncWorkspaceRepair,
     finishRepairResolution,
     repairPathsBusy,
+    containsWorkspaceRepair,
   };
 };

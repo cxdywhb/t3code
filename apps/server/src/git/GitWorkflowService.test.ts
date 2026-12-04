@@ -160,6 +160,43 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       assert.deepEqual(yield* fs.readFile(`${cwd}/new.bin`), Uint8Array.from([0, 1, 255]));
       assert.equal(yield* git(["show", ":unrelated"]), "staged");
       assert.equal(yield* fs.readFileString(`${cwd}/unrelated`), "unstaged");
+      yield* git(["restore", "--staged", "--", "unrelated"]);
+      yield* git(["switch", "-c", "reverted", repair!]);
+      assert.equal((yield* sync("reverted", true)).status, "committed");
+      yield* git(["revert", "--no-edit", repair!]);
+      assert.isFalse(
+        yield* workflow.containsWorkspaceRepair(cwd, {
+          branch: "reverted",
+          base,
+          repair: repair!,
+          status: "committed",
+        }),
+      );
+      const reverted = yield* git(["rev-parse", "HEAD"]);
+      assert.equal((yield* sync("reverted", true)).status, "pending");
+      assert.equal(yield* git(["rev-parse", "HEAD"]), reverted);
+      yield* fs.writeFileString(`${cwd}/clean-merge`, "inherited whitespace \n");
+      yield* git(["add", "clean-merge"]);
+      yield* git([
+        "commit",
+        "--only",
+        "-m",
+        "clean portion of historical merge",
+        "--",
+        "clean-merge",
+      ]);
+      const start = yield* git(["rev-parse", "HEAD"]);
+      const isolated = `${dir}/other-resolution`;
+      yield* git(["worktree", "add", "-b", "fix/narrow-check", isolated, start]);
+      yield* fs.writeFileString(`${isolated}/file`, "verified resolution\n");
+      const narrow = yield* workflow.finishRepairResolution(
+        cwd,
+        isolated,
+        "fix/narrow-check",
+        { head: reverted, start, paths: ["file"] },
+        "resolve file",
+      );
+      assert.notEqual(narrow, start);
       yield* fs.writeFileString(`${resolver}/extraneous`, "unrelated");
       assert.equal((yield* Effect.result(finish()))._tag, "Failure");
     }).pipe(

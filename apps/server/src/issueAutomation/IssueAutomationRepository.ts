@@ -13,6 +13,8 @@ import {
   IssueAutomationStepLog,
   IssueAutomationTask,
   IssueAutomationTaskId,
+  type IssueAutomationFirstPassInput,
+  IssueAutomationExecution,
   IssueAutomationWorkspaceSync,
   ProjectId,
   RunId,
@@ -39,6 +41,9 @@ const FilterJson = Schema.fromJsonString(IssueAutomationProfile.fields.filter);
 const PolicyJson = Schema.fromJsonString(IssueAutomationProfile.fields.policy);
 const ProjectIdsJson = Schema.fromJsonString(Schema.Array(ProjectId));
 const StepsJson = Schema.fromJsonString(Schema.Array(IssueAutomationStepLog));
+const ExecutionJson = Schema.fromJsonString(IssueAutomationExecution);
+const decodeExecution = Schema.decodeUnknownEffect(ExecutionJson);
+const encodeExecution = Schema.encodeEffect(ExecutionJson);
 const WorkspaceSyncJson = Schema.fromJsonString(IssueAutomationWorkspaceSync);
 const decodeWorkspaceSync = Schema.decodeUnknownEffect(WorkspaceSyncJson);
 const encodeWorkspaceSync = Schema.encodeEffect(WorkspaceSyncJson);
@@ -87,6 +92,7 @@ interface ConnectorRow {
 }
 
 interface ProfileRow {
+  readonly requires_rebind: number;
   readonly profile_id: string;
   readonly connector_id: string;
   readonly name: string;
@@ -109,6 +115,7 @@ export type StoredProfile = IssueAutomationProfile & {
 };
 
 interface TaskRow {
+  readonly execution_json: string | null;
   readonly is_repeat_attempt?: number;
   readonly task_id: string;
   readonly profile_id: string | null;
@@ -163,6 +170,7 @@ export class IssueAutomationRepository extends Context.Service<
     ) => Effect.Effect<IssueAutomationConnector | undefined, IssueAutomationRepositoryError>;
     readonly upsertConnector: (
       connector: IssueAutomationConnector,
+      resetBindings?: boolean,
     ) => Effect.Effect<void, IssueAutomationRepositoryError>;
     readonly deleteConnector: (
       id: IssueAutomationConnectorId,
@@ -184,7 +192,7 @@ export class IssueAutomationRepository extends Context.Service<
       IssueAutomationRepositoryError
     >;
     readonly listWaitingWorkspaceSyncs: Effect.Effect<
-      ReadonlyArray<IssueAutomationTask>,
+      ReadonlyArray<IssueAutomationTaskId>,
       IssueAutomationRepositoryError
     >;
     readonly listInterruptedWorkspaceSyncs: Effect.Effect<
@@ -209,6 +217,16 @@ export class IssueAutomationRepository extends Context.Service<
     readonly getTask: (
       id: IssueAutomationTaskId,
     ) => Effect.Effect<IssueAutomationTask | undefined, IssueAutomationRepositoryError>;
+    readonly firstPass: (
+      input: IssueAutomationFirstPassInput,
+    ) => Effect.Effect<{ total: number; completed: number }, IssueAutomationRepositoryError>;
+    readonly blocksPoll: (
+      connectorId: IssueAutomationConnectorId,
+      scopeId: string,
+      issueKey: string,
+      version: string | null,
+      instanceKey: string,
+    ) => Effect.Effect<boolean, IssueAutomationRepositoryError>;
     readonly listIssueTasks: (
       connectorId: IssueAutomationConnectorId,
       issueKey: string,
@@ -263,6 +281,7 @@ const make = Effect.gen(function* () {
       connectorId: IssueAutomationConnectorId.make(row.connector_id),
       name: row.name,
       enabled: row.enabled === 1,
+      ...(row.requires_rebind ? { requiresRebind: true } : {}),
       scopeId: row.scope_id,
       scopeName: row.scope_name,
       repositories,
@@ -287,6 +306,7 @@ const make = Effect.gen(function* () {
     ]);
     return yield* decodeTask({
       id: IssueAutomationTaskId.make(row.task_id),
+      ...(row.execution_json ? { execution: yield* decodeExecution(row.execution_json) } : {}),
       ...(row.is_repeat_attempt ? { isRepeatAttempt: true } : {}),
       profileId: row.profile_id === null ? null : IssueAutomationProfileId.make(row.profile_id),
       connectorId: IssueAutomationConnectorId.make(row.connector_id),
@@ -355,7 +375,7 @@ const make = Effect.gen(function* () {
   const upsertConnector: IssueAutomationRepository["Service"]["upsertConnector"] = Effect.fn(
     "IssueAutomationRepository.upsertConnector",
   )(
-    function* (connector) {
+    function* (connector, resetBindings = false) {
       const scopesJson = yield* encodeScopes(connector.scopes);
       const writeActionsJson = yield* encodeWriteActions(connector.writeActions);
       yield* sql`
@@ -380,12 +400,15 @@ const make = Effect.gen(function* () {
           scopes_json = excluded.scopes_json,
           updated_at = excluded.updated_at
       `;
+      if (resetBindings) {
+        yield* sql`UPDATE issue_automation_profiles SET enabled = 0, requires_rebind = 1 WHERE connector_id = ${connector.id}`;
+      }
       if (connector.status === "connected") {
         yield* sql`
           UPDATE issue_automation_profiles AS profile
           SET scope_name = json_extract(product.value, '$.name')
           FROM json_each(${scopesJson}) AS product
-          WHERE profile.connector_id = ${connector.id}
+          WHERE profile.connector_id = ${connector.id} AND profile.requires_rebind = 0
             AND profile.scope_id = json_extract(product.value, '$.id')
             AND profile.scope_name <> json_extract(product.value, '$.name')
         `;
@@ -434,12 +457,12 @@ const make = Effect.gen(function* () {
       ]);
       const save = sql`
         INSERT INTO issue_automation_profiles (
-          profile_id, connector_id, name, enabled, scope_id, scope_name,
+          profile_id, connector_id, name, enabled, requires_rebind, scope_id, scope_name,
           repositories_json, models_json, filter_json, policy_json,
           feishu_notification_enabled, feishu_webhook_secret_id,
           last_polled_at, last_poll_error, updated_at
         ) VALUES (
-          ${profile.id}, ${profile.connectorId}, ${profile.name}, ${profile.enabled ? 1 : 0},
+          ${profile.id}, ${profile.connectorId}, ${profile.name}, ${profile.enabled ? 1 : 0}, ${profile.requiresRebind ? 1 : 0},
           ${profile.scopeId}, ${profile.scopeName}, ${reposJson}, ${modelsJson},
           ${filterJson}, ${policyJson}, ${profile.feishuNotification?.enabled ? 1 : 0},
           ${profile.feishuWebhookSecretId}, ${profile.lastPolledAt}, ${profile.lastPollError},
@@ -449,6 +472,7 @@ const make = Effect.gen(function* () {
           connector_id = excluded.connector_id,
           name = excluded.name,
           enabled = excluded.enabled,
+          requires_rebind = excluded.requires_rebind,
           scope_id = excluded.scope_id,
           scope_name = excluded.scope_name,
           repositories_json = excluded.repositories_json,
@@ -530,7 +554,7 @@ const make = Effect.gen(function* () {
       const rows = yield* sql<TaskRow>`
         SELECT task.*, EXISTS (
           SELECT 1 FROM issue_automation_tasks earlier
-          WHERE earlier.connector_id = task.connector_id AND earlier.issue_key = task.issue_key
+          WHERE earlier.connector_id = task.connector_id AND earlier.scope_id = task.scope_id AND earlier.issue_key = task.issue_key
             AND (earlier.created_at, earlier.task_id) < (task.created_at, task.task_id)
         ) AS is_repeat_attempt FROM issue_automation_tasks task
         ORDER BY task.updated_at DESC, task.rowid DESC
@@ -541,6 +565,41 @@ const make = Effect.gen(function* () {
     Effect.mapError(toRepoError("listIssueAutomationTasks", "IssueAutomationTask")),
   );
 
+  const firstPass: IssueAutomationRepository["Service"]["firstPass"] = (input) =>
+    sql<{ total: number; completed: number }>`
+    SELECT count(*) AS total, count(*) FILTER (WHERE task.stage = 'completed') AS completed
+    FROM issue_automation_tasks task
+    WHERE task.stage IN ('completed','failed','needs_human','cancelled')
+      ${input.since ? sql`AND task.created_at >= ${input.since}` : sql``}
+      ${input.connectorId ? sql`AND task.connector_id = ${input.connectorId}` : sql``}
+      ${input.scopeId ? sql`AND task.scope_id = ${input.scopeId}` : sql``}
+      AND NOT EXISTS (SELECT 1 FROM issue_automation_tasks earlier
+        WHERE earlier.connector_id = task.connector_id AND earlier.scope_id = task.scope_id AND earlier.issue_key = task.issue_key
+          AND (earlier.created_at, earlier.task_id) < (task.created_at, task.task_id))
+    `.pipe(
+      Effect.map((rows) => rows[0]!),
+      Effect.mapError(toRepoError("firstPass", "IssueAutomationTask")),
+    );
+  const blocksPoll: IssueAutomationRepository["Service"]["blocksPoll"] = (
+    connectorId,
+    scopeId,
+    issueKey,
+    version,
+    instanceKey,
+  ) =>
+    sql`
+    SELECT 1 FROM issue_automation_tasks WHERE connector_id = ${connectorId} AND scope_id = ${scopeId}
+      AND issue_key = ${issueKey} AND (execution_json IS NULL OR json_extract(execution_json,'$.instanceKey') = ${instanceKey})
+      AND (stage NOT IN ('completed','needs_human','failed','cancelled')
+        OR (stage = 'needs_human' AND (repair_of_task_id IS NOT NULL OR json_extract(workspace_sync_json,'$.status') = 'pending'
+          OR json_extract(workspace_sync_json,'$.resolveAfterCommit') = 1))
+        OR (stage = 'failed' AND remote_updated_marker IS ${version} AND (last_error = 'runModelTurn: 模型执行超时（超过 25 分钟）'
+          OR last_error GLOB 'waitForModelResult: *'))
+        OR (stage IN ('completed','needs_human') AND (remote_updated_marker IS ${version} OR comment_synced_at IS NOT NULL)))
+      LIMIT 1`.pipe(
+      Effect.map((rows) => rows.length > 0),
+      Effect.mapError(toRepoError("blocksPoll", "IssueAutomationTask")),
+    );
   const listPauseRelatedTasks = sql<TaskRow>`
     SELECT * FROM issue_automation_tasks
     WHERE stage IN ('pausing', 'paused', 'resuming')
@@ -552,11 +611,11 @@ const make = Effect.gen(function* () {
     Effect.mapError(toRepoError("listPauseRelatedIssueAutomationTasks", "IssueAutomationTask")),
   );
 
-  const listWaitingWorkspaceSyncs = sql<TaskRow>`
-    SELECT * FROM issue_automation_tasks WHERE stage = 'needs_human'
+  const listWaitingWorkspaceSyncs = sql<{ task_id: IssueAutomationTaskId }>`
+    SELECT task_id FROM issue_automation_tasks WHERE stage = 'needs_human'
     AND json_type(workspace_sync_json, '$.waitingOn') = 'object'
   `.pipe(
-    Effect.flatMap((rows) => Effect.forEach(rows, rowToTask)),
+    Effect.map((rows) => rows.map((row) => row.task_id)),
     Effect.mapError(toRepoError("listWaitingWorkspaceSyncs", "IssueAutomationTask")),
   );
 
@@ -616,7 +675,7 @@ const make = Effect.gen(function* () {
           primary_thread_id, review_thread_id, primary_run_id, review_run_id, assigned_model_label, worktree_branch,
           diagnosis_report, review_report, comment_synced_at, state_synced_at,
           remote_updated_marker, last_error, steps_json, created_at, updated_at, completed_at,
-          repair_of_task_id, repair_confirmed_at, workspace_sync_json
+          repair_of_task_id, repair_confirmed_at, workspace_sync_json, execution_json
         ) VALUES (
           ${task.id}, ${task.profileId}, ${task.connectorId}, ${task.platform},
           ${task.scopeId}, ${task.scopeName}, ${task.issueKey}, ${task.displayKey},
@@ -630,7 +689,8 @@ const make = Effect.gen(function* () {
           ${task.remoteUpdatedMarker}, ${task.lastError}, ${stepsJson},
           ${task.createdAt}, ${task.updatedAt}, ${task.completedAt},
           ${task.repairOfTaskId ?? null}, ${task.repairConfirmedAt ?? null},
-          ${task.workspaceSync ? yield* encodeWorkspaceSync(task.workspaceSync) : null}
+          ${task.workspaceSync ? yield* encodeWorkspaceSync(task.workspaceSync) : null},
+          ${task.execution ? yield* encodeExecution(task.execution) : null}
         )
         ON CONFLICT (task_id) DO UPDATE SET
           profile_id = excluded.profile_id,
@@ -678,6 +738,8 @@ const make = Effect.gen(function* () {
     listPauseRelatedTasks,
     listInterruptedWorkspaceSyncs,
     listWaitingWorkspaceSyncs,
+    blocksPoll,
+    firstPass,
     hasPendingResume,
     recordProfilePoll,
     deleteProfile,

@@ -187,16 +187,24 @@ it.effect("returns through the HTTP callback and saves the connection only once"
           customPromptInstructions: null,
         },
       });
-      const reauthorize = Effect.gen(function* () {
-        const auth = yield* service.startConnectorAuth({ ...authInput, id: connector.id });
-        const url = new URL(new URL(auth.authorizationUrl).searchParams.get("redirect_uri")!);
-        url.searchParams.set("state", auth.attemptId);
-        url.searchParams.set("code", "fixture-code");
-        const result = yield* service.handleConnectorAuthCallback(url);
-        return { attemptId: auth.attemptId, result };
-      });
+      const reauthorize = (supportsBindingConfirmation = true, mcpUrl = authInput.mcpUrl) =>
+        Effect.gen(function* () {
+          const auth = yield* service.startConnectorAuth({
+            ...authInput,
+            id: connector.id,
+            supportsBindingConfirmation,
+            mcpUrl,
+          });
+          const url = new URL(new URL(auth.authorizationUrl).searchParams.get("redirect_uri")!);
+          url.searchParams.set("state", auth.attemptId);
+          url.searchParams.set("code", "fixture-code");
+          const result = yield* service.handleConnectorAuthCallback(url);
+          return { attemptId: auth.attemptId, result };
+        });
       visibleScopes = [{ ...scope, id: "6" }];
-      const { attemptId, result } = yield* reauthorize;
+      expect((yield* Effect.flip(reauthorize(false))).operation).toBe("finishConnectorAuth");
+      expect(yield* repository.getConnector(connector.id)).toEqual(legacy);
+      const { attemptId, result } = yield* reauthorize();
       if (!("confirmationToken" in result))
         return yield* Effect.die("Expected replacement confirmation");
       expect(result.affectedRuleCount).toBe(1);
@@ -217,7 +225,7 @@ it.effect("returns through the HTTP callback and saves the connection only once"
         (yield* Effect.flip(service.scanProfileIssues({ profileId: rule.id }))).operation,
       ).toBe("checkProductAccess");
       expect((yield* Effect.flip(service.triggerPoll({ profileId: rule.id }))).operation).toBe(
-        "checkProductAccess",
+        "triggerPoll",
       );
       const second = yield* service.saveProfile({
         ...rule,
@@ -226,7 +234,7 @@ it.effect("returns through the HTTP callback and saves the connection only once"
         scopeId: "6",
       });
       visibleScopes = [{ ...scope, name: "Renamed App" }];
-      expect((yield* reauthorize).result).toMatchObject({
+      expect((yield* reauthorize()).result).toMatchObject({
         id: connector.id,
         status: "connected",
         scopes: visibleScopes,
@@ -236,7 +244,8 @@ it.effect("returns through the HTTP callback and saves the connection only once"
         expect.objectContaining({
           id: rule.id,
           scopeId: scope.id,
-          scopeName: "Renamed App",
+          scopeName: scope.name,
+          requiresRebind: true,
           enabled: false,
         }),
       );
@@ -244,14 +253,32 @@ it.effect("returns through the HTTP callback and saves the connection only once"
       expect(
         (yield* Effect.flip(service.scanProfileIssues({ profileId: second.id }))).operation,
       ).toBe("checkProductAccess");
-      expect(yield* service.scanProfileIssues({ profileId: rule.id })).toMatchObject({
-        issues: [],
-      });
+      expect(
+        (yield* Effect.flip(service.scanProfileIssues({ profileId: rule.id }))).operation,
+      ).toBe("checkProductAccess");
       const rebound = yield* service.saveProfile({ ...second, scopeId: scope.id });
       expect(rebound).toMatchObject({ enabled: true, scopeName: "Renamed App" });
       expect(yield* service.scanProfileIssues({ profileId: second.id })).toMatchObject({
         issues: [],
       });
+      const moved = yield* reauthorize(true, "https://another.example.test/zentao/mcp");
+      if (!("confirmationToken" in moved.result))
+        return yield* Effect.die(
+          "Expected cross-instance confirmation even for matching product IDs",
+        );
+      expect((yield* repository.getProfile(second.id))?.enabled).toBe(true);
+      yield* service.finishConnectorAuth({
+        attemptId: moved.attemptId,
+        confirmationToken: moved.result.confirmationToken,
+      });
+      expect(yield* repository.getProfile(second.id)).toMatchObject({
+        enabled: false,
+        requiresRebind: true,
+      });
+      expect(
+        (yield* Effect.result(service.setProfileEnabled({ profileId: second.id, enabled: true })))
+          ._tag,
+      ).toBe("Failure");
     }).pipe(Effect.provide(IssueAutomationService.layer.pipe(Layer.provideMerge(dependencies))));
   }),
 );

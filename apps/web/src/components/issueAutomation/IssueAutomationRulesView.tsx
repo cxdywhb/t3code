@@ -186,7 +186,8 @@ export function IssueAutomationRulesView({
         ) : (
           profiles.map((prof) => {
             const connector = connectors.find((item) => item.id === prof.connectorId);
-            const unavailable = !connector?.scopes.some((scope) => scope.id === prof.scopeId);
+            const unavailable =
+              prof.requiresRebind || !connector?.scopes.some((scope) => scope.id === prof.scopeId);
             const primaryRepo =
               projects.find((p) => p.id === prof.repositories.primaryProjectId)?.title ??
               prof.repositories.primaryProjectId;

@@ -12691,15 +12691,12 @@
   "442f0b28549f1847": "Search repositories…",
   "000911665fdb0498": "Search repositories",
   "0f7676b618bd6cb4": "Connection verification failed.",
-  "1fd1dc795bd6b6ad": "Ningún producto vinculado es accesible",
   "110545e795759447": ["Reglas que se pausarán si continúas: ", ["count"], "."],
   "d011cd789d40505d": "Platform adapter",
   "c1e72b2795fda9f3": "e.g. Internal ZenTao",
   "534eff1fe5e7cf9c": "Verification failed",
   "870bc5801265fa65": "Publica el informe de diagnóstico y reparación como comentario en el error.",
-  "aa55c3eb5856934a": "Guardar el informe de reparación en X Code.",
   "6863c7f062db822e": "Publica el informe sobre la causa raíz como comentario en el error.",
-  "c206ca87b9d8b74f": "El informe queda en T3 Code. El error en ZenTao no cambia.",
   "c217f280f6caacff": "Una vez confirmado el arreglo en la rama actual, se publica el informe en ZenTao y se marca el error como resuelto.",
   "1bd1fa670f11260f": "Publica el informe de reparación como comentario e intenta marcar el error como resuelto.",
   "5d5154d642c58ecd": "La corrección se realiza en el árbol de trabajo. No se publica ningún comentario ni se marca el error como resuelto.",
@@ -12785,7 +12782,6 @@
   "f29c1e2001b26a03": "Edit platform connection",
   "28060347b0e51adc": "Connect issue platform",
   "a9ae4f0152f0d515": "Comprueba la cuenta y la instancia de ZenTao antes de reemplazar la conexión.",
-  "234eba3140b761b7": "T3 Code completa la conexión cuando autorizas el acceso en el navegador.",
   "2af8e7cbfcc99c2e": "Conecta la misma instancia de ZenTao mediante MCP para restaurar sus reglas.",
   "a8aac6763511c18d": "Introduce la URL de tu servicio MCP de ZenTao y autoriza el acceso en el navegador.",
   "d1321e3e422ce01f": "Platform adapter",
@@ -23238,5 +23234,12 @@
         "v": "v"
       }
     }
-  ]
+  ],
+  "8a7abc05c5bd0926": [
+    ["appName"],
+    " completa la conexión cuando autorizas el acceso en el navegador."
+  ],
+  "b69e6c395a79db61": ["Guardar el informe de reparación en ", ["appName"], "."],
+  "fdda7794fdff9e3c": ["El informe queda en ", ["appName"], ". El error en ZenTao no cambia."],
+  "94670e28eac603cb": "Confirma las vinculaciones de productos y repositorios"
 }

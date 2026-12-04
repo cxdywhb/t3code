@@ -6,27 +6,29 @@ export default Effect.gen(function* () {
   const candidates = yield* sql<{
     task_id: string;
     run_id: string;
+    provider: string;
     status: "completed" | "interrupted" | "cancelled" | "failed";
     completed_at: string;
     root_node: string;
     local_report_only: number;
   }>`
-    SELECT a.task_id, r.run_id, r.status, r.completed_at,
+    SELECT a.task_id, r.run_id, r.status, r.provider, r.completed_at,
       json_extract(r.payload_json, '$.rootNodeId') AS root_node,
-      (a.action_mode = 'diagnose_only' OR (a.action_mode = 'fix_worktree_review'
-        AND p.profile_id IS NOT NULL AND json_extract(p.models_json, '$.reviewModel') IS NULL))
-        AND json_extract(p.policy_json, '$.autoWriteComment') = 0 AS local_report_only
+      (a.action_mode = 'diagnose_only' AND EXISTS (
+        SELECT 1 FROM json_each(a.steps_json) step
+        WHERE json_extract(step.value, '$.message') = '已在原会话完成诊断'
+      )) AS local_report_only
     FROM issue_automation_tasks a
     JOIN orchestration_v2_projection_runs r
       ON r.run_id = a.primary_run_id AND r.thread_id = a.primary_thread_id
-    LEFT JOIN issue_automation_profiles p ON p.profile_id = a.profile_id
     WHERE r.completed_at IS NOT NULL AND r.status IN ('completed','failed','interrupted','cancelled')
       AND a.review_run_id IS NULL AND a.review_thread_id IS NULL AND a.repair_of_task_id IS NULL
       AND a.comment_synced_at IS NULL AND a.state_synced_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs other
         WHERE other.thread_id = r.thread_id AND other.run_id <> r.run_id)
       AND ((a.stage = 'failed' AND a.diagnosis_report IS NULL AND a.last_error IN (
-          'runModelTurn: 模型执行超时（超过 25 分钟）', 'runModelTurn: 模型会话以状态 failed 结束'))
+          'runModelTurn: 模型执行超时（超过 25 分钟）', 'runModelTurn: 模型会话以状态 failed 结束',
+          'runModelTurn: 模型会话以状态 interrupted 结束', 'runModelTurn: 模型会话以状态 cancelled 结束'))
         OR (a.stage = 'completed' AND r.status IN ('failed','cancelled','interrupted')
           AND json_extract(a.steps_json, '$[#-1].message') = '本地自动诊断与修复已完成，可在工作台预览并一键同步至平台'))
   `;
@@ -36,7 +38,20 @@ export default Effect.gen(function* () {
       FROM orchestration_v2_projection_turn_items i JOIN orchestration_v2_projection_messages m
         ON m.message_id = json_extract(i.payload_json, '$.messageId') AND m.run_id = i.run_id
       WHERE i.run_id = ${row.run_id} AND i.type = 'assistant_message' AND i.status = 'completed'
-        AND json_extract(i.payload_json, '$.phase') = 'final_answer' AND m.role = 'assistant'
+        AND (i.node_id IS ${row.root_node})
+        AND (json_extract(i.payload_json, '$.phase') = 'final_answer' OR (
+          ${row.provider} = 'codex' AND ${row.status} = 'completed'
+          AND json_extract(i.payload_json, '$.phase') IS NULL
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items later
+            WHERE later.run_id = i.run_id AND later.node_id IS i.node_id
+              AND later.type = 'assistant_message' AND later.ordinal > i.ordinal)
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages newer
+            WHERE newer.run_id = m.run_id AND newer.role = 'assistant' AND newer.message_id <> m.message_id
+              AND newer.created_at >= m.created_at AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_turn_items linked WHERE linked.run_id = i.run_id
+                  AND json_extract(linked.payload_json,'$.messageId') = newer.message_id
+              ))
+        )) AND m.role = 'assistant'
         AND m.streaming = 0 AND trim(json_extract(m.payload_json, '$.text')) <> ''
       ORDER BY i.ordinal DESC LIMIT 1
     `;

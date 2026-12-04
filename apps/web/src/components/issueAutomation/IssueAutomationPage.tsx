@@ -73,6 +73,7 @@ import {
 import { isElectron } from "~/env";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
+import { useNowMinute } from "~/hooks/useNowMinute";
 import { useNowSecond } from "~/hooks/useNowSecond";
 import { cn } from "~/lib/utils";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -111,6 +112,7 @@ import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
+  analyticsCutoff,
   computeIssueAutomationAnalytics,
   DEFAULT_WORKBENCH_PREFS,
   formatCompactDuration,
@@ -279,16 +281,42 @@ export function IssueAutomationPage() {
   const [page, setPage] = useState(1);
   const [runQuery, setRunQuery] = useState("");
   const [runProjectKey, setRunProjectKey] = useState("all");
-  const analyticsSummary = computeIssueAutomationAnalytics({
-    tasks: snapshot.tasks,
-    range: analyticsRange,
-    scopeMode: analyticsScopeMode,
-    currentConnectorId: activeConnector?.id ?? null,
-    currentScopeId: effectiveScopeId,
-    projectTitleById,
-  });
+  const showAnalytics = activeTab === "analytics" || (activeTab === "runs" && fromAnalytics);
+  const nowMs = Date.parse(`${useNowMinute()}:00Z`);
+  const cutoff = analyticsCutoff(analyticsRange, nowMs);
+  const firstPass = useEnvironmentQuery(
+    showAnalytics && environmentId && snapshot.supportsFirstPassQuery
+      ? issueAutomationEnvironment.firstPass({
+          environmentId,
+          input: {
+            filter: {
+              ...(cutoff === null ? {} : { since: new Date(cutoff).toISOString() }),
+              ...(analyticsScopeMode === "current" && activeConnector && effectiveScopeId
+                ? { connectorId: activeConnector.id, scopeId: effectiveScopeId }
+                : {}),
+            },
+            revision: snapshot.tasks[0]?.updatedAt ?? "",
+          },
+        })
+      : null,
+  );
+  const analyticsSummary = showAnalytics
+    ? computeIssueAutomationAnalytics({
+        tasks: snapshot.tasks,
+        firstPass: snapshot.supportsFirstPassQuery
+          ? (firstPass.data ?? { total: 0, completed: 0 })
+          : undefined,
+        nowMs,
+        range: analyticsRange,
+        scopeMode: analyticsScopeMode,
+        currentConnectorId: activeConnector?.id ?? null,
+        currentScopeId: effectiveScopeId,
+        projectTitleById,
+      })
+    : undefined;
 
-  const runTasks = fromAnalytics ? analyticsSummary.filteredTasks : snapshot.tasks;
+  const runTasks =
+    fromAnalytics && analyticsSummary ? analyticsSummary.filteredTasks : snapshot.tasks;
   const taskGroups = groupIssueAutomationTasks(runTasks);
   const runProjects = new Map<
     string,
@@ -1100,8 +1128,6 @@ export function IssueAutomationPage() {
                   <T>Issue list</T>
                 </Toggle>
                 <Toggle value="runs">
-                  <WorkflowIcon className="size-3.5" />
-                  <T>Runs</T>
                   {snapshot.activeRunCount > 0 ? (
                     <Spinner size="xs" />
                   ) : (
@@ -2032,27 +2058,22 @@ export function IssueAutomationPage() {
               </div>
 
               <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-4 pt-4 sm:px-6">
-                <IssueAutomationAnalyticsView
-                  summary={computeIssueAutomationAnalytics({
-                    tasks: snapshot.tasks,
-                    range: analyticsRange,
-                    scopeMode: analyticsScopeMode,
-                    currentConnectorId: activeConnector?.id ?? null,
-                    currentScopeId: effectiveScopeId,
-                    projectTitleById,
-                  })}
-                  onJumpToRuns={(targetFilter) => {
-                    setFromAnalytics(true);
-                    setRunProjectKey("all");
-                    setRunQuery("");
-                    setInspectorOpen(false);
-                    setPrefs((prev) => ({
-                      ...prev,
-                      activeTab: "runs",
-                      runFilter: targetFilter,
-                    }));
-                  }}
-                />
+                {analyticsSummary && (
+                  <IssueAutomationAnalyticsView
+                    summary={analyticsSummary}
+                    onJumpToRuns={(targetFilter) => {
+                      setFromAnalytics(true);
+                      setRunProjectKey("all");
+                      setRunQuery("");
+                      setInspectorOpen(false);
+                      setPrefs((prev) => ({
+                        ...prev,
+                        activeTab: "runs",
+                        runFilter: targetFilter,
+                      }));
+                    }}
+                  />
+                )}
               </div>
             </div>
           ) : (

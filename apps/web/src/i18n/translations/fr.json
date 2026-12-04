@@ -12771,7 +12771,6 @@
   "442f0b28549f1847": "Search repositories…",
   "000911665fdb0498": "Search repositories",
   "0f7676b618bd6cb4": "Connection verification failed.",
-  "1fd1dc795bd6b6ad": "Aucun produit associé n’est accessible",
   "110545e795759447": [
     "Nombre de règles qui seront suspendues si vous continuez : ",
     ["count"],
@@ -12781,9 +12780,7 @@
   "c1e72b2795fda9f3": "e.g. Internal ZenTao",
   "534eff1fe5e7cf9c": "Verification failed",
   "870bc5801265fa65": "Publie le rapport de diagnostic et de correction en commentaire du bug.",
-  "aa55c3eb5856934a": "Conserver le rapport de correction dans X Code.",
   "6863c7f062db822e": "Publie le rapport sur la cause du bug en commentaire.",
-  "c206ca87b9d8b74f": "Le rapport reste dans T3 Code. Le bug reste inchangé dans ZenTao.",
   "c217f280f6caacff": "Une fois le correctif enregistré dans un commit sur la branche actuelle, le rapport est publié dans ZenTao et le bug est marqué comme résolu.",
   "1bd1fa670f11260f": "Publie le rapport de correction en commentaire et tente de marquer le bug comme résolu.",
   "5d5154d642c58ecd": "La correction se fait dans l’arbre de travail. Aucun commentaire n’est publié et le bug n’est pas marqué comme résolu.",
@@ -12869,7 +12866,6 @@
   "f29c1e2001b26a03": "Edit platform connection",
   "28060347b0e51adc": "Connect issue platform",
   "a9ae4f0152f0d515": "Vérifiez le compte et l’instance ZenTao avant de remplacer cette connexion.",
-  "234eba3140b761b7": "T3 Code finalise la connexion dès que vous autorisez l’accès dans votre navigateur.",
   "2af8e7cbfcc99c2e": "Connectez la même instance ZenTao via MCP pour rétablir ses règles existantes.",
   "a8aac6763511c18d": "Saisissez l’URL de votre service MCP ZenTao, puis autorisez l’accès dans votre navigateur.",
   "d1321e3e422ce01f": "Platform adapter",
@@ -23355,5 +23351,16 @@
         "v": "v"
       }
     }
-  ]
+  ],
+  "8a7abc05c5bd0926": [
+    ["appName"],
+    " finalise la connexion dès que vous autorisez l’accès dans votre navigateur."
+  ],
+  "b69e6c395a79db61": ["Conserver le rapport de correction dans ", ["appName"], "."],
+  "fdda7794fdff9e3c": [
+    "Le rapport reste dans ",
+    ["appName"],
+    ". Le bug reste inchangé dans ZenTao."
+  ],
+  "94670e28eac603cb": "Confirmer les associations entre produits et dépôts"
 }

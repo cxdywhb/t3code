@@ -168,6 +168,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.issueTrackersList]: AuthOrchestrationReadScope,
   [WS_METHODS.issueTrackersConnect]: AuthSettingsWriteScope,
   [WS_METHODS.issueTrackersBindProject]: AuthSettingsWriteScope,
+  [WS_METHODS.issueAutomationFirstPass]: AuthOrchestrationReadScope,
   [WS_METHODS.issueAutomationGetState]: AuthOrchestrationReadScope,
   [WS_METHODS.issueAutomationSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.issueAutomationListRemoteIssues]: AuthOrchestrationReadScope,

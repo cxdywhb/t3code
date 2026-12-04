@@ -102,6 +102,7 @@ it.each([false, true])(
     await authorize.click();
     await expect.element(page.getByRole("button", { name: "Open sign-in page" })).toBeVisible();
     expect(start).toHaveBeenCalledExactlyOnceWith({
+      supportsBindingConfirmation: true,
       id: legacy.id,
       platform: legacy.platform,
       name: legacy.name,

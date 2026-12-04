@@ -12498,15 +12498,12 @@
   "442f0b28549f1847": "Search repositories…",
   "000911665fdb0498": "Search repositories",
   "0f7676b618bd6cb4": "Connection verification failed.",
-  "1fd1dc795bd6b6ad": "No bound products are accessible",
   "110545e795759447": ["Rules that will be paused if you continue: ", ["count"], "."],
   "d011cd789d40505d": "Platform adapter",
   "c1e72b2795fda9f3": "e.g. Internal ZenTao",
   "534eff1fe5e7cf9c": "Verification failed",
   "870bc5801265fa65": "Post the diagnosis and repair report as a bug comment.",
-  "aa55c3eb5856934a": "Keep the repair report in X Code.",
   "6863c7f062db822e": "Post the root cause report as a bug comment.",
-  "c206ca87b9d8b74f": "The report stays in T3 Code. The ZenTao bug stays unchanged.",
   "c217f280f6caacff": "After the fix is committed to the current branch, post the repair report and mark the bug as resolved in ZenTao.",
   "1bd1fa670f11260f": "Post the repair report as a bug comment and try to mark the bug as resolved.",
   "5d5154d642c58ecd": "The fix still runs in the worktree. No comment is posted and the bug is not marked as resolved.",
@@ -12592,7 +12589,6 @@
   "f29c1e2001b26a03": "Edit platform connection",
   "28060347b0e51adc": "Connect issue platform",
   "a9ae4f0152f0d515": "Check the ZenTao account and instance before replacing this connection.",
-  "234eba3140b761b7": "T3 Code completes the connection after you approve access in your browser.",
   "2af8e7cbfcc99c2e": "Connect the same ZenTao instance through MCP to restore its existing rules.",
   "a8aac6763511c18d": "Enter your ZenTao MCP service URL, then authorize in your browser.",
   "d1321e3e422ce01f": "Platform adapter",
@@ -22949,5 +22945,12 @@
         "v": "v"
       }
     }
-  ]
+  ],
+  "8a7abc05c5bd0926": [
+    ["appName"],
+    " completes the connection after you approve access in your browser."
+  ],
+  "b69e6c395a79db61": ["Keep the repair report in ", ["appName"], "."],
+  "fdda7794fdff9e3c": ["The report stays in ", ["appName"], ". The ZenTao bug stays unchanged."],
+  "94670e28eac603cb": "Confirm the product and repository bindings"
 }

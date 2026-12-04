@@ -1,5 +1,4 @@
 import { isIssueAutomationFeishuWebhook, type IssueAutomationTask } from "@t3tools/contracts";
-import { redactAndTruncateProviderText } from "@t3tools/provider-core/server/failure";
 import { issueAutomationWorkbenchTitleZh } from "@t3tools/shared/issueAutomationTitle";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -22,17 +21,13 @@ type FeishuTask = Pick<
 >;
 
 function repairFailureStatus(task: FeishuTask): string {
-  const reason = task.lastError
-    ?.trim()
-    .split(/[\r\n]/u, 1)[0]
-    ?.replace(/^(?:runModelTurn|waitForModelResult|Error):\s*/u, "");
-  if (!reason) return "修复任务失败";
-  // Webhook credentials can also occur in URL paths in upstream errors.
-  const summary = redactAndTruncateProviderText(
-    reason.replace(/https?:\/\/[^\s<>"']+/giu, "[链接]"),
-    160,
-  );
-  return `修复任务失败：${summary}`;
+  if (/at capacity|capacity limit|资源不足/i.test(task.lastError ?? ""))
+    return "修复任务失败：模型容量不足";
+  if (/interrupted|cancelled/.test(task.lastError ?? "")) return "修复任务失败：模型运行已中止";
+  if (task.lastError === "未检测到本次修复产生的代码变更") return "修复任务失败：未检测到代码变更";
+  if (/超时|timed out|waitForModelResult/i.test(task.lastError ?? ""))
+    return "修复任务失败：等待模型超时";
+  return "修复任务失败";
 }
 
 function formatTaskStatus(task: FeishuTask, hasConfirmedRepair: boolean) {

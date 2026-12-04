@@ -10,6 +10,7 @@ import {
 import {
   WS_METHODS,
   type EnvironmentId,
+  type IssueAutomationFirstPassInput,
   type IssueAutomationProfile,
   type IssueAutomationStateSnapshot,
 } from "@t3tools/contracts";
@@ -41,6 +42,11 @@ function createIssueAutomationAtoms() {
     tag: WS_METHODS.issueAutomationSubscribe,
   });
 
+  const firstPass = createEnvironmentQueryAtomFamily(connectionAtomRuntime, {
+    label: "environment-data:issue-automation:first-pass",
+    execute: ({ filter }: { filter: IssueAutomationFirstPassInput; revision: string }) =>
+      request(WS_METHODS.issueAutomationFirstPass, filter),
+  });
   const remoteIssues = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
     label: "environment-data:issue-automation:remote-issues",
     tag: WS_METHODS.issueAutomationListRemoteIssues,
@@ -88,6 +94,7 @@ function createIssueAutomationAtoms() {
   return {
     stateQuery,
     stateStream,
+    firstPass,
     remoteIssues: (query: Parameters<typeof remoteIssues>[0]) =>
       remoteIssues({ ...query, input: { ...query.input, ...pauseStages } }),
     remoteIssueDetail: (query: Parameters<typeof remoteIssueDetail>[0]) =>

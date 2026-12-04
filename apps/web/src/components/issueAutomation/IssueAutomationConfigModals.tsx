@@ -1,3 +1,4 @@
+import { APP_DISPLAY_NAME } from "~/branding";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { inferProjectTitleFromPath } from "@t3tools/client-runtime/state/projects";
@@ -671,6 +672,7 @@ export function ConnectorModal({
         platform: IssueAutomationPlatformKind.make(platform),
         name: name.trim(),
         mcpUrl: mcpUrl.trim(),
+        supportsBindingConfirmation: true,
         baseUrl: initial?.baseUrl ?? "",
         ...(callbackBaseUrl === undefined ? {} : { callbackBaseUrl }),
       },
@@ -720,7 +722,7 @@ export function ConnectorModal({
             {confirmation ? (
               <T>Check the ZenTao account and instance before replacing this connection.</T>
             ) : authorization?.automatic ? (
-              <T>T3 Code completes the connection after you approve access in your browser.</T>
+              gt`${{ appName: APP_DISPLAY_NAME }} completes the connection after you approve access in your browser.`
             ) : authorization ? (
               <T>
                 Approve access in your browser. It then opens a page that may not load: copy that
@@ -742,7 +744,7 @@ export function ConnectorModal({
           >
             {confirmation ? (
               <Alert variant="warning">
-                <AlertTitle>{gt`No bound products are accessible`}</AlertTitle>
+                <AlertTitle>{gt`Confirm the product and repository bindings`}</AlertTitle>
                 <AlertDescription>
                   {gt`Rules that will be paused if you continue: ${{ count: confirmation.affectedRuleCount }}.`}
                 </AlertDescription>
@@ -1005,7 +1007,9 @@ export function ProfileModal({
   const activeConnector = connectors.find((c) => c.id === connectorId) ?? firstConnector;
 
   const activeSortedScopes = activeConnector ? sortScopesByIdDesc(activeConnector.scopes) : [];
-  const initialScope = initial?.scopeId ?? defaultScopeId ?? activeSortedScopes[0]?.id ?? "";
+  const initialScope = initial?.requiresRebind
+    ? ""
+    : (initial?.scopeId ?? defaultScopeId ?? activeSortedScopes[0]?.id ?? "");
   const [scopeId, setScopeId] = useState<string>(initialScope);
   const [name, setName] = useState(
     initial?.name ?? activeSortedScopes.find((s) => s.id === initialScope)?.name ?? "",
@@ -1013,7 +1017,9 @@ export function ProfileModal({
   const [enabled, setEnabled] = useState<boolean>(initial?.enabled ?? true);
 
   const [primaryProjectId, setPrimaryProjectId] = useState<string>(
-    initial?.repositories.primaryProjectId ?? projects[0]?.id ?? "",
+    initial?.requiresRebind
+      ? ""
+      : (initial?.repositories.primaryProjectId ?? projects[0]?.id ?? ""),
   );
   const primaryProject = projects.find((project) => project.id === primaryProjectId);
   const [linkedProjectIds, setLinkedProjectIds] = useState<ReadonlyArray<ProjectId>>(
@@ -1113,16 +1119,16 @@ export function ProfileModal({
       case "fix_worktree_review":
         return autoWriteComment
           ? gt`Post the diagnosis and repair report as a bug comment.`
-          : gt`Keep the repair report in X Code.`;
+          : gt`Keep the repair report in ${{ appName: APP_DISPLAY_NAME }}.`;
       case "diagnose_only":
         return autoWriteComment
           ? gt`Post the root cause report as a bug comment.`
-          : gt`The report stays in T3 Code. The ZenTao bug stays unchanged.`;
+          : gt`The report stays in ${{ appName: APP_DISPLAY_NAME }}. The ZenTao bug stays unchanged.`;
       case "auto_resolve":
         if (resolveAfterCommit)
           return autoWriteComment
             ? gt`After the fix is committed to the current branch, post the repair report and mark the bug as resolved in ZenTao.`
-            : gt`Keep the repair report in X Code.`;
+            : gt`Keep the repair report in ${{ appName: APP_DISPLAY_NAME }}.`;
         return autoWriteComment
           ? gt`Post the repair report as a bug comment and try to mark the bug as resolved.`
           : gt`The fix still runs in the worktree. No comment is posted and the bug is not marked as resolved.`;

@@ -12733,15 +12733,12 @@
   "442f0b28549f1847": "Search repositories…",
   "000911665fdb0498": "Search repositories",
   "0f7676b618bd6cb4": "Connection verification failed.",
-  "1fd1dc795bd6b6ad": "Nenhum produto vinculado está acessível",
   "110545e795759447": ["Regras que serão pausadas se você continuar: ", ["count"], "."],
   "d011cd789d40505d": "Platform adapter",
   "c1e72b2795fda9f3": "e.g. Internal ZenTao",
   "534eff1fe5e7cf9c": "Verification failed",
   "870bc5801265fa65": "Publica o relatório de diagnóstico e correção como comentário no bug.",
-  "aa55c3eb5856934a": "Manter o relatório de correção no X Code.",
   "6863c7f062db822e": "Publica o relatório da causa raiz como comentário no bug.",
-  "c206ca87b9d8b74f": "O relatório fica no T3 Code. O bug no ZenTao permanece inalterado.",
   "c217f280f6caacff": "Após o commit da correção na branch atual, o relatório é publicado no ZenTao e o bug é marcado como resolvido.",
   "1bd1fa670f11260f": "Publica o relatório de correção como comentário e tenta marcar o bug como resolvido.",
   "5d5154d642c58ecd": "A correção é feita na árvore de trabalho. Nenhum comentário é publicado e o bug não é marcado como resolvido.",
@@ -12827,7 +12824,6 @@
   "f29c1e2001b26a03": "Edit platform connection",
   "28060347b0e51adc": "Connect issue platform",
   "a9ae4f0152f0d515": "Verifique a conta e a instância do ZenTao antes de substituir a conexão.",
-  "234eba3140b761b7": "O T3 Code conclui a conexão quando você autoriza o acesso no navegador.",
   "2af8e7cbfcc99c2e": "Conecte a mesma instância do ZenTao via MCP para restaurar as regras existentes.",
   "a8aac6763511c18d": "Insira a URL do seu serviço MCP do ZenTao e autorize o acesso no navegador.",
   "d1321e3e422ce01f": "Platform adapter",
@@ -23253,5 +23249,17 @@
         "v": "v"
       }
     }
-  ]
+  ],
+  "8a7abc05c5bd0926": [
+    "O ",
+    ["appName"],
+    " conclui a conexão quando você autoriza o acesso no navegador."
+  ],
+  "b69e6c395a79db61": ["Manter o relatório de correção no ", ["appName"], "."],
+  "fdda7794fdff9e3c": [
+    "O relatório fica no ",
+    ["appName"],
+    ". O bug no ZenTao permanece inalterado."
+  ],
+  "94670e28eac603cb": "Confirme os vínculos entre produtos e repositórios"
 }

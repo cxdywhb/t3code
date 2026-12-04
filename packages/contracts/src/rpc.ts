@@ -246,6 +246,7 @@ import {
   IssueAutomationGetRemoteIssueDetailInput,
   IssueAutomationListRemoteIssuesInput,
   IssueAutomationListRemoteIssuesResult,
+  IssueAutomationFirstPassInput,
   IssueAutomationPauseStagesInput,
   IssueAutomationProfile,
   IssueAutomationRefreshScopesInput,
@@ -791,6 +792,7 @@ export const WS_METHODS = {
   issueTrackersBindProject: "issueTrackers.bindProject",
 
   // Pluggable issue automation methods
+  issueAutomationFirstPass: "issueAutomation.firstPass",
   issueAutomationGetState: "issueAutomation.getState",
   issueAutomationSubscribe: "issueAutomation.subscribe",
   issueAutomationStartConnectorAuth: "issueAutomation.startConnectorAuth",
@@ -1717,6 +1719,12 @@ const WsIssueTrackersBindProjectRpc = Rpc.make(WS_METHODS.issueTrackersBindProje
 });
 
 const IssueAutomationRpcError = Schema.Union([IssueAutomationError, EnvironmentAuthorizationError]);
+
+const WsIssueAutomationFirstPassRpc = Rpc.make(WS_METHODS.issueAutomationFirstPass, {
+  payload: IssueAutomationFirstPassInput,
+  success: Schema.Struct({ total: Schema.Int, completed: Schema.Int }),
+  error: IssueAutomationRpcError,
+});
 
 const WsIssueAutomationGetStateRpc = Rpc.make(WS_METHODS.issueAutomationGetState, {
   payload: IssueAutomationPauseStagesInput,
@@ -3146,6 +3154,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
   WsIssueAutomationGetStateRpc,
+  WsIssueAutomationFirstPassRpc,
   WsIssueAutomationSubscribeRpc,
   WsIssueAutomationStartConnectorAuthRpc,
   WsIssueAutomationFinishConnectorAuthRpc,

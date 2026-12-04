@@ -1,0 +1,42 @@
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as Repository from "./IssueAutomationRepository.ts";
+
+it.effect("aggregates the original attempt beyond the 1,000-row snapshot", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const repo = yield* Repository.IssueAutomationRepository;
+    yield* sql`WITH RECURSIVE attempts(n) AS (VALUES (0) UNION ALL SELECT n+1 FROM attempts WHERE n<1001)
+      INSERT INTO issue_automation_tasks(task_id,connector_id,platform,scope_id,scope_name,issue_key,display_key,issue_title,
+        issue_url,issue_status,trigger_kind,action_mode,stage,assigned_model_label,created_at,updated_at)
+      SELECT printf('%05d',n),'tracker','zentao','7','Seven','4','#4','Issue','https://example.test','active','manual','diagnose_only',
+        CASE n WHEN 0 THEN 'completed' ELSE 'failed' END,'model',
+        CASE n WHEN 0 THEN '2026-11-01T00:00:00.000Z' ELSE '2026-12-01T00:00:00.000Z' END,
+        CASE n WHEN 0 THEN '2026-11-01T00:00:00.000Z' ELSE '2026-12-01T00:00:00.000Z' END FROM attempts`;
+    const visible = yield* repo.listTasks();
+    expect(visible.length).toBe(1000);
+    expect(visible.every((task) => task.isRepeatAttempt)).toBe(true);
+    expect(yield* repo.firstPass({ scopeId: "7" })).toEqual({ total: 1, completed: 1 });
+    expect(yield* repo.firstPass({ since: "2026-12-01T00:00:00.000Z" })).toEqual({
+      total: 0,
+      completed: 0,
+    });
+    expect(yield* repo.firstPass({ scopeId: "8" })).toEqual({ total: 0, completed: 0 });
+    const plan = yield* sql<{
+      detail: string;
+    }>`EXPLAIN QUERY PLAN SELECT 1 FROM issue_automation_tasks
+      WHERE connector_id='tracker' AND scope_id='7' AND issue_key='4' AND (created_at,task_id)<('2026-12-01','00300')`;
+    expect(plan.some((row) => row.detail.includes("idx_automation_first_attempt"))).toBe(true);
+    const waitingPlan = yield* sql<{
+      detail: string;
+    }>`EXPLAIN QUERY PLAN SELECT task_id FROM issue_automation_tasks
+      WHERE stage='needs_human' AND json_type(workspace_sync_json,'$.waitingOn')='object'`;
+    expect(waitingPlan.some((row) => row.detail.includes("idx_automation_waiting_sync"))).toBe(
+      true,
+    );
+  }).pipe(Effect.provide(Repository.layer.pipe(Layer.provideMerge(Sqlite.layerMemory)))),
+);
