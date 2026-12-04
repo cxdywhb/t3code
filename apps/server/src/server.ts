@@ -66,6 +66,7 @@ import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as IssueAutomationRepository from "./issueAutomation/IssueAutomationRepository.ts";
 import * as IssueAutomationService from "./issueAutomation/IssueAutomationService.ts";
 import * as IssueAutomationOAuthCallback from "./issueAutomation/oauthCallbackHttp.ts";
+import * as FeishuBaseConnection from "./feishuBase/FeishuBaseConnection.ts";
 import * as IssueAutomationPluginRegistry from "./issueAutomation/plugin/PluginRegistry.ts";
 import * as PrReviewService from "./prReview/PrReviewService.ts";
 import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
@@ -977,7 +978,15 @@ const layerMakeRoutes = Layer.mergeAll(
     ).pipe(Layer.provideMerge(HandoffGit.layer)),
   ),
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
-  Layer.provide(layerPullRequestService),
+  Layer.provide(
+    Layer.merge(
+      layerPullRequestService,
+      FeishuBaseConnection.layer.pipe(
+        Layer.provide(layerRelayClient),
+        Layer.provide(layerScheduledTaskWebhookOrigin),
+      ),
+    ),
+  ),
   Layer.provide(
     IssueAutomationService.layer.pipe(
       Layer.provide(
