@@ -149,7 +149,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       yield* git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature"]);
       assert.equal((yield* sync("feature")).status, "pending");
       yield* git(["switch", "main"]);
+      const pendingMain = yield* sync("main", true);
+      assert.equal(pendingMain.status, "pending");
+      assert.include(pendingMain.message, "暂存");
+      assert.equal(yield* git(["show", ":unrelated"]), "staged");
+      assert.equal(yield* fs.readFileString(`${cwd}/unrelated`), "unstaged");
+      yield* git(["stash", "push", "--", "unrelated"]);
       assert.equal((yield* sync("main", true)).status, "committed");
+      yield* git(["stash", "pop", "--index"]);
       yield* git(["switch", "-c", "diverged", base]);
       yield* fs.writeFileString(`${cwd}/file`, "other commit\n");
       yield* git(["restore", `--source=${repair}`, "--staged", "--worktree", "--", "new.bin"]);

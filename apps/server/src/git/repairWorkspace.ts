@@ -1,6 +1,7 @@
 import { GitCommandError, type IssueAutomationWorkspaceSync } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 
 import type { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
@@ -28,6 +29,7 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
   const hasUnfinishedOperation = Effect.fn(function* (cwd: string) {
     const markers = [
       "MERGE_HEAD",
+      "AUTO_MERGE",
       "CHERRY_PICK_HEAD",
       "REVERT_HEAD",
       "rebase-merge",
@@ -53,6 +55,7 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
         "for-each-ref",
         "--include-root-refs",
         "--format=%(refname)",
+        "AUTO_MERGE",
         "CHERRY_PICK_HEAD",
         "REVERT_HEAD",
       ])) !== ""
@@ -168,6 +171,16 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
     return yield* withWorkspaceLease(
       root,
       Effect.gen(function* (): Effect.fn.Return<RepairPublication, GitCommandError> {
+        const indexPath = yield* read(root, [
+          "rev-parse",
+          "--path-format=absolute",
+          "--git-path",
+          "index",
+        ]);
+        const readIndex = fs
+          .stat(indexPath)
+          .pipe(Effect.mapError(() => failure(root, "无法检查当前 Git 索引。")));
+        const initialIndex = yield* readIndex;
         const branchRef = `refs/heads/${sync.branch}`;
         const branchMatches = () =>
           run(root, ["symbolic-ref", "-q", "HEAD"], true).pipe(
@@ -268,6 +281,40 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
               checkWorktree: Effect.gen(function* () {
                 if (yield* hasUnfinishedOperation(root)) {
                   return yield* failure(root, "当前工作区有未完成的 Git 操作。请处理后确认同步。");
+                }
+                // Some merge strategies release index.lock before writing MERGE_HEAD.
+                const current = yield* readIndex;
+                if (
+                  initialIndex.dev !== current.dev ||
+                  Option.isNone(initialIndex.ino) ||
+                  initialIndex.ino.value === 0n ||
+                  initialIndex.ino.value !== Option.getOrUndefined(current.ino) ||
+                  initialIndex.size !== current.size ||
+                  Option.getOrUndefined(initialIndex.mtime)?.getTime() !==
+                    Option.getOrUndefined(current.mtime)?.getTime()
+                ) {
+                  return yield* failure(
+                    root,
+                    "同步期间 Git 索引已改变或无法核实，请处理当前 Git 操作后重试。",
+                  );
+                }
+                // A merge using the resolve strategy may have staged its tree before we arrived.
+                // Git sets ORIG_HEAD to HEAD first and leaves no other marker until after the index write.
+                const staged = yield* run(
+                  root,
+                  ["diff-index", "--quiet", "--cached", "--ignore-submodules=none", head, "--"],
+                  true,
+                );
+                if (staged.exitCode === 0) return;
+                if (staged.exitCode !== 1) return yield* failure(root, "无法核实当前 Git 暂存区。");
+                const orig = yield* run(root, ["rev-parse", "--verify", "-q", "ORIG_HEAD"], true);
+                if (orig.exitCode === 1) return;
+                if (orig.exitCode !== 0) return yield* failure(root, "无法核实当前 Git 操作。");
+                if (orig.stdout.trimEnd() === head) {
+                  return yield* failure(
+                    root,
+                    "当前暂存内容可能来自尚未写完的 Git 合并。请先完成 Git 操作。若由你手动暂存，可先提交、搁置或取消暂存后重试。",
+                  );
                 }
               }),
             },

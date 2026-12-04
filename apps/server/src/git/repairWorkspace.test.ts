@@ -26,7 +26,15 @@ it.effect.each([
   "untracked file",
   "ref lock",
   "sparse checkout",
+  "unrelated staged edits",
+  "unrelated staged edits after soft reset",
+  "unrelated staged edits in new worktree",
   "open merge",
+  "in-flight merge",
+  "already in-flight merge",
+  "in-flight resolve merge",
+  "already in-flight resolve merge",
+  "already in-flight reftable merge",
   "ref contention and edits",
   "reftable and SHA-256",
   "reftable cherry-pick",
@@ -44,7 +52,11 @@ it.effect.each([
         .execute({ operation: "repair.test", cwd, args })
         .pipe(Effect.map((r) => r.stdout.trimEnd()));
     const init = ["-c", "init.defaultRefFormat=files", "init", "-b", "fixture"];
-    if (race === "reftable and SHA-256" || race === "reftable cherry-pick") {
+    if (
+      race === "reftable and SHA-256" ||
+      race === "reftable cherry-pick" ||
+      race === "already in-flight reftable merge"
+    ) {
       const help = yield* external.execute({
         operation: "repair.test",
         cwd: source,
@@ -58,6 +70,8 @@ it.effect.each([
     yield* git(source, init);
     yield* git(source, ["config", "user.name", "Test"]);
     yield* git(source, ["config", "user.email", "test@example.com"]);
+    yield* git(source, ["commit", "--allow-empty", "-m", "initial"]);
+    const initial = yield* git(source, ["rev-parse", "HEAD"]);
     yield* fs.writeFileString(`${source}/.gitignore`, "ignored.bin\n");
     yield* fs.writeFileString(`${source}/notes`, "original notes\n");
     yield* git(source, ["add", "."]);
@@ -79,13 +93,22 @@ it.effect.each([
     yield* git(source, ["commit", "-m", "repair"]);
     const repair = yield* git(source, ["rev-parse", "HEAD"]);
     yield* git(source, ["branch", "other", base]);
-    if (race === "open merge") {
+    const resolveMerge =
+      race === "in-flight resolve merge" || race === "already in-flight resolve merge";
+    const earlyMerge =
+      race === "already in-flight merge" ||
+      race === "already in-flight resolve merge" ||
+      race === "already in-flight reftable merge";
+    const inflightMerge = race === "in-flight merge" || earlyMerge || resolveMerge;
+    if (race === "open merge" || inflightMerge) {
       yield* git(source, ["switch", "-c", "in-progress", base]);
       yield* fs.writeFileString(`${source}/merged-file`, "other merge\n");
       yield* git(source, ["add", "merged-file"]);
       yield* git(source, ["commit", "-m", "external change"]);
     }
-    yield* git(source, ["worktree", "add", "-b", "target", target, base]);
+    const freshWorktree = race === "unrelated staged edits in new worktree";
+    yield* git(source, ["worktree", "add", "-b", "target", target, freshWorktree ? base : initial]);
+    if (!freshWorktree) yield* git(target, ["merge", "--ff-only", base]);
     if (race === "sparse checkout")
       yield* git(target, ["sparse-checkout", "set", "--no-cone", "/notes", "/.gitignore"]);
     yield* git(target, ["update-index", "--split-index"]);
@@ -94,7 +117,20 @@ it.effect.each([
       yield* git(target, ["add", "notes"]);
       yield* fs.writeFileString(`${target}/notes`, "unstaged notes\n");
     });
-    if (race !== "open merge") yield* editNotes;
+    if (race !== "open merge" && !inflightMerge) yield* editNotes;
+    const ambiguousStaging = freshWorktree || race === "unrelated staged edits after soft reset";
+    const onlyStaged = race === "unrelated staged edits" || ambiguousStaging;
+    if (onlyStaged) {
+      yield* fs.writeFileString(`${target}/notes`, "staged notes\n");
+      if (race === "unrelated staged edits after soft reset")
+        yield* git(target, ["reset", "--soft", "HEAD"]);
+      assert.equal(
+        yield* git(target, ["rev-parse", "ORIG_HEAD"]),
+        ambiguousStaging ? base : initial,
+      );
+      assert.equal(yield* git(target, ["diff", "--cached", "--name-status"]), "M\tnotes");
+      assert.equal(yield* git(target, ["diff", "--name-status"]), "");
+    }
 
     const hooks = `${dir}/hooks`;
     yield* fs.makeDirectory(hooks);
@@ -105,39 +141,52 @@ it.effect.each([
     );
     yield* fs.chmod(`${hooks}/post-merge`, 0o755);
     const scope = yield* Effect.scope;
-    const switchGate = `${hooks}/continue-switch`;
-    const releaseSwitch = fs.writeFileString(switchGate, "").pipe(Effect.orDie);
-    let finishSwitch: Effect.Effect<void> | undefined;
-    if (race === "prepared switch") {
+    const peerGate = `${hooks}/continue-peer`;
+    const releasePeer = fs.writeFileString(peerGate, "").pipe(Effect.orDie);
+    let finishPeer: Effect.Effect<void> | undefined;
+    let peerSharedIndex: string | undefined;
+    if (race === "prepared switch" || inflightMerge) {
+      const hook = `${hooks}/${inflightMerge ? "post-index-change" : "reference-transaction"}`;
+      const ready = inflightMerge
+        ? "require('node:child_process').spawnSync('git', ['ls-files', '--error-unmatch', '--', 'merged-file']).status === 0"
+        : "process.argv[2] === 'prepared'";
       yield* fs.writeFileString(
-        `${hooks}/reference-transaction`,
+        hook,
         [
           "#!/usr/bin/env node",
-          "if (process.argv[2] === 'prepared' && process.env.T3_TEST_SWITCH_GATE) {",
-          "  const fs = require('node:fs');",
-          "  const gate = process.env.T3_TEST_SWITCH_GATE;",
+          "const fs = require('node:fs');",
+          "const gate = process.env.T3_TEST_PEER_GATE;",
+          `if (gate && !fs.existsSync(gate) && ${ready}) {`,
           "  const watcher = fs.watch(__dirname, () => { if (fs.existsSync(gate)) watcher.close(); });",
           "  if (fs.existsSync(gate)) watcher.close();",
-          "  else process.stderr.write('switch prepared\\n');",
-          "  setTimeout(() => process.exit(1), 5000).unref();",
+          "  else process.stderr.write('peer paused\\n');",
+          "  setTimeout(() => process.exit(1), 8000).unref();",
           "}",
         ].join("\n"),
       );
-      yield* fs.chmod(`${hooks}/reference-transaction`, 0o755);
-      yield* Effect.addFinalizer(() => releaseSwitch);
+      yield* fs.chmod(hook, 0o755);
+      yield* Effect.addFinalizer(() => releasePeer);
     }
-    const pauseSwitch = Effect.gen(function* () {
+    const pausePeer = Effect.gen(function* () {
       const prepared = yield* Deferred.make<void>();
       const child = yield* external
         .execute({
-          operation: "repair.test.preparedSwitch",
+          operation: "repair.test.pausedPeer",
           cwd: target,
-          args: ["switch", "other"],
-          env: { T3_TEST_SWITCH_GATE: switchGate },
-          timeoutMs: 5_000,
+          args: inflightMerge
+            ? [
+                "merge",
+                "--no-ff",
+                "--no-commit",
+                ...(resolveMerge ? ["-s", "resolve"] : []),
+                "in-progress",
+              ]
+            : ["switch", "other"],
+          env: { T3_TEST_PEER_GATE: peerGate },
+          timeoutMs: 10_000,
           progress: {
             onStderrLine: (line) =>
-              line === "switch prepared"
+              line === "peer paused"
                 ? Effect.asVoid(Deferred.succeed(prepared, undefined))
                 : Effect.void,
           },
@@ -145,13 +194,21 @@ it.effect.each([
         .pipe(Effect.forkIn(scope));
       yield* Effect.raceFirst(
         Deferred.await(prepared),
-        Fiber.join(child).pipe(Effect.andThen(Effect.die("git switch never paused"))),
+        Fiber.join(child).pipe(Effect.andThen(Effect.die("external Git never paused"))),
       );
       const admin = yield* git(target, ["rev-parse", "--absolute-git-dir"]);
       assert.isFalse(yield* fs.exists(`${admin}/index.lock`));
-      assert.isTrue(yield* fs.exists(`${admin}/HEAD.lock`));
+      if (inflightMerge) {
+        peerSharedIndex = yield* git(target, ["rev-parse", "--shared-index-path"]);
+        assert.isFalse(yield* fs.exists(`${admin}/MERGE_HEAD`));
+        assert.equal(yield* git(target, ["show", ":merged-file"]), "other merge");
+        if (resolveMerge || race === "already in-flight reftable merge")
+          assert.isFalse(yield* fs.exists(`${admin}/AUTO_MERGE`));
+        if (race === "already in-flight reftable merge")
+          assert.isNotEmpty(yield* git(target, ["rev-parse", "--verify", "AUTO_MERGE"]));
+      } else assert.isTrue(yield* fs.exists(`${admin}/HEAD.lock`));
       assert.equal(yield* git(target, ["symbolic-ref", "--short", "HEAD"]), "target");
-      return releaseSwitch.pipe(Effect.andThen(Fiber.join(child)), Effect.asVoid, Effect.orDie);
+      return releasePeer.pipe(Effect.andThen(Fiber.join(child)), Effect.asVoid, Effect.orDie);
     });
     const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
     let interleaved = false;
@@ -161,12 +218,13 @@ it.effect.each([
         ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             if (
-              finishSwitch &&
+              !inflightMerge &&
+              finishPeer &&
               ChildProcess.isStandardCommand(command) &&
               command.args.includes("update-ref") &&
               command.args.includes("--stdin")
             ) {
-              yield* finishSwitch;
+              yield* finishPeer;
             }
             if (
               race === "ref contention and edits" &&
@@ -184,6 +242,7 @@ it.effect.each([
               (race === "earlier switch" ||
               race === "prepared switch" ||
               race === "open merge" ||
+              inflightMerge ||
               race === "reftable cherry-pick" ||
               race === "ref lock" ||
               race === "ref contention and edits"
@@ -191,8 +250,8 @@ it.effect.each([
                 : command.args.includes("merge") || command.args.includes("read-tree"))
             ) {
               interleaved = true;
-              if (race === "prepared switch") {
-                finishSwitch = yield* pauseSwitch.pipe(Effect.orDie);
+              if (race === "prepared switch" || inflightMerge) {
+                finishPeer = yield* pausePeer.pipe(Effect.orDie);
               } else if (race === "branch switch" || race === "earlier switch") {
                 yield* external
                   .execute({
@@ -236,6 +295,10 @@ it.effect.each([
         ),
       ),
     );
+    if (earlyMerge) {
+      interleaved = true;
+      finishPeer = yield* pausePeer;
+    }
     const result = yield* makeRepairWorkspace(guarded, fs).syncWorkspaceRepair(
       target,
       { status: "pending", base, repair, branch: "target" },
@@ -243,6 +306,41 @@ it.effect.each([
       true,
     );
 
+    if (inflightMerge && finishPeer) {
+      assert.equal(yield* git(target, ["rev-parse", "--shared-index-path"]), peerSharedIndex);
+      yield* finishPeer;
+      assert.equal(
+        yield* git(target, ["rev-parse", "MERGE_HEAD"]),
+        yield* git(source, ["rev-parse", "in-progress"]),
+      );
+      assert.equal(yield* git(target, ["show", ":merged-file"]), "other merge");
+      yield* git(target, ["merge", "--abort"]);
+      assert.equal(result.status, "pending");
+      if (race === "already in-flight reftable merge")
+        assert.include(result.message, "未完成的 Git 操作");
+      assert.equal(yield* git(target, ["rev-parse", "HEAD"]), base);
+      assert.isFalse(yield* fs.exists(`${target}/${file}`));
+      yield* editNotes;
+    }
+    if (ambiguousStaging) {
+      assert.equal(result.status, "pending");
+      assert.include(result.message, "暂存");
+      assert.equal(yield* git(target, ["rev-parse", "HEAD"]), base);
+      assert.equal(yield* git(target, ["show", ":notes"]), "staged notes");
+      assert.equal(yield* fs.readFileString(`${target}/notes`), "staged notes\n");
+      yield* git(target, ["restore", "--staged", "--", "notes"]);
+      const retry = yield* makeRepairWorkspace(guarded, fs).syncWorkspaceRepair(
+        target,
+        { status: "pending", base, repair, branch: "target" },
+        "publish repair",
+        true,
+      );
+      assert.equal(retry.status, "committed");
+      assert.equal(yield* git(target, ["show", ":notes"]), "original notes");
+      assert.equal(yield* fs.readFileString(`${target}/notes`), "staged notes\n");
+      assert.equal(yield* fs.readFileString(`${target}/${file}`), "repair\n");
+      return;
+    }
     assert.isTrue(interleaved);
     assert.equal(yield* git(target, ["rev-parse", "other"]), base);
     assert.equal(
@@ -250,11 +348,15 @@ it.effect.each([
       race === "earlier switch" || race === "prepared switch" ? "other" : "target",
     );
     assert.equal(yield* git(target, ["show", ":notes"]), "staged notes");
-    assert.equal(yield* fs.readFileString(`${target}/notes`), "unstaged notes\n");
-    assert.isNotEmpty(yield* git(target, ["rev-parse", "--shared-index-path"]));
+    assert.equal(
+      yield* fs.readFileString(`${target}/notes`),
+      onlyStaged ? "staged notes\n" : "unstaged notes\n",
+    );
+    if (!inflightMerge) assert.isNotEmpty(yield* git(target, ["rev-parse", "--shared-index-path"]));
     if (
       race === "branch switch" ||
       race === "sparse checkout" ||
+      onlyStaged ||
       race === "reftable and SHA-256" ||
       race === "lost commit reply"
     ) {
@@ -289,7 +391,7 @@ it.effect.each([
         assert.equal(yield* git(source, ["rev-parse", "fixture"]), repair);
         assert.equal(yield* git(target, ["diff", "--cached", "--name-status"]), "M\tnotes");
         assert.isFalse(yield* fs.exists(`${target}/${file}`));
-      } else if (race === "earlier switch" || race === "ref lock") {
+      } else if (race === "earlier switch" || race === "ref lock" || inflightMerge) {
         assert.isFalse(yield* fs.exists(`${target}/${file}`));
       } else {
         assert.isDefined(result.waitingOn);

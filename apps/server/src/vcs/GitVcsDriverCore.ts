@@ -7595,8 +7595,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
       const lockPath = `${indexPath}.lock`;
       let lockHeld = false;
-      // Holding index.lock keeps git switch, merge and reset from starting, so HEAD names the same
-      // branch from the check below until the index is committed; the move edits that locked index.
+      // All checkout changes use this locked index. A Git operation can already have released
+      // its own index lock, so repair publication also verifies the real worktree under the ref transaction.
       return yield* Effect.gen(function* () {
         yield* Effect.try({
           try: () => {
