@@ -15,6 +15,16 @@ type RepairPublication = Pick<
     conflict?: { head: string; start: string; paths: readonly string[] };
   };
 
+function containsPathOrAncestor(paths: ReadonlySet<string>, candidates: ReadonlySet<string>) {
+  for (const path of paths) {
+    if (candidates.has(path)) return true;
+    for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
+      if (candidates.has(path.slice(0, slash))) return true;
+    }
+  }
+  return false;
+}
+
 export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem.FileSystem) => {
   const run = (cwd: string, args: string[], allowNonZeroExit = false) =>
     git.execute({ operation: "repairWorkspace", cwd, args, allowNonZeroExit });
@@ -37,7 +47,8 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
     return yield* failure(cwd, "无法核实当前 Git 暂存区。");
   });
 
-  const hasUnfinishedOperation = Effect.fn(function* (cwd: string) {
+  const gitOperationBlocker = Effect.fn(function* (cwd: string) {
+    const unfinished = "工作区有未完成的 Git 操作。请处理后重试。";
     const markers = [
       "MERGE_HEAD",
       "CHERRY_PICK_HEAD",
@@ -58,7 +69,7 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
     const exists = (path: string) =>
       fs.exists(path).pipe(Effect.mapError(() => failure(cwd, "无法检查当前 Git 操作。")));
     for (const path of paths) {
-      if (yield* exists(path)) return true;
+      if (yield* exists(path)) return unfinished;
     }
     const rootRefs =
       refFormat === "reftable"
@@ -71,20 +82,48 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
             "REVERT_HEAD",
           ])).split("\n")
         : [];
-    if (rootRefs.includes("CHERRY_PICK_HEAD") || rootRefs.includes("REVERT_HEAD")) return true;
-    if ((yield* read(cwd, ["ls-files", "--unmerged"])) !== "") return true;
-    // A completed stash pop can leave AUTO_MERGE. A nonempty merge that already installed
-    // its result has both staged changes and a result tree different from HEAD.
+    if (rootRefs.includes("CHERRY_PICK_HEAD") || rootRefs.includes("REVERT_HEAD"))
+      return unfinished;
+    if ((yield* read(cwd, ["ls-files", "--unmerged"])) !== "") return unfinished;
     const autoMerge =
       rootRefs.includes("AUTO_MERGE") ||
       (autoMergePath !== undefined && (yield* exists(autoMergePath)));
-    if (!autoMerge || !(yield* hasStagedChanges(cwd, "HEAD"))) return false;
-    const [headTree, mergeTree] = (yield* read(cwd, [
-      "rev-parse",
-      "HEAD^{tree}",
-      "AUTO_MERGE^{tree}",
-    ])).split("\n");
-    return headTree !== mergeTree;
+    if (!autoMerge || !(yield* hasStagedChanges(cwd, "HEAD"))) return null;
+    // stash pop can leave AUTO_MERGE. A merge that installed nonempty changes has paths
+    // from its result in the index, even if another writer has also staged unrelated files.
+    const changedPaths = (command: string, ...revisions: string[]) =>
+      git
+        .execute({
+          operation: "repairWorkspace",
+          cwd,
+          args: [
+            command,
+            "--name-only",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "-z",
+            ...revisions,
+            "--",
+          ],
+          appendTruncationMarker: true,
+        })
+        .pipe(
+          Effect.map((result) =>
+            result.stdoutTruncated || (result.stdout !== "" && !result.stdout.endsWith("\0"))
+              ? null
+              : new Set(result.stdout.split("\0").filter(Boolean)),
+          ),
+        );
+    const incomplete =
+      "工作区的 Git 文件列表不完整，无法核实暂存内容。请处理当前 Git 操作或暂存改动后重试。";
+    const merged = yield* changedPaths("diff-tree", "-r", "--no-commit-id", "HEAD", "AUTO_MERGE");
+    if (merged === null) return incomplete;
+    if (merged.size === 0) return null;
+    const staged = yield* changedPaths("diff-index", "--cached", "HEAD");
+    if (staged === null) return incomplete;
+    if (containsPathOrAncestor(merged, staged) || containsPathOrAncestor(staged, merged))
+      return "工作区的暂存内容可能来自未完成的 Git 操作。请等待操作结束。如果已经结束，可先提交、搁置或取消暂存后重试。";
+    return null;
   });
 
   const prepareWorkspaceRepair = Effect.fn("GitWorkflowService.prepareWorkspaceRepair")(function* (
@@ -106,8 +145,8 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
     ) {
       return yield* failure(cwd, "修复工作区或分支已改变，请在修复会话中核对改动。");
     }
-    if (yield* hasUnfinishedOperation(source))
-      return yield* failure(source, "修复工作区有未完成的 Git 操作，请在修复会话中处理后重试。");
+    const sourceBlocker = yield* gitOperationBlocker(source);
+    if (sourceBlocker) return yield* failure(source, `修复${sourceBlocker}`);
     // Anchor uncommitted fixes on their own branch so a later confirmation retries the exact repair.
     yield* run(source, ["add", "-A", "--", ":/"]);
     if (
@@ -211,8 +250,8 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
           );
         if (!(yield* branchMatches()))
           return pending(`请切回任务开始时的分支 ${sync.branch}，再确认同步。`);
-        if (yield* hasUnfinishedOperation(root))
-          return pending("当前工作区有未完成的 Git 操作。请处理后确认同步。");
+        const initialBlocker = yield* gitOperationBlocker(root);
+        if (initialBlocker) return pending(initialBlocker);
 
         const head = yield* resolveRepairBase(root, "HEAD");
         const confirmAtHead = (message: string) => ({
@@ -302,9 +341,8 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
             fastForwardMerge: {
               from: head,
               checkWorktree: Effect.gen(function* () {
-                if (yield* hasUnfinishedOperation(root)) {
-                  return yield* failure(root, "当前工作区有未完成的 Git 操作。请处理后确认同步。");
-                }
+                const blocker = yield* gitOperationBlocker(root);
+                if (blocker) return yield* failure(root, blocker);
                 // Some merge strategies release index.lock before writing MERGE_HEAD.
                 const current = yield* readIndex;
                 if (

@@ -409,6 +409,8 @@ it.effect.each(["files", "reftable"] as const)(
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-repair-stash-" });
       const target = `${dir}/target`;
       const source = `${dir}/fix`;
+      const restoredFile = "修复[ab].txt";
+      const independentFile = "修复a.txt";
       const driver = yield* GitVcsDriver.GitVcsDriver;
       const git = (cwd: string, args: string[]) =>
         driver
@@ -431,25 +433,34 @@ it.effect.each(["files", "reftable"] as const)(
       yield* git(target, ["config", "user.name", "Test"]);
       yield* git(target, ["config", "user.email", "test@example.com"]);
       yield* fs.writeFileString(`${target}/notes`, "base\n");
-      yield* fs.writeFileString(`${target}/fix`, "original\n");
+      yield* fs.writeFileString(`${target}/${restoredFile}`, "original\n");
       yield* git(target, ["add", "."]);
       yield* git(target, ["commit", "-m", "base"]);
       yield* fs.writeFileString(`${target}/notes`, "integrated\n");
       yield* git(target, ["stash", "push"]);
-      yield* fs.writeFileString(`${target}/notes`, "integrated\n");
-      yield* git(target, ["commit", "-am", "integrate stashed edit"]);
+      if (backend === "files") {
+        yield* fs.writeFileString(`${target}/notes`, "integrated\n");
+        yield* git(target, ["commit", "-am", "integrate stashed edit"]);
+      } else {
+        yield* git(target, ["commit", "--allow-empty", "-m", "advance after stash"]);
+      }
       const base = yield* git(target, ["rev-parse", "HEAD"]);
       yield* git(target, ["stash", "pop"]);
-      assert.equal(yield* git(target, ["status", "--porcelain"]), "");
+      assert.equal(
+        yield* git(target, ["status", "--porcelain"]),
+        backend === "files" ? "" : " M notes",
+      );
       assert.isNotEmpty(yield* git(target, ["rev-parse", "--verify", "AUTO_MERGE^{tree}"]));
       yield* git(target, ["worktree", "add", "-b", "fix", source, base]);
-      yield* fs.writeFileString(`${source}/fix`, "repaired\n");
+      yield* fs.writeFileString(`${source}/${restoredFile}`, "repaired\n");
       yield* git(source, ["stash", "push"]);
       yield* git(source, ["stash", "pop"]);
-      assert.equal(yield* git(source, ["status", "--porcelain"]), " M fix");
+      assert.equal(yield* git(source, ["status", "--porcelain", "-z"]), ` M ${restoredFile}\0`);
       assert.isNotEmpty(yield* git(source, ["rev-parse", "--verify", "AUTO_MERGE^{tree}"]));
       assert.equal(yield* git(source, ["stash", "list"]), "");
-      let stagedNote = "integrated";
+      yield* fs.writeFileString(`${source}/${independentFile}`, "another part of the repair\n");
+      yield* git(source, ["--literal-pathspecs", "add", "--", independentFile]);
+      let stagedNote = backend === "files" ? "integrated" : "base";
       if (backend === "files") {
         assert.equal(
           yield* git(target, ["rev-parse", "AUTO_MERGE^{tree}"]),
@@ -465,8 +476,35 @@ it.effect.each(["files", "reftable"] as const)(
         stagedNote = "independent staged edit";
         yield* fs.writeFileString(`${target}/notes`, `${stagedNote}\n`);
         yield* git(target, ["add", "notes"]);
+      } else {
+        yield* fs.writeFileString(`${target}/user-added`, "unrelated staged edit\n");
+        yield* git(target, ["add", "user-added"]);
       }
       const workflow = makeRepairWorkspace(driver, fs);
+      yield* git(source, ["--literal-pathspecs", "add", "--", restoredFile]);
+      const overlap = yield* Effect.flip(
+        workflow.prepareWorkspaceRepair(target, source, "fix", base, "repair"),
+      );
+      assert.include(overlap.detail, "提交、搁置或取消暂存");
+      yield* git(source, ["--literal-pathspecs", "restore", "--staged", "--", restoredFile]);
+      for (const command of ["diff-tree", "diff-index"]) {
+        const bounded = makeRepairWorkspace(
+          {
+            ...driver,
+            execute: (input) =>
+              driver.execute(
+                input.args[0] === command && input.args.includes("--name-only")
+                  ? { ...input, maxOutputBytes: 3 }
+                  : input,
+              ),
+          },
+          fs,
+        );
+        const unreadable = yield* Effect.flip(
+          bounded.prepareWorkspaceRepair(target, source, "fix", base, "repair"),
+        );
+        assert.include(unreadable.detail, "文件列表不完整");
+      }
       const repair = yield* workflow.prepareWorkspaceRepair(target, source, "fix", base, "repair");
       if (!repair) return assert.fail("expected the restored repair");
       yield* fs.writeFileString(`${target}/notes`, "local working copy\n");
@@ -479,13 +517,21 @@ it.effect.each(["files", "reftable"] as const)(
       );
       assert.equal(result.status, "committed");
       assert.equal(yield* git(target, ["rev-parse", "HEAD^"]), base);
-      assert.equal(yield* git(target, ["diff", "--name-only", base, "HEAD"]), "fix");
+      assert.deepEqual(
+        (yield* git(target, ["diff", "-z", "--name-only", base, "HEAD"]))
+          .split("\0")
+          .filter(Boolean)
+          .sort(),
+        [restoredFile, independentFile].sort(),
+      );
+      if (backend === "reftable")
+        assert.equal(yield* git(target, ["show", ":user-added"]), "unrelated staged edit");
       assert.equal(yield* git(target, ["show", ":notes"]), stagedNote);
       assert.equal(yield* fs.readFileString(`${target}/notes`), "local working copy\n");
-      assert.equal(yield* fs.readFileString(`${target}/fix`), "repaired\n");
-      yield* fs.writeFileString(`${source}/fix`, "stashed version\n");
+      assert.equal(yield* fs.readFileString(`${target}/${restoredFile}`), "repaired\n");
+      yield* fs.writeFileString(`${source}/${restoredFile}`, "stashed version\n");
       yield* git(source, ["stash", "push"]);
-      yield* fs.writeFileString(`${source}/fix`, "committed version\n");
+      yield* fs.writeFileString(`${source}/${restoredFile}`, "committed version\n");
       yield* git(source, ["commit", "-am", "conflicting change"]);
       const conflict = yield* driver.execute({
         operation: "repair.test.stash",
