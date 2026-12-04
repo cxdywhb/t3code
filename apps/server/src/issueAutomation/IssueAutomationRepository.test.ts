@@ -68,6 +68,10 @@ it.effect("aggregates the original attempt beyond the 1,000-row snapshot", () =>
     }>`EXPLAIN QUERY PLAN SELECT 1 FROM issue_automation_tasks
       WHERE connector_id='tracker' AND scope_id='7' AND issue_key='4' AND json_extract(execution_json,'$.instanceKey')='B' AND (created_at,task_id)<('2026-12-01','00300')`;
     expect(plan.some((row) => row.detail.includes("idx_automation_first_attempt"))).toBe(true);
+    yield* sql`UPDATE issue_automation_tasks SET stage='enriching' WHERE task_id='00001'`;
+    yield* sql`UPDATE issue_automation_tasks SET stage='paused' WHERE task_id='00002'`;
+    expect((yield* repo.listInterruptedTasks).map((task) => task.id)).toEqual(["00001"]);
+    expect((yield* repo.activeEvidencePaths).map((row) => row.task_id)).toContain("00002");
     const waitingPlan = yield* sql<{
       detail: string;
     }>`EXPLAIN QUERY PLAN SELECT task_id FROM issue_automation_tasks

@@ -191,6 +191,10 @@ export class IssueAutomationRepository extends Context.Service<
       profile: StoredProfile,
       stopAutomaticDiagnosis?: boolean,
     ) => Effect.Effect<ReadonlyArray<IssueAutomationTaskId>, IssueAutomationRepositoryError>;
+    readonly activeEvidencePaths: Effect.Effect<
+      ReadonlyArray<{ task_id: string; path: string | null }>,
+      IssueAutomationRepositoryError
+    >;
     readonly listPauseRelatedTasks: Effect.Effect<
       ReadonlyArray<IssueAutomationTask>,
       IssueAutomationRepositoryError
@@ -199,7 +203,7 @@ export class IssueAutomationRepository extends Context.Service<
       ReadonlyArray<IssueAutomationTaskId>,
       IssueAutomationRepositoryError
     >;
-    readonly listInterruptedWorkspaceSyncs: Effect.Effect<
+    readonly listInterruptedTasks: Effect.Effect<
       ReadonlyArray<IssueAutomationTask>,
       IssueAutomationRepositoryError
     >;
@@ -678,12 +682,13 @@ const make = Effect.gen(function* () {
     Effect.mapError(toRepoError("listWaitingWorkspaceSyncs", "IssueAutomationTask")),
   );
 
-  const listInterruptedWorkspaceSyncs = sql<TaskRow>`
+  const listInterruptedTasks = sql<TaskRow>`
     SELECT * FROM issue_automation_tasks
-    WHERE workspace_sync_json IS NOT NULL AND stage IN ('diagnosing', 'reviewing', 'writing_back')
+    WHERE (stage = 'enriching' AND workspace_sync_json IS NULL)
+       OR (workspace_sync_json IS NOT NULL AND stage IN ('diagnosing', 'reviewing', 'writing_back'))
   `.pipe(
     Effect.flatMap((rows) => Effect.forEach(rows, rowToTask)),
-    Effect.mapError(toRepoError("listInterruptedWorkspaceSyncs", "IssueAutomationTask")),
+    Effect.mapError(toRepoError("listInterruptedTasks", "IssueAutomationTask")),
   );
 
   const hasPendingResume = Effect.fn("IssueAutomationRepository.hasPendingResume")(
@@ -800,8 +805,16 @@ const make = Effect.gen(function* () {
     listProfiles,
     getProfile,
     upsertProfile,
+    activeEvidencePaths: sql<{ task_id: string; path: string | null }>`
+      SELECT t.task_id, json_extract(source.value,'$.path') AS path
+      FROM issue_automation_tasks t
+      LEFT JOIN json_each(t.steps_json) step ON json_type(step.value,'$.evidenceSources') = 'array'
+      LEFT JOIN json_each(step.value,'$.evidenceSources') source
+      WHERE t.stage NOT IN ('completed','failed','cancelled','needs_human')
+      OR t.updated_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days')
+    `.pipe(Effect.mapError(toRepoError("activeEvidencePaths", "IssueAutomationTask"))),
     listPauseRelatedTasks,
-    listInterruptedWorkspaceSyncs,
+    listInterruptedTasks,
     listWaitingWorkspaceSyncs,
     blocksPoll,
     firstPass,

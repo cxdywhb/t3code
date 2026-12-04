@@ -28,84 +28,83 @@ const command = (ordinal: number, input: string, exitCode: number, output: strin
   exitCode,
   output,
 });
-const reads = command(1, "cat /evidence/application.log", 0, "08:42 RECORD_MISSING");
+const reads = command(0, "cat /evidence/application.log", 0, "2026-01-02T08:42:19Z RECORD_MISSING");
+const frames = command(1, "ffmpeg -i /evidence/clip.mp4 -frames:v 1 /tmp/frame.png", 0, "");
 const before = command(2, facts.reproduction, 1, facts.failureSignal);
-const after = command(3, facts.reproduction, 0, "pass");
-const normal = command(4, facts.normal, 0, "pass");
+const after = command(4, facts.reproduction, 0, "pass");
+const normal = command(5, facts.normal, 0, "pass");
+const runs = [reads, frames, before, after, normal];
+const views = [{ path: "/tmp/frame.png", ordinal: 6 }];
+const assess = (commands = runs, edit = 3, receipt = report(), images = views) =>
+  assessIssueEvidence(receipt, sources, commands, edit, images);
 
 describe("issue evidence release decisions", () => {
-  it("credits the source actually read and both runs of the original reproduction", () => {
-    const decision = assessIssueEvidence(report(), sources, [reads, before, after, normal]);
-    expect(decision).toMatchObject({
+  it("requires a repair between the failing and passing runs and a passing normal path", () => {
+    expect(assess()).toMatchObject({
       score: 10,
       eligible: true,
       commandIds: [before.id, after.id, normal.id],
     });
-  });
-  it("enforces the seven/eight boundary and vetoes a high score without the original failure", () => {
-    const matchedWindow = report({
-      observations: [{ ...observations[0]!, event: "" }, observations[1]!],
-    });
-    expect(assessIssueEvidence(matchedWindow, sources, [reads, before, after])).toMatchObject({
-      score: 7,
+    for (const edit of [-1, 1, 4, 6]) expect(assess(runs, edit).eligible).toBe(false);
+    expect(assess(runs.filter((c) => c !== before)).eligible).toBe(false);
+    expect(assess(runs.filter((c) => c !== normal)).eligible).toBe(false);
+    expect(assess([...runs, command(7, facts.normal, 1, "regression")])).toMatchObject({
       eligible: false,
+      commandIds: [before.id, after.id, TurnItemId.make("command-7")],
     });
-    expect(
-      assessIssueEvidence(matchedWindow, sources, [reads, before, after, normal]),
-    ).toMatchObject({ score: 8, eligible: true });
-    expect(assessIssueEvidence(report(), sources, [reads, after, normal])).toMatchObject({
-      score: 8,
-      eligible: false,
-    });
-    expect(
-      assessIssueEvidence(report(), sources, [
-        reads,
-        { ...before, output: "runner not installed" },
-        after,
-        normal,
-      ]).eligible,
-    ).toBe(false);
-  });
-  it("requires observations from this incident and does not reuse an unrelated or reversed run", () => {
-    expect(
-      assessIssueEvidence(report({ observations: observations.slice(0, 1) }), sources, [
-        reads,
-        before,
-        after,
-        normal,
-      ]),
-    ).toMatchObject({ blocked: true, eligible: false });
-    expect(
-      assessIssueEvidence(report({ blocked: "time mismatch" }), sources, [
-        reads,
-        before,
-        after,
-        normal,
-      ]).eligible,
-    ).toBe(false);
-    expect(assessIssueEvidence(report(), sources, [before, after, normal]).eligible).toBe(false);
-    expect(
-      assessIssueEvidence(report(), sources, [reads, { ...before, ordinal: 5 }, after, normal])
-        .eligible,
-    ).toBe(false);
-    for (const anchor of ["00:17", "2026-01-02T08:52:19Z"]) {
-      expect(
-        assessIssueEvidence(
-          report({ observations: [observations[0]!, { ...observations[1]!, anchor }] }),
-          sources,
-          [reads, before, after, normal],
-        ).blocked,
-      ).toBe(true);
-    }
-    expect(assessIssueEvidence(report(), sources, [reads, before, after, normal], 4).eligible).toBe(
+    expect(assess([...runs, command(8, facts.reproduction, 1, facts.failureSignal)]).eligible).toBe(
       false,
     );
-    expect(assessIssueEvidence("legacy report", sources, []).blocked).toBe(true);
+    expect(
+      assess(runs.map((c) => (c === before ? { ...c, output: "missing runner" } : c))).eligible,
+    ).toBe(false);
+  });
+  it("requires content from the log and a view of the media used in the report", () => {
+    for (const read of [
+      command(0, "wc -c /evidence/application.log", 0, "913 /evidence/application.log"),
+      command(0, "cat /evidence/application.log.old", 0, reads.output),
+      command(0, "unzip -l /evidence/application.log", 0, reads.output),
+    ])
+      expect(assess([read, ...runs.slice(1)])).toMatchObject({ eligible: false, blocked: true });
+    expect(assess(runs, 3, report(), [])).toMatchObject({ eligible: false, blocked: true });
+    expect(assess(runs, 3, report(), [{ path: "/tmp/frame.png", ordinal: 0 }]).blocked).toBe(true);
+    const image = { ...sources[1]!, kind: "image" as const, path: "/tmp/view.png" };
+    expect(
+      assessIssueEvidence(report(), [sources[0]!, image], runs, 3, [
+        { path: image.path, ordinal: 1 },
+      ]).eligible,
+    ).toBe(true);
+    expect(assessIssueEvidence(report(), [sources[0]!, image], runs, 3, []).blocked).toBe(true);
+    const timestampOnly = report({
+      observations: [{ ...observations[0]!, event: "" }, observations[1]!],
+    });
+    expect(assess(runs, 3, timestampOnly)).toMatchObject({ score: 8, eligible: true });
+    expect(
+      assess(
+        runs.filter((c) => c !== normal),
+        3,
+        timestampOnly,
+      ),
+    ).toMatchObject({ score: 7, eligible: false });
     expect(assessIssueEvidence("legacy report", [], [])).toMatchObject({
-      score: 0,
       blocked: false,
       eligible: false,
     });
+  });
+  it("aligns by elapsed time across minute boundaries and rejects inconsistent anchors", () => {
+    const receipt = (anchor: string) =>
+      report({
+        observations: [
+          { ...observations[0]!, anchor: "2026-01-02T08:42:59Z" },
+          { ...observations[1]!, anchor },
+        ],
+      });
+    expect(assess(runs, 3, receipt("2026-01-02T16:43:01+08:00")).eligible).toBe(true);
+    for (const anchor of ["00:17", "2026-01-02T08:44:00Z", "seq:a>b"]) {
+      expect(assess(runs, 3, receipt(anchor)).blocked).toBe(true);
+    }
+    expect(assess(runs, 3, report({ blocked: "different device" })).blocked).toBe(true);
+    expect(assess(runs, 3, report({ observations: observations.slice(1) })).blocked).toBe(true);
   });
   it("discovers the original feedback link even in an older comment and deduplicates references", () => {
     expect(

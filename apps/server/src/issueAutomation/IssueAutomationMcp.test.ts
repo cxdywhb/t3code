@@ -239,6 +239,20 @@ it.effect(
         destination,
       });
       expect(yield* fs.readFileString(destination)).toBe("record missing");
+      const capped = destination + ".limited";
+      expect(
+        (yield* Effect.result(
+          adapter.downloadAttachment!({
+            credentials,
+            issueKey: "9",
+            file: detail.evidenceFiles![0]!,
+            destination: capped,
+            maxBytes: 4,
+          }),
+        ))._tag,
+      ).toBe("Failure");
+      expect(yield* fs.exists(capped)).toBe(false);
+      expect(yield* fs.exists(capped + ".part")).toBe(false);
       expect(toolsCalled.at(-1)).toBe("bug_file_download");
       assert.equal(renewedSession.credentials?.tokens.access_token, "renewed-token");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

@@ -1,5 +1,4 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeStreamPromises from "node:stream/promises";
 import * as Effect from "effect/Effect";
@@ -234,6 +233,7 @@ async function saveAttachment(
   link: string,
   destination: string,
   signal: AbortSignal,
+  maxBytes = 100 * 1024 * 1024,
 ) {
   const url = URL.parse(link);
   if (
@@ -247,7 +247,7 @@ async function saveAttachment(
   ) {
     throw new Error("Invalid attachment origin");
   }
-  const limit = 100 * 1024 * 1024;
+  const limit = Math.min(maxBytes, 100 * 1024 * 1024);
   const response = await mcpFetch(
     url,
     signal,
@@ -267,6 +267,10 @@ async function saveAttachment(
     throw new Error("Invalid attachment response");
   }
   const temporary = destination + ".part";
+  const handle = await NodeFSP.open(temporary, "wx", 0o600).catch(async (error) => {
+    await body.cancel();
+    throw error;
+  });
   try {
     let size = 0;
     await NodeStreamPromises.pipeline(
@@ -278,12 +282,14 @@ async function saveAttachment(
           yield chunk;
         }
       },
-      NodeFS.createWriteStream(temporary, { flags: "wx", mode: 0o600 }),
+      handle.createWriteStream(),
       { signal },
     );
     if (!size) throw new Error("Empty attachment");
     await NodeFSP.rename(temporary, destination);
+    return size;
   } finally {
+    await handle.close();
     await NodeFSP.rm(temporary, { force: true });
   }
 }
@@ -415,6 +421,7 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
       issueKey,
       file,
       destination,
+      maxBytes,
     }) {
       const link =
         file.url ||
@@ -425,10 +432,8 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
           });
           return text(data.downloadUrl ?? data.url ?? record(data.download).url);
         }));
-      yield* Effect.tryPromise({
-        try: async (signal) => {
-          await saveAttachment(credentials, link, destination, signal);
-        },
+      return yield* Effect.tryPromise({
+        try: (signal) => saveAttachment(credentials, link, destination, signal, maxBytes),
         catch: (cause) =>
           new IssueAutomationError({
             operation: "downloadAttachment",

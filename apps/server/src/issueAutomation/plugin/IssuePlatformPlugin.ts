@@ -104,7 +104,8 @@ export interface IssuePlatformPlugin {
     readonly file: NonNullable<PlatformIssueDetail["evidenceFiles"]>[number];
     readonly issueKey: string;
     readonly destination: string;
-  }) => Effect.Effect<void, IssueAutomationError>;
+    readonly maxBytes?: number;
+  }) => Effect.Effect<number, IssueAutomationError>;
 
   readonly writeBack: (input: {
     readonly credentials: PlatformCredentials;

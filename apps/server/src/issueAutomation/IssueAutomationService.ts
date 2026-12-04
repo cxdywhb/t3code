@@ -1,7 +1,7 @@
 import * as UserInputAdmission from "../orchestration-v2/UserInputAdmission.ts";
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
-import * as NodeFSP from "node:fs/promises";
+import { makeEvidenceInputs, pruneIssueEvidence } from "./IssueEvidenceStorage.ts";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import * as NodePath from "node:path";
@@ -957,27 +957,29 @@ const make = Effect.gen(function* () {
       }));
     if (files.length + request.feedbackIds.length > 32)
       return yield* missing("待补证：附件超过单次处理上限，请确认与故障相关的文件。");
+    if (!files.length && !request.feedbackIds.length && !request.logMentioned) return sources;
+    const directory = yield* makeEvidenceInputs(config.stateDir, task.id);
     if (files.length) {
       const download = plugin.downloadAttachment;
       if (!download) return yield* missing("待补证：当前连接器无法下载工单附件。");
-      const directory = yield* Effect.tryPromise({
-        try: async () => {
-          const parent = NodePath.join(config.stateDir, "issue-automation-assets", task.id);
-          await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });
-          return NodeFSP.mkdtemp(NodePath.join(parent, "inputs-"));
-        },
-        catch: () => missing("待补证：无法创建本地材料目录。"),
-      });
+      let remaining = 256 * 1024 * 1024;
       for (const [index, file] of files.entries()) {
         const path = NodePath.join(
           directory,
           String(index + 1) + "-" + file.filename.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100),
         );
-        yield* download({ credentials, issueKey: detail.key, file, destination: path }).pipe(
+        const size = yield* download({
+          credentials,
+          issueKey: detail.key,
+          file,
+          destination: path,
+          maxBytes: remaining,
+        }).pipe(
           Effect.mapError(() =>
             missing(`待补证：工单附件 ${index + 1} 下载失败，请检查权限或重新提供附件。`),
           ),
         );
+        remaining -= size;
         sources.push({ id: `attachment-${file.id}`, kind: file.kind, path });
       }
     }
@@ -989,6 +991,7 @@ const make = Effect.gen(function* () {
         bindingKey: `${task.connectorId}/${task.execution?.instanceKey}/${task.scopeId}`,
         issueKey: detail.key,
         feedbackId,
+        inputsDirectory: directory,
         bindings: iotBindings,
         command: iotCommand,
         run: runner.run,
@@ -999,7 +1002,7 @@ const make = Effect.gen(function* () {
     if (request.logMentioned && !sources.some((s) => s.kind === "log"))
       return yield* missing("待补证：工单提到日志，尚未取得日志附件或可定位的反馈记录。");
     return sources;
-  });
+  }, Effect.scoped);
 
   const runModelTurnAndExtractText = Effect.fn("IssueAutomationService.runModelTurnAndExtractText")(
     function* (input: {
@@ -1259,7 +1262,14 @@ const make = Effect.gen(function* () {
         branch: projection.thread.branch,
         reportText,
         commands,
-        lastChange: recorded.findLastIndex((item) => item.type === "file_change"),
+        lastChange: recorded.findLastIndex(
+          (item) => item.type === "file_change" && item.status === "completed",
+        ),
+        viewedImages: recorded.flatMap((item, ordinal) =>
+          item.type === "dynamic_tool" && item.status === "completed" && item.viewedImagePath
+            ? [{ path: item.viewedImagePath, ordinal }]
+            : [],
+        ),
         hasConfirmedChanges: projection.checkpoints.some(
           (checkpoint) =>
             (checkpoint.runId === terminalRun.id ||
@@ -1825,7 +1835,13 @@ const make = Effect.gen(function* () {
               }
               const sources =
                 current.steps.findLast((step) => step.evidenceSources)?.evidenceSources ?? [];
-              const assessment = assessIssueEvidence(result.reportText, sources, result.commands);
+              const assessment = assessIssueEvidence(
+                result.reportText,
+                sources,
+                result.commands,
+                result.lastChange,
+                result.viewedImages,
+              );
               if (assessment.blocked)
                 return yield* updateTaskState(
                   current,
@@ -2151,6 +2167,7 @@ const make = Effect.gen(function* () {
             sources,
             solved.commands,
             solved.lastChange,
+            solved.viewedImages,
           );
           if (assessment.blocked)
             return yield* updateTaskState(
@@ -3973,17 +3990,49 @@ const make = Effect.gen(function* () {
       { discard: true, concurrency: "unbounded" },
     );
   });
+  yield* Effect.gen(function* () {
+    const root = NodePath.join(config.stateDir, "issue-automation-assets");
+    const protectedDirs = new Set<string>();
+    for (const row of yield* repo.activeEvidencePaths) {
+      protectedDirs.add(NodePath.join(root, row.task_id));
+      if (row.path) protectedDirs.add(NodePath.dirname(row.path));
+    }
+    const now = yield* Clock.currentTimeMillis;
+    yield* Effect.tryPromise({
+      try: () => pruneIssueEvidence(config.stateDir, protectedDirs, now),
+      catch: (cause) =>
+        new IssueAutomationError({
+          operation: "pruneIssueEvidence",
+          detail: "无法清理过期的现场材料。",
+          cause,
+        }),
+    });
+  }).pipe(
+    Effect.ignoreCause({ log: true }),
+    Effect.repeat(Schedule.spaced("1 day")),
+    Effect.forkScoped,
+  );
+
   yield* retryAvailableWorkspaces.pipe(
     Effect.ignoreCause({ log: true }),
     Effect.repeat(Schedule.spaced(POLL_TICK_INTERVAL)),
     Effect.forkScoped,
   );
 
-  yield* repo.listInterruptedWorkspaceSyncs.pipe(
+  yield* repo.listInterruptedTasks.pipe(
     Effect.flatMap((tasks) =>
       Effect.forEach(
         tasks,
         (task) => {
+          if (task.stage === "enriching")
+            return updateTaskState(
+              task,
+              { stage: "cancelled", lastError: null },
+              {
+                message: "服务在收集材料时重启，本次执行已中止。自动轮询或手动重跑会接续已有导出。",
+              },
+              "enriching",
+            );
           if (!task.workspaceSync) return Effect.void;
           const retryWriteBack =
             task.workspaceSync.resolveAfterCommit && task.workspaceSync.status === "committed";

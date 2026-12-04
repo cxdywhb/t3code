@@ -61,6 +61,7 @@ export function assessIssueEvidence(
     >
   >,
   lastChange = -1,
+  viewedImages: ReadonlyArray<{ path: string; ordinal: number }> = [],
 ) {
   const matches = [...report.matchAll(/^```t3-evidence\s*\n([\s\S]*?)\n```\s*$/gm)];
   const parsed = matches.length === 1 ? decode(matches[0]![1]) : null;
@@ -71,26 +72,99 @@ export function assessIssueEvidence(
     if (/^seq:[^>]+>.+/.test(anchor)) return anchor;
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}.*(?:Z|[+-]\d{2}:\d{2})$/i.test(anchor)) return null;
     const time = Date.parse(anchor);
-    return Number.isFinite(time) ? Math.floor(time / 60_000) : null;
+    return Number.isFinite(time) ? time : null;
   }
   const anchors = sources.map((s) => timeOrSequence(observed(s.id)?.anchor.trim() ?? ""));
+  const times = anchors.filter((anchor) => typeof anchor === "number");
+  const aligned = times.length
+    ? times.length === anchors.length && Math.max(...times) - Math.min(...times) <= 60_000
+    : anchors.every((anchor) => anchor !== null && anchor === anchors[0]);
+
+  function argumentsOf(input: string) {
+    const shell = /^(?:\/[^ ]*\/)?(?:bash|sh|zsh) -l?c (['"])(.*)\1$/s.exec(input.trim());
+    const command = shell?.[2] ?? input.trim();
+    if (/[;&|`$<>\n]/.test(command)) return [];
+    return (command.match(/"[^"]*"|'[^']*'|[^\s'"]+/g) ?? []).map((word) =>
+      word.replace(/^(['"])(.*)\1$/, "$2"),
+    );
+  }
+  const reads = commands
+    .filter((c) => c.exitCode === 0)
+    .map((c) => {
+      const [program, ...args] = argumentsOf(c.input);
+      return {
+        program: program?.split("/").at(-1),
+        args,
+        output: c.output ?? "",
+        ordinal: c.ordinal,
+      };
+    });
   const conflicting =
     Boolean(facts?.blocked.trim()) ||
-    anchors.some((a) => a === null || a !== anchors[0]) ||
-    sources.some(
-      (s) =>
-        observations.filter((o) => o.id === s.id).length !== 1 ||
-        (s.kind !== "log" && !observed(s.id)?.event.trim()),
-    );
+    !aligned ||
+    sources.some((s) => {
+      if (observations.filter((o) => o.id === s.id).length !== 1) return true;
+      if (s.kind === "log") return false;
+      if (!observed(s.id)?.event.trim()) return true;
+      if (s.kind === "image" && viewedImages.some((view) => view.path === s.path)) return false;
+      return !reads.some(
+        (read) =>
+          read.program === "ffmpeg" &&
+          read.args.some((arg, i) => arg === "-i" && read.args[i + 1] === s.path) &&
+          viewedImages.some(
+            (view) => view.path === read.args.at(-1) && view.ordinal > read.ordinal,
+          ),
+      );
+    });
   const logs = sources
     .filter((s) => s.kind === "log")
     .map((s) => {
       const fact = observed(s.id);
-      const reads = commands.filter(
-        (c) => c.exitCode === 0 && s.path && c.input.includes(s.path) && c.output?.trim(),
-      );
-      if (!fact || !reads.length) return 0;
-      return fact.event.trim() && reads.some((c) => c.output?.includes(fact.event.trim())) ? 5 : 3;
+      if (!fact || !s.path) return 0;
+      const contents = reads
+        .filter(({ program, args }) => {
+          if (!args.includes(s.path)) return false;
+          if (program === "unzip") return args.includes("-p");
+          if (program === "tar") return args.some((a) => /^-?[xzjfJO]*O[xzjfJO]*$/.test(a));
+          if (
+            ["rg", "grep", "zgrep"].includes(program ?? "") &&
+            args.some((a) => /^-[^-]*[clLq]/.test(a) || /^--(?:count|files|quiet|stats)/.test(a))
+          )
+            return false;
+          return [
+            "cat",
+            "head",
+            "tail",
+            "rg",
+            "grep",
+            "zcat",
+            "gzcat",
+            "zgrep",
+            "bzcat",
+            "xzcat",
+          ].includes(program ?? "");
+        })
+        .map((read) => read.output.replaceAll(s.path, "").trim())
+        .filter(Boolean);
+      const event = fact.event.trim();
+      const anchor = fact.anchor.trim();
+      if (event && contents.some((text) => text.includes(event))) return 5;
+      // Match custom parser output to both the incident time and event on the same line.
+      if (
+        event &&
+        reads.some(
+          (read) =>
+            /^(?:python[23]?(?:\.\d+)?|node|ruby|perl|bun|deno)$/.test(read.program ?? "") &&
+            read.args.includes(s.path) &&
+            read.output
+              .split("\n")
+              .some(
+                (line) => !line.includes(s.path) && line.includes(anchor) && line.includes(event),
+              ),
+        )
+      )
+        return 5;
+      return times.length && contents.some((text) => text.includes(anchor)) ? 3 : 0;
     });
   const blocked = conflicting || logs.includes(0);
   const log = Math.max(0, ...logs);
@@ -106,18 +180,16 @@ export function assessIssueEvidence(
   const runs = commands
     .filter((c) => matchesCommand(c.input, facts?.reproduction))
     .toSorted((a, b) => a.ordinal - b.ordinal);
-  const red = runs.find(
-    (c) =>
-      c.exitCode !== undefined &&
-      c.exitCode > 0 &&
-      facts?.failureSignal.trim() &&
-      c.output?.includes(facts.failureSignal.trim()),
-  );
+  const red = runs.findLast((c) => c.exitCode !== 0);
   const green = runs.findLast((c) => c.exitCode === 0);
   const verified =
     red &&
+    red.exitCode !== undefined &&
+    red.exitCode > 0 &&
+    facts?.failureSignal.trim() &&
+    red.output?.includes(facts.failureSignal.trim()) &&
     green &&
-    green.ordinal > red.ordinal &&
+    red.ordinal < lastChange &&
     green.ordinal > lastChange &&
     runs.at(-1) === green;
   const normal = commands.findLast(
@@ -128,12 +200,12 @@ export function assessIssueEvidence(
   );
   const normalPassed = normal?.exitCode === 0 && (!green || normal.ordinal >= green.ordinal);
   const score = log + root + (verified ? 2 : 0) + (normalPassed ? 1 : 0);
-  const eligible = !blocked && score >= 8 && root === 2 && Boolean(verified);
+  const eligible = !blocked && score >= 8 && root === 2 && Boolean(verified) && normalPassed;
   return {
     score,
     eligible,
     blocked,
     summary: `日志 ${log}/5，根因 ${root}/2，原故障 ${verified ? 2 : 0}/2，正常路径 ${normalPassed ? 1 : 0}/1`,
-    commandIds: verified ? [red.id, green.id, ...(normalPassed ? [normal.id] : [])] : [],
+    commandIds: verified ? [red.id, green.id, ...(normal ? [normal.id] : [])] : [],
   };
 }
