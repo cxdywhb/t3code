@@ -628,7 +628,7 @@ export function formatFusionWriteBackMarkdown(input: {
         : "💬 **审查意见 (Comment)**";
 
   const metaLines = [
-    `## 🤖 T3 多模型融合代码审查报告`,
+    `## 多模型融合代码审查报告`,
     `- **综合裁决**: ${verdictBadge}`,
     `- **参与审查模型**: ${input.reviewerModels.map((m) => `\`${m}\``).join(" · ") || "单模型直审"}`,
     ...(input.synthesizerModel ? [`- **融合裁决主模型**: \`${input.synthesizerModel}\``] : []),

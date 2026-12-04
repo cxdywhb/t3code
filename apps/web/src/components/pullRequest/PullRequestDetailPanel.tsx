@@ -1684,8 +1684,15 @@ export function PullRequestDetailPanel({
     );
   }
 
-  return (
-    <div className="relative flex h-full min-h-0 w-full flex-col bg-background">
+  const reviewTabOpen = tab === "ai-review";
+  const panelContent = (
+    <div
+      data-pull-request-summary-scroll={reviewTabOpen || undefined}
+      className={cn(
+        "flex min-h-0 flex-1 flex-col",
+        reviewTabOpen && "scrollbar-gutter-both overflow-y-auto",
+      )}
+    >
       {threadPickerOpen && detail ? (
         <PullRequestThreadLinks
           key={`${environmentId}:${detail.url}`}
@@ -2229,7 +2236,10 @@ export function PullRequestDetailPanel({
         className="border-b border-border/60"
       />
       <div
-        className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+        className={cn(
+          "relative",
+          reviewTabOpen ? "shrink-0" : "flex min-h-0 flex-1 flex-col overflow-hidden",
+        )}
         onScrollCapture={(event) => {
           const scroller = scrollerByTab.current[tab];
           if (event.target !== scroller || scroller === null || scroller === undefined) return;
@@ -2419,10 +2429,7 @@ export function PullRequestDetailPanel({
           </PullRequestMarkdownContext>
         ) : null}
         {mountedTabs.has("ai-review") && reviewTarget && detail ? (
-          <div
-            className={cn("absolute inset-0", tab !== "ai-review" && "invisible")}
-            inert={tab !== "ai-review"}
-          >
+          <div className={reviewTabOpen ? undefined : "hidden"}>
             <PrReviewDetailTab
               key={guideKey}
               environmentId={environmentId}
@@ -2449,7 +2456,12 @@ export function PullRequestDetailPanel({
           />
         ) : null}
       </div>
+    </div>
+  );
 
+  return (
+    <div className="relative flex h-full min-h-0 w-full flex-col bg-background">
+      {panelContent}
       {detail ? (
         <div className="absolute right-4 bottom-3 z-20">
           <PullRequestComposer

@@ -197,7 +197,7 @@ function buildDefaultWriteBackBody(task: PrReviewTask): string {
         : "💬 **Comment / 审查建议**";
   const models = task.reviewerRuns.map((r) => `\`${r.modelLabel}\``).join(" · ");
   return [
-    "## 🤖 T3 多模型融合代码审查报告",
+    "## 多模型融合代码审查报告",
     `- **综合裁决**: ${verdictText}`,
     `- **参与审查模型**: ${models || "-"}`,
     ...(task.synthesizerModelLabel
@@ -248,7 +248,7 @@ export function PrReviewInspector({
     verdict: PrReviewVerdict;
   } | null>(null);
   const [wbBodyDraft, setWbBodyDraft] = useState<{ taskId: string; text: string } | null>(null);
-  const [wbPreviewMode, setWbPreviewMode] = useState<"edit" | "preview">("edit");
+  const [wbPreviewMode, setWbPreviewMode] = useState<"edit" | "preview">("preview");
   const [findingSelectionOverride, setFindingSelectionOverride] = useState<{
     taskId: string;
     ids: ReadonlyArray<string>;
@@ -335,7 +335,7 @@ export function PrReviewInspector({
   };
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col bg-background">
+    <div className="@container w-full min-w-0 bg-background">
       <div className="flex items-start justify-between gap-3 border-b border-border/60 px-5 py-4">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -442,6 +442,7 @@ export function PrReviewInspector({
         <ToggleGroup
           variant="segmented"
           size="segmented"
+          className="max-w-full flex-wrap"
           value={[tab]}
           onValueChange={(vals) => {
             const next = vals[0] as InspectorTab | undefined;
@@ -487,10 +488,7 @@ export function PrReviewInspector({
         ) : null}
       </div>
 
-      <div
-        className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto"
-        data-pull-request-summary-scroll
-      >
+      <div>
         {tab === "report" ? (
           <div key="report" className={cn("flex flex-col pb-8", WORKSPACE_TAB_PANEL_CLASS)}>
             {task.stage === "completed" ||
@@ -499,7 +497,7 @@ export function PrReviewInspector({
             task.lastError ? (
               <div className="flex flex-col gap-3 px-4 pt-4 pb-1">
                 {task.stage === "completed" || task.findings.length > 0 ? (
-                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <div className="grid grid-cols-2 gap-2.5 @sm:grid-cols-4">
                     <div className="rounded-xl border border-border/60 bg-card/40 px-3 py-2.5 shadow-xs/5">
                       <div className="text-2xs text-muted-foreground">
                         <T>Total findings</T>
@@ -571,6 +569,7 @@ export function PrReviewInspector({
                   <ToggleGroup
                     variant="segmented"
                     size="segmented"
+                    className="max-w-[65%] shrink-0 flex-wrap justify-end"
                     value={[severityFilter]}
                     onValueChange={(vals) => {
                       const next = vals[0] as SeverityFilter | undefined;
@@ -610,7 +609,7 @@ export function PrReviewInspector({
                       className="flex flex-col gap-2 rounded-xl border border-border/60 bg-card/40 p-3.5 text-xs shadow-xs/5 transition-colors duration-150 hover:border-border"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <SeverityBadge severity={finding.severity} />
                           {finding.raisedByModels.length >= 2 ? (
                             <Badge variant="secondary" size="sm">
@@ -618,12 +617,9 @@ export function PrReviewInspector({
                               <Var>{finding.raisedByModels.length}</Var> <T>models agreed</T>
                             </Badge>
                           ) : null}
-                          <span className="text-sm font-semibold leading-snug text-foreground">
-                            {finding.title}
-                          </span>
                         </div>
                         {finding.filePath ? (
-                          <code className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-muted/60 px-2 py-0.5 font-mono text-2xs break-all text-foreground/90">
+                          <code className="ml-auto inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-muted/60 px-2 py-0.5 font-mono text-2xs break-all text-foreground/90">
                             <FileCode2Icon className="size-3 shrink-0 text-primary" />
                             {finding.filePath}
                             {finding.line ? `:${finding.line}` : ""}
@@ -631,6 +627,9 @@ export function PrReviewInspector({
                         ) : null}
                       </div>
 
+                      <h3 className="text-sm font-semibold leading-snug wrap-anywhere text-foreground">
+                        {finding.title}
+                      </h3>
                       <p className="leading-relaxed whitespace-pre-wrap text-muted-foreground">
                         {finding.description}
                       </p>
@@ -843,7 +842,7 @@ export function PrReviewInspector({
               </div>
             ) : null}
 
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2.5 @sm:grid-cols-2">
               <button
                 type="button"
                 onClick={() => setWbKind("comment")}
@@ -973,7 +972,7 @@ export function PrReviewInspector({
                       </div>
                     </div>
 
-                    <div className="flex max-h-72 flex-col gap-1.5 overflow-y-auto rounded-lg border border-border/70 bg-card/30 p-2.5">
+                    <div className="flex flex-col gap-1.5 rounded-lg border border-border/70 bg-card/30 p-2.5">
                       {inlineCapableFindings.map((f) => {
                         const checked = selectedFindingIds.includes(f.id);
                         return (
@@ -1051,7 +1050,7 @@ export function PrReviewInspector({
                   onChange={(e) => setWbBodyDraft({ taskId: task.id, text: e.currentTarget.value })}
                 />
               ) : (
-                <div className="max-h-96 overflow-y-auto rounded-lg border border-border/70 bg-card/40 p-4">
+                <div className="min-w-0 rounded-lg border border-border/70 bg-card/40 p-4">
                   <PullRequestMarkdown
                     text={effectiveBody}
                     cwd={cwd}

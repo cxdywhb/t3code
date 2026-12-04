@@ -41,7 +41,7 @@ export function PrReviewDetailTab({
   const selectedTask = chosenTask ?? tasks[0];
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div className="min-w-0 bg-background">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
         {tasks.length > 0 ? (
           <Select
@@ -93,15 +93,13 @@ export function PrReviewDetailTab({
               <T>This report covers an earlier commit.</T>
             </p>
           ) : null}
-          <div className="min-h-0 flex-1">
-            <PrReviewInspector
-              key={selectedTask.id}
-              environmentId={environmentId}
-              task={selectedTask}
-              cwd={cwd}
-              onJumpToThread={onJumpToThread}
-            />
-          </div>
+          <PrReviewInspector
+            key={selectedTask.id}
+            environmentId={environmentId}
+            task={selectedTask}
+            cwd={cwd}
+            onJumpToThread={onJumpToThread}
+          />
         </>
       ) : (
         <p role="status" className="px-3 py-4 text-sm text-muted-foreground">

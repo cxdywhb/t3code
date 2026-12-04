@@ -1,4 +1,9 @@
-import { PrReviewTask, PullRequestListEntry, WS_METHODS } from "@t3tools/contracts";
+import {
+  PrReviewTask,
+  PullRequestDetail,
+  PullRequestListEntry,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { createMemoryHistory } from "@tanstack/react-router";
 import type * as Context from "effect/Context";
@@ -60,6 +65,34 @@ const entry = Schema.decodeSync(PullRequestListEntry)({
   viewerReviewRequested: false,
   labels: [],
 });
+const detail = Schema.decodeSync(PullRequestDetail)({
+  ...entry,
+  body: summary,
+  workspaceRoot: "/workspace",
+  changedFiles: 1,
+  mergedAt: null,
+  closedAt: null,
+  reviewers: [],
+  checks: [],
+  mergeCapabilities: { merge: true, squash: false, rebase: false },
+  capabilities: {
+    diff: true,
+    comment: true,
+    search: true,
+    actions: [],
+    mergeMethods: [],
+    review: { inlineComment: true, reply: true, resolve: true, verdicts: ["comment"] },
+    reviewers: { request: false, listCandidates: false },
+    edit: { changeRequest: false, comment: true },
+  },
+  viewerPermissions: {
+    actions: [],
+    comment: true,
+    resolve: true,
+    verdicts: ["comment"],
+    requestReviewers: false,
+  },
+});
 const task = Schema.decodeSync(PrReviewTask)({
   ...pr,
   id: "report-5",
@@ -78,7 +111,18 @@ const task = Schema.decodeSync(PrReviewTask)({
   synthesisThreadId: null,
   verdict: "request-changes",
   summaryMarkdown: summary,
-  findings: [],
+  findings: [
+    {
+      id: "refresh-lock",
+      severity: "major",
+      title: "Recover the existing session lock after the application directory changes",
+      filePath: "plugins/ym-wiki-skills/skills/ym-feishu-wiki/scripts/session_store.py",
+      line: 115,
+      description: "An existing session can end up with a second lock.",
+      suggestion: "Verify the original lock before switching directories.",
+      raisedByModels: ["Review A", "Review B"],
+    },
+  ],
   commentSyncedAt: null,
   reviewSyncedAt: null,
   lastError: null,
@@ -123,6 +167,7 @@ it("keeps compact review actions and the report on the unified PR list", async (
       nextCursors: {},
     }),
   );
+  using _detail = answerRpc(WS_METHODS.pullRequestsDetail, () => Effect.succeed(detail));
   const snapshot = { tasks: [task], presets: [], availableSkills: [], activeRunCount: 0 };
   using _state = answerRpc(WS_METHODS.prReviewGetState, () => Effect.succeed(snapshot));
   using _stream = answerRpc(WS_METHODS.prReviewSubscribe, () =>
@@ -225,6 +270,46 @@ it("keeps compact review actions and the report on the unified PR list", async (
   await expect.element(page.getByText("Fusion Review", { exact: true })).toBeVisible();
   await fusion.click();
   await expect.element(page.getByRole("dialog")).toBeVisible();
+
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByText(title, { exact: true }).click();
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  const finding = page.getByRole("heading", { name: task.findings[0]!.title });
+  await expect.element(finding).toBeVisible();
+  await page.viewport(1500, 900);
+  await expect.poll(() => finding.element().clientWidth).toBeGreaterThan(350);
+  await page.viewport(800, 800);
+  const description = page.getByText(task.findings[0]!.description, { exact: true });
+  expect(finding.element().clientWidth).toBe(description.element().clientWidth);
+
+  await page.getByRole("button", { name: "Write-Back" }).click();
+  await page.getByRole("button", { name: /Submit Formal Review/ }).click();
+  const reportTitle = page.getByRole("heading", { name: "多模型融合代码审查报告" });
+  await expect.element(reportTitle).toBeVisible();
+  const header = page.getByRole("heading", { name: title, exact: true }).last().element();
+  const scrollOwners = [];
+  for (let node = reportTitle.element().parentElement; node; node = node.parentElement) {
+    if (getComputedStyle(node).overflowY === "auto" && node.scrollHeight > node.clientHeight) {
+      scrollOwners.push(node);
+    }
+  }
+  expect(scrollOwners).toHaveLength(1);
+  const owner = scrollOwners[0]!;
+  expect(owner.scrollLeft).toBe(0);
+  expect(owner.contains(page.getByRole("button", { name: "Review", exact: true }).element())).toBe(
+    true,
+  );
+  owner.scrollTop = 0;
+  const headerTop = header.getBoundingClientRect().top;
+  owner.scrollTop = owner.scrollHeight;
+  expect(owner.scrollTop).toBeGreaterThan(0);
+  expect(header.getBoundingClientRect().top).toBeLessThan(headerTop);
+
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "", exact: true }).last();
+  await editor.fill("## Revised review");
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect.element(page.getByRole("heading", { name: "Revised review" })).toBeVisible();
 
   await router.navigate({ to: "/" });
   const usage = page.getByRole("button", { name: "Usage", exact: true });

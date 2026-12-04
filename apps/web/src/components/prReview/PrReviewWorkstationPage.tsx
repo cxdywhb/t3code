@@ -284,18 +284,23 @@ function PrReviewWorkstation({
 
   const inspectorNode =
     selectedTask && environmentId ? (
-      <PrReviewInspector
-        environmentId={environmentId}
-        task={selectedTask}
-        cwd={selectedTaskCwd}
-        isExpanded={isInspectorExpanded}
-        onToggleExpand={() => setIsInspectorExpanded((prev) => !prev)}
-        onJumpToThread={jumpToThread}
-        onClose={() => {
-          setIsInspectorExpanded(false);
-          setSelectedTaskId(null);
-        }}
-      />
+      <div
+        className="scrollbar-gutter-both h-full w-full overflow-y-auto"
+        data-pull-request-summary-scroll
+      >
+        <PrReviewInspector
+          environmentId={environmentId}
+          task={selectedTask}
+          cwd={selectedTaskCwd}
+          isExpanded={isInspectorExpanded}
+          onToggleExpand={() => setIsInspectorExpanded((prev) => !prev)}
+          onJumpToThread={jumpToThread}
+          onClose={() => {
+            setIsInspectorExpanded(false);
+            setSelectedTaskId(null);
+          }}
+        />
+      </div>
     ) : null;
 
   return (

@@ -224,6 +224,7 @@ it("builds token-saving reviewer & synthesizer messages with PR and Skill chips 
     boundSkills: ["security-audit"],
     summaryMarkdown: "请修复锁释放问题。",
   });
+  assert.equal(markdown.split("\n")[0], "## 多模型融合代码审查报告");
   assert.include(markdown, "⚠️ **建议修改 (Request Changes)**");
   assert.include(markdown, "`security-audit`");
   assert.include(markdown, FUSION_BOT_SIGNATURE);
