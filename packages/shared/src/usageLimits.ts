@@ -607,6 +607,13 @@ function hasDuplicateCursorTotal(pool: LimitPool): boolean {
 }
 
 export function displayLimitWindows(pool: LimitPool) {
+  if (pool.driver === "antigravity") {
+    return [...pool.windows].sort(
+      (left, right) =>
+        (ANTIGRAVITY_WINDOW_ORDER.get(left.id) ?? ANTIGRAVITY_WINDOW_ORDER.size) -
+        (ANTIGRAVITY_WINDOW_ORDER.get(right.id) ?? ANTIGRAVITY_WINDOW_ORDER.size),
+    );
+  }
   if (pool.driver !== "cursor") return pool.windows;
   const hasAuto = pool.windows.some((window) => window.id === "autoPercentUsed");
   const hasApi = pool.windows.some((window) => window.id === "apiPercentUsed");
@@ -615,6 +622,10 @@ export function displayLimitWindows(pool: LimitPool) {
     .filter((window) => !hideTotal || window.id !== "totalPercentUsed")
     .sort((left, right) => cursorUsageWindowRank(left.id) - cursorUsageWindowRank(right.id));
 }
+
+const ANTIGRAVITY_WINDOW_ORDER = new Map(
+  ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"].map((id, index) => [id, index]),
+);
 
 const WINDOW_KIND_ORDER: Record<ServerProviderUsageWindow["kind"], number> = {
   session: 0,

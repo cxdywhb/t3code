@@ -24,9 +24,11 @@ import {
 
 import {
   antigravityUsageEnvironment,
+  linkAntigravityProfilePath,
   resolveAntigravityCaBundle,
 } from "./antigravityAuthSupport.ts";
 import type { AntigravityInstallationError } from "./AntigravityInstallation.ts";
+import { readAntigravityAccountPrefix } from "./antigravityAccountPrefix.ts";
 
 /** The first release with `agy usage`. */
 const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
@@ -125,18 +127,29 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const caBundlePath = yield* resolveAntigravityCaBundle(
-    yield* HostProcess.Platform,
-    input.environment,
-  );
-  const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "antigravity-oauth-token");
-  const usageHome = path.join(input.profileDirectory, "usage-home");
-  const usageTokenPath = path.join(
-    usageHome,
+  const platform = yield* HostProcess.Platform;
+  const caBundlePath = yield* resolveAntigravityCaBundle(platform, input.environment);
+  const acpDirectory = path.join(input.profileDirectory, "antigravity-acp");
+  const legacyDirectory = path.join(
+    input.profileDirectory,
+    "usage-home",
     ".gemini",
     "antigravity-cli",
-    "antigravity-oauth-token",
   );
+  const removeLegacyCopy = Effect.gen(function* () {
+    // Never follow a directory alias when removing a credential left by an older release.
+    const realProfile = yield* fs.realPath(input.profileDirectory);
+    if (
+      (yield* fs.realPath(legacyDirectory)) ===
+      path.join(realProfile, "usage-home", ".gemini", "antigravity-cli")
+    ) {
+      yield* fs.remove(path.join(legacyDirectory, "antigravity-oauth-token"), { force: true });
+    }
+  }).pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.void));
+  let accountPrefix: string | undefined;
+  const clear = Effect.sync(() => {
+    accountPrefix = undefined;
+  }).pipe(Effect.andThen(removeLegacyCopy));
 
   const read = Effect.gen(function* () {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
@@ -144,8 +157,9 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
       return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
     }
-    if (!(yield* fs.exists(tokenPath))) {
-      yield* fs.remove(usageTokenPath, { force: true });
+    yield* removeLegacyCopy;
+    if (!(yield* fs.exists(path.join(acpDirectory, "antigravity-oauth-token")))) {
+      accountPrefix = undefined;
       return makeUnavailableUsageLimits({
         checkedAt,
         reason: "unsupported",
@@ -163,14 +177,20 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         message: UPDATE_MESSAGE,
       });
     }
-    // Copy each time so the read follows the instance's current sign-in, not an older account.
-    yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
-    yield* fs.copyFile(tokenPath, usageTokenPath);
-    yield* fs.chmod(usageTokenPath, 0o600);
+    // Both official commands open the same instance profile. T3 never copies its credentials.
+    const usageHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
+    const gemini = path.join(usageHome, ".gemini");
+    yield* fs.makeDirectory(gemini, { mode: 0o700 });
+    yield* linkAntigravityProfilePath(
+      acpDirectory,
+      path.join(gemini, "antigravity-cli"),
+      platform === "win32" ? "junction" : "dir",
+    );
+    const env = antigravityUsageEnvironment(input.environment, usageHome, caBundlePath);
     const child = yield* spawner.spawn(
       ChildProcess.make(executable.executablePath, ["usage", "--json"], {
         cwd: usageHome,
-        env: antigravityUsageEnvironment(input.environment, usageHome, caBundlePath),
+        env,
         extendEnv: false,
         shell: false,
         stdin: "ignore",
@@ -184,8 +204,19 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       ],
       { concurrency: "unbounded" },
     );
-    if (Number(exitCode) === 0) return antigravityUsageOutputToLimits(stdout.text, checkedAt);
+    if (Number(exitCode) === 0) {
+      const limits = antigravityUsageOutputToLimits(stdout.text, checkedAt);
+      if (limits.unavailable) return limits;
+      return {
+        limits,
+        readPrefix: readAntigravityAccountPrefix(executable.executablePath, env).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+        ),
+      };
+    }
     if (/please sign in/i.test(stderr.text)) {
+      accountPrefix = undefined;
       return makeUnavailableUsageLimits({
         checkedAt,
         reason: "unsupported",
@@ -211,8 +242,19 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
 
   return {
     probe: read.pipe(
-      Effect.scoped,
       Effect.timeout("30 seconds"),
+      Effect.flatMap((result) => {
+        if (!("readPrefix" in result)) return Effect.succeed(result);
+        if (accountPrefix)
+          return Effect.succeed({ ...result.limits, accountEmailPrefix: accountPrefix });
+        return result.readPrefix.pipe(
+          Effect.map((prefix) => {
+            accountPrefix = prefix;
+            return prefix ? { ...result.limits, accountEmailPrefix: prefix } : result.limits;
+          }),
+        );
+      }),
+      Effect.scoped,
       Effect.catch(() =>
         Effect.map(DateTime.now, (now) =>
           makeUnavailableUsageLimits({
@@ -223,7 +265,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         ),
       ),
     ),
-    // Sign-out removes the copied credential with the instance's own.
-    clear: fs.remove(usageTokenPath, { force: true }).pipe(Effect.ignore),
+    clear: clear.pipe(Effect.ignore),
   };
 });

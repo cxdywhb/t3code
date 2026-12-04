@@ -527,7 +527,7 @@ export function UsageLimitsSection({
           pool,
           providerLabel,
           accountNumber,
-          selected.size > 1,
+          selected.size > 1 || pool.driver === "antigravity",
         );
         return (
           <Fragment key={splitAccount?.key ?? pool.driver}>
