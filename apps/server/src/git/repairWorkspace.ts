@@ -7,7 +7,7 @@ import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
 type RepairPublication = Pick<
   IssueAutomationWorkspaceSync,
-  "status" | "waitingOn" | "requiresConfirmation"
+  "status" | "waitingOn" | "requiresConfirmation" | "confirmationHead"
 > & {
   message: string;
   conflict?: { head: string; start: string; paths: readonly string[] };
@@ -166,16 +166,15 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
           return pending("当前工作区有未完成的 Git 操作。请处理后确认同步。");
 
         const head = yield* resolveRepairBase(root, "HEAD");
+        const confirmAtHead = (message: string) => ({
+          ...pending(message),
+          requiresConfirmation: true,
+          confirmationHead: head,
+        });
         if (approvedHead !== undefined && approvedHead !== head)
-          return {
-            ...pending("目标分支已偏离上次确认的提交，请重新核对后确认同步。"),
-            requiresConfirmation: true,
-          };
+          return confirmAtHead("目标分支已偏离上次确认的提交，请重新核对后确认同步。");
         if (!confirmed && sync.requireValidatedBase && head !== sync.base)
-          return {
-            ...pending("目标分支已偏离修复验证时的基线，请重新核对后确认同步。"),
-            requiresConfirmation: true,
-          };
+          return confirmAtHead("目标分支已偏离修复验证时的基线，请重新核对后确认同步。");
         const alreadyApplied =
           (yield* run(root, ["merge-base", "--is-ancestor", sync.repair, head], true)).exitCode ===
           0;
@@ -220,12 +219,9 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
           if (
             ["main", "master", "trunk", defaultBranch, initial.stdout.trim()].includes(sync.branch)
           )
-            return {
-              ...pending(`${sync.branch} 是主分支，等待确认后同步并提交。`),
-              requiresConfirmation: true,
-            };
+            return confirmAtHead(`${sync.branch} 是主分支，等待确认后同步并提交。`);
           if (remote && !defaultBranch)
-            return pending("无法确定远程仓库的默认分支，请确认目标分支后同步。");
+            return confirmAtHead("无法确定远程仓库的默认分支，请确认目标分支后同步。");
           if (!defaultBranch) {
             const candidates = ["main", "master", "trunk", initial.stdout.trim()].filter(Boolean);
             const refs = yield* read(root, [
@@ -233,7 +229,7 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
               "--format=%(refname:short)",
               ...candidates.map((b) => `refs/heads/${b}`),
             ]);
-            if (!refs) return pending("无法确定仓库主分支，请确认目标分支后同步。");
+            if (!refs) return confirmAtHead("无法确定仓库主分支，请确认目标分支后同步。");
           }
         }
         if (tree === (yield* read(root, ["rev-parse", `${head}^{tree}`])))

@@ -13,7 +13,14 @@ describe("Issue automation outcome migrations", () => {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* runMigrations({ toMigrationInclusive: 137 });
-        for (const id of ["timed-out", "async", "corrected", "edited"]) {
+        for (const id of [
+          "timed-out",
+          "async",
+          "corrected",
+          "edited",
+          "unlinked-child",
+          "unlinked-main",
+        ]) {
           const inferred = id === "corrected" || id === "edited";
           yield* sql`INSERT INTO issue_automation_tasks
           (task_id,connector_id,platform,scope_id,scope_name,issue_key,display_key,issue_title,issue_url,
@@ -28,7 +35,7 @@ describe("Issue automation outcome migrations", () => {
           yield* sql`INSERT INTO orchestration_v2_projection_runs
           (run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
           VALUES(${id},${id},1,'custom','completed','2026-12-01','2026-12-02',json_object('rootNodeId',${root}))`;
-          for (const [ordinal, kind] of ["question", "primary", "child"].entries()) {
+          for (const [ordinal, kind] of ["primary", "question", "child"].entries()) {
             if (id === "async" && kind === "primary") continue;
             const node = kind === "question" ? root : id + ":" + kind;
             const key = id + ":" + kind;
@@ -38,6 +45,11 @@ describe("Issue automation outcome migrations", () => {
             yield* sql`INSERT INTO orchestration_v2_projection_messages
             (message_id,thread_id,run_id,node_id,role,streaming,created_at,updated_at,payload_json)
             VALUES(${key},${id},${id},${node},'assistant',0,'2026-12-01','2026-12-02',json_object('text',${kind}))`;
+            if (
+              (id === "unlinked-child" && kind === "child") ||
+              (id === "unlinked-main" && kind === "question")
+            )
+              continue;
             yield* sql`INSERT INTO orchestration_v2_projection_turn_items
             (turn_item_id,thread_id,run_id,node_id,ordinal,type,status,updated_at,payload_json)
             VALUES(${key},${id},${id},${node},${ordinal + 1},'assistant_message','completed','2026-12-02',
@@ -53,6 +65,8 @@ describe("Issue automation outcome migrations", () => {
             { task_id: "corrected", stage: "needs_human", diagnosis_report: "primary" },
             { task_id: "edited", stage: "needs_human", diagnosis_report: "question" },
             { task_id: "timed-out", stage: "needs_human", diagnosis_report: "primary" },
+            { task_id: "unlinked-child", stage: "needs_human", diagnosis_report: "primary" },
+            { task_id: "unlinked-main", stage: "failed", diagnosis_report: null },
           ],
         );
       }).pipe(Effect.provide(memory)),

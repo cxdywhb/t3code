@@ -236,6 +236,7 @@ async function mountWorkbench(stack: AsyncDisposableStack) {
       base: "base",
       repair: "repair",
       status: "pending",
+      confirmationHead: "abc123def4567890",
       message: "Waiting for approval on main",
     },
   } satisfies IssueAutomationTask;
@@ -611,12 +612,14 @@ it("confirms and syncs a repair from its diagnosis report", async () => {
     .not.toBeInTheDocument();
   publish(repair);
   await expect.element(page.getByText("Waiting for approval on main")).toBeVisible();
+  await expect.element(page.getByText("main@abc123def456")).toBeVisible();
   await page.getByRole("button", { name: "Confirm commit to main" }).click();
   await expect.element(page.getByText("Committed to main")).toBeVisible();
   expect(confirm).toHaveBeenCalledWith({
     taskId: repair.id,
     workspaceBranch: "main",
     repairCommit: "repair",
+    targetHead: "abc123def4567890",
   });
   expect(writeBack).not.toHaveBeenCalled();
   await page.getByRole("button", { name: "Sync repair to ZenTao" }).click();

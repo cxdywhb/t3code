@@ -973,7 +973,11 @@ export function IssueAutomationPage() {
       input: {
         taskId: task.id,
         ...(task.workspaceSync
-          ? { workspaceBranch: task.workspaceSync.branch, repairCommit: task.workspaceSync.repair }
+          ? {
+              workspaceBranch: task.workspaceSync.branch,
+              repairCommit: task.workspaceSync.repair,
+              targetHead: task.workspaceSync.confirmationHead ?? task.workspaceSync.base,
+            }
           : {}),
       },
     });

@@ -251,6 +251,8 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     let resolutionMessageId = MessageId.make("resolution");
     let waitForEdits = false;
     let pathChecks = 0;
+    let movedHead: string | undefined;
+    const confirmedHeads: Array<string | undefined> = [];
     let targetBranch = "main";
     let producesRepair = true;
     let acceptsWriteBack = true;
@@ -409,23 +411,47 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           strength: "strong" as const,
         },
       };
+      const run = {
+        ...reportRun,
+        rootNodeId: mainRoot,
+        providerInstanceId: ProviderInstanceId.make("custom"),
+      };
+      const asyncQuestion = {
+        ...answer,
+        id: MessageId.make("late-async-question"),
+        nodeId: mainRoot,
+        text: "One more question?",
+      };
+      const transcript = {
+        nodes: [mainNode, childNode],
+        messages: [{ ...answer, nodeId: mainNode.id }, childAnswer, asyncQuestion],
+        turnItems: [
+          mainItem,
+          { ...reportItem, ordinal: 2, nodeId: childNode.id, messageId: childAnswer.id },
+          {
+            ...reportItem,
+            ordinal: 3,
+            nodeId: mainRoot,
+            messageId: asyncQuestion.id,
+            delivery: "async" as const,
+          },
+        ],
+      };
+      expect(IssueAutomationService.finalDiagnosisText(transcript, run)).toBe(diagnosisReport);
       expect(
         IssueAutomationService.finalDiagnosisText(
-          {
-            nodes: [mainNode, childNode],
-            messages: [{ ...answer, nodeId: mainNode.id }, childAnswer],
-            turnItems: [
-              mainItem,
-              { ...reportItem, ordinal: 2, nodeId: childNode.id, messageId: childAnswer.id },
-            ],
-          },
-          {
-            ...reportRun,
-            rootNodeId: mainRoot,
-            providerInstanceId: ProviderInstanceId.make("custom"),
-          },
+          { ...transcript, turnItems: [mainItem], messages: [answer, childAnswer] },
+          run,
         ),
       ).toBe(diagnosisReport);
+      if (!mainItem.phase) {
+        expect(
+          IssueAutomationService.finalDiagnosisText(
+            { ...transcript, turnItems: [mainItem], messages: [answer, asyncQuestion] },
+            run,
+          ),
+        ).toBeNull();
+      }
     }
     for (const turnItems of [
       [],
@@ -719,7 +745,15 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
             pathChecks++;
             return waitForEdits;
           }),
-        syncWorkspaceRepair: (_cwd, sync, _message, confirmed) => {
+        syncWorkspaceRepair: (_cwd, sync, _message, confirmed, approvedHead) => {
+          if (confirmed) confirmedHeads.push(approvedHead);
+          if (movedHead && approvedHead !== movedHead)
+            return Effect.succeed({
+              status: "pending" as const,
+              message: "the branch moved",
+              confirmationHead: movedHead,
+              requiresConfirmation: true,
+            });
           if (sync.repair === "repair" && (sync.branch === "main" || holdResolver))
             return Effect.succeed({
               status: "pending" as const,
@@ -740,6 +774,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
               : {
                   status: "pending" as const,
                   message: "main requires confirmation",
+                  confirmationHead: "main-head",
                   requiresConfirmation: true,
                 },
           );
@@ -1409,14 +1444,31 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
             taskId: repair.id,
             workspaceBranch: "main",
             repairCommit: "repair",
+            targetHead: "main-head",
           }),
         ))._tag,
       ).toBe("Failure");
-      yield* service.confirmRepair({
-        taskId: repair.id,
-        workspaceBranch: "main",
-        repairCommit: "resolved",
+      const confirmTarget = (targetHead: string) =>
+        service.confirmRepair({
+          taskId: repair.id,
+          workspaceBranch: "main",
+          repairCommit: "resolved",
+          targetHead,
+        });
+      movedHead = "next-main-tip";
+      yield* confirmTarget("main-head");
+      expect(confirmedHeads.at(-1)).toBe("main-head");
+      expect((yield* repository.getTask(repair.id))?.workspaceSync).toMatchObject({
+        status: "pending",
+        confirmationHead: movedHead,
       });
+      const beforeStaleClick = confirmedHeads.length;
+      expect((yield* Effect.result(confirmTarget("main-head")))._tag).toBe("Failure");
+      expect(confirmedHeads).toHaveLength(beforeStaleClick);
+      expect(writeBacks).toEqual([]);
+      yield* confirmTarget(movedHead);
+      expect(confirmedHeads.at(-1)).toBe(movedHead);
+      movedHead = undefined;
       expect((yield* Effect.result(sync(false)))._tag).toBe("Failure");
       expect((yield* Effect.result(sync(false, "unknown")))._tag).toBe("Failure");
       expect(writeBacks).toEqual([]);
@@ -1538,6 +1590,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         service.confirmRepair({
           taskId: autoMain.id,
           workspaceBranch: "main",
+          targetHead: "main-head",
           repairCommit: "resolved",
         });
       acceptsWriteBack = false;

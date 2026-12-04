@@ -138,6 +138,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       );
       assert.equal(staleApproval.status, "pending");
       assert.isTrue("requiresConfirmation" in staleApproval && staleApproval.requiresConfirmation);
+      assert.equal(
+        "confirmationHead" in staleApproval && staleApproval.confirmationHead,
+        published,
+      );
       assert.equal((yield* sync("feature", true)).status, "committed");
       assert.equal(yield* git(["rev-parse", "HEAD"]), published);
       yield* git(["remote", "add", "origin", cwd]);

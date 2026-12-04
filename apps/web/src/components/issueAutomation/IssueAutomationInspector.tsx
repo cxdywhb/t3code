@@ -270,6 +270,7 @@ export function IssueAutomationInspectorContent({
     effectiveTab === "trace" && activeTask
       ? activeTask.issueUrl
       : (issueDetail?.url ?? issueSummary?.url ?? activeTask?.issueUrl ?? "");
+  const targetHead = activeTask?.workspaceSync?.confirmationHead ?? activeTask?.workspaceSync?.base;
   const targetIssueKey = issueDetail?.key ?? issueSummary?.key ?? activeTask?.issueKey ?? null;
   const formattedBugKey = formatIssueNumber(displayKey, targetIssueKey ?? undefined);
 
@@ -894,6 +895,13 @@ export function IssueAutomationInspectorContent({
               {activeTask.workspaceSync?.message ? (
                 <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
                   <p>{activeTask.workspaceSync.message}</p>
+                  {activeTask.workspaceSync.status === "pending" &&
+                  !activeTask.workspaceSync.waitingOn &&
+                  targetHead ? (
+                    <code className="break-all">
+                      {activeTask.workspaceSync.branch}@{targetHead}
+                    </code>
+                  ) : null}
                   {activeTask.workspaceSync.resolutionThreadId ? (
                     <Button
                       size="xs"

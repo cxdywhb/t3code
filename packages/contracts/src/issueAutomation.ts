@@ -232,6 +232,7 @@ export const IssueAutomationWorkspaceSync = Schema.Struct({
   requireValidatedBase: Schema.optionalKey(Schema.Boolean),
   resolveAfterCommit: Schema.optionalKey(Schema.Boolean),
   requiresConfirmation: Schema.optionalKey(Schema.Boolean),
+  confirmationHead: Schema.optionalKey(TrimmedNonEmptyString),
   resolutionThreadId: Schema.optionalKey(ThreadId),
   resolutionRunId: Schema.optionalKey(RunId),
   resolution: Schema.optionalKey(
@@ -607,6 +608,7 @@ export const IssueAutomationConfirmRepairInput = Schema.Struct({
   taskId: IssueAutomationTaskId,
   workspaceBranch: Schema.optionalKey(Schema.String),
   repairCommit: Schema.optionalKey(TrimmedNonEmptyString),
+  targetHead: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type IssueAutomationConfirmRepairInput = typeof IssueAutomationConfirmRepairInput.Type;
 

@@ -370,22 +370,36 @@ export function finalDiagnosisText(
   projection: Pick<OrchestrationV2ThreadProjection, "turnItems" | "messages" | "nodes">,
   run: OrchestrationV2ThreadProjection["runs"][number],
 ) {
+  const runNodes = projection.nodes.filter(
+    (node) => node.runId === run.id && node.rootNodeId === run.rootNodeId,
+  );
   const mainNodes = new Set(
-    projection.nodes
+    runNodes
+      .filter((node) => node.kind === "assistant_message" && node.parentNodeId === run.rootNodeId)
+      .map((node) => node.id),
+  );
+  const childNodes = new Set(
+    runNodes
       .filter(
         (node) =>
-          node.runId === run.id &&
-          node.kind === "assistant_message" &&
-          node.parentNodeId === run.rootNodeId &&
-          node.rootNodeId === run.rootNodeId,
+          node.kind === "subagent" ||
+          (node.kind === "assistant_message" &&
+            node.parentNodeId !== null &&
+            node.parentNodeId !== run.rootNodeId),
       )
       .map((node) => node.id),
+  );
+  const linkedMessages = new Set(
+    projection.turnItems.flatMap((item) =>
+      item.type === "assistant_message" && item.runId === run.id ? [item.messageId] : [],
+    ),
   );
   const items = projection.turnItems
     .filter(
       (item) =>
         item.type === "assistant_message" &&
         item.runId === run.id &&
+        item.delivery !== "async" &&
         (item.nodeId === run.rootNodeId || (item.nodeId !== null && mainNodes.has(item.nodeId))),
     )
     .toSorted((left, right) => right.ordinal - left.ordinal);
@@ -393,12 +407,7 @@ export function finalDiagnosisText(
     (message) => message.runId === run.id && message.role === "assistant",
   );
   for (const item of items) {
-    if (
-      item.type !== "assistant_message" ||
-      item.status !== "completed" ||
-      item.streaming ||
-      item.delivery === "async"
-    )
+    if (item.type !== "assistant_message" || item.status !== "completed" || item.streaming)
       continue;
     const message = messages.find((m) => m.id === item.messageId);
     if (!message || message.streaming || !message.text.trim()) continue;
@@ -412,10 +421,8 @@ export function finalDiagnosisText(
         (m) =>
           m.id !== message.id &&
           DateTime.toEpochMillis(m.createdAt) >= DateTime.toEpochMillis(message.createdAt) &&
-          !projection.turnItems.some(
-            (link) =>
-              link.type === "assistant_message" && link.messageId === m.id && link.runId === run.id,
-          ),
+          !linkedMessages.has(m.id) &&
+          (m.nodeId === null || !childNodes.has(m.nodeId)),
       )
     )
       return message.text.trim();
@@ -1565,7 +1572,15 @@ const make = Effect.gen(function* () {
         onResume: () => Effect.Effect<void>;
       },
     ) {
-      const { waitingOn: _waiting, requiresConfirmation: _confirmation, ...prepared } = initial;
+      const {
+        waitingOn,
+        requiresConfirmation: _confirmation,
+        confirmationHead,
+        ...prepared
+      } = initial;
+      const approvedHead = waitingOn?.approved
+        ? waitingOn.head
+        : (confirmationHead ?? initial.base);
       let sync: IssueAutomationWorkspaceSync = prepared;
       const message = `fix: ${task.displayKey} ${task.issueTitle}`;
       const publish = Effect.gen(function* () {
@@ -1583,7 +1598,7 @@ const make = Effect.gen(function* () {
               sync,
               message,
               confirmed,
-              confirmed && initial.waitingOn?.approved ? initial.waitingOn.head : undefined,
+              confirmed ? approvedHead : undefined,
             );
             if (result.status === "committed")
               yield* updateTaskState(latest, {
@@ -1600,6 +1615,7 @@ const make = Effect.gen(function* () {
             ...("requiresConfirmation" in outcome && outcome.requiresConfirmation
               ? { requiresConfirmation: true }
               : {}),
+            ...(outcome.confirmationHead ? { confirmationHead: outcome.confirmationHead } : {}),
             message: outcome.message,
             ...("waitingOn" in outcome && outcome.waitingOn
               ? { waitingOn: outcome.waitingOn }
@@ -1722,6 +1738,7 @@ const make = Effect.gen(function* () {
         sync = {
           ...sync,
           base: conflict.head,
+          confirmationHead: conflict.head,
           repair: resolvedRepair,
           status: "pending",
           requiresConfirmation: true,
@@ -4233,7 +4250,7 @@ const make = Effect.gen(function* () {
   const confirmRepair: IssueAutomationService["Service"]["confirmRepair"] = Effect.fn(
     "IssueAutomationService.confirmRepair",
   )(
-    function* ({ taskId, workspaceBranch, repairCommit }) {
+    function* ({ taskId, workspaceBranch, repairCommit, targetHead }) {
       const task = yield* repo.getTask(taskId).pipe(Effect.mapError(mapRepoErr("getTask")));
       if (
         task?.stage === "completed" &&
@@ -4264,6 +4281,14 @@ const make = Effect.gen(function* () {
           detail: "请确认本次修复的目标分支。",
         });
       if (workspaceSync?.status === "pending") {
+        if (
+          (targetHead !== undefined || workspaceSync.confirmationHead !== undefined) &&
+          targetHead !== (workspaceSync.confirmationHead ?? workspaceSync.base)
+        )
+          return yield* new IssueAutomationError({
+            operation: "confirmRepair",
+            detail: "目标分支提交已改变，请刷新并确认当前提交。",
+          });
         if (
           (repairCommit !== undefined || workspaceSync.resolutionThreadId !== undefined) &&
           repairCommit !== workspaceSync.repair
