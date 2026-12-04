@@ -610,9 +610,14 @@ it("confirms and syncs a repair from its diagnosis report", async () => {
   await expect
     .element(page.getByRole("button", { name: "Confirm commit to main" }))
     .not.toBeInTheDocument();
+  publish({
+    ...repair,
+    workspaceSync: { branch: "main", base: "older-target", repair: "repair", status: "pending" },
+  });
+  await expect.element(page.getByText("main@older-target")).toBeVisible();
   publish(repair);
   await expect.element(page.getByText("Waiting for approval on main")).toBeVisible();
-  await expect.element(page.getByText("main@abc123def456")).toBeVisible();
+  await expect.element(page.getByText("main@abc123def4567890")).toBeVisible();
   await page.getByRole("button", { name: "Confirm commit to main" }).click();
   await expect.element(page.getByText("Committed to main")).toBeVisible();
   expect(confirm).toHaveBeenCalledWith({

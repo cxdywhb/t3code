@@ -56,6 +56,7 @@ import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { userInputProgress } from "./ThreadManagementService.ts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
 import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartService.testkit.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -1299,7 +1300,9 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
         cancelled.nodes.find((node) => node.id === wake.rootNodeId)?.status,
         "cancelled",
       );
-      assert.isNull(cancelled.runs.find((run) => run.id === runId)?.delegatedCompletion?.delivery);
+      const parent = cancelled.runs.find((run) => run.id === runId)!;
+      assert.isNull(parent.delegatedCompletion?.delivery);
+      assert.equal(userInputProgress(cancelled, parent).run.id, runId);
     }),
   );
 

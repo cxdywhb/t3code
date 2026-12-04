@@ -270,7 +270,11 @@ export function IssueAutomationInspectorContent({
     effectiveTab === "trace" && activeTask
       ? activeTask.issueUrl
       : (issueDetail?.url ?? issueSummary?.url ?? activeTask?.issueUrl ?? "");
-  const targetHead = activeTask?.workspaceSync?.confirmationHead ?? activeTask?.workspaceSync?.base;
+  const sync = activeTask?.workspaceSync;
+  const approvalTarget =
+    sync?.status === "pending" && !sync.waitingOn
+      ? `${sync.branch}@${sync.confirmationHead ?? sync.base}`
+      : null;
   const targetIssueKey = issueDetail?.key ?? issueSummary?.key ?? activeTask?.issueKey ?? null;
   const formattedBugKey = formatIssueNumber(displayKey, targetIssueKey ?? undefined);
 
@@ -892,21 +896,15 @@ export function IssueAutomationInspectorContent({
                 })}
               </div>
 
-              {activeTask.workspaceSync?.message ? (
+              {sync?.message || approvalTarget ? (
                 <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-                  <p>{activeTask.workspaceSync.message}</p>
-                  {activeTask.workspaceSync.status === "pending" &&
-                  !activeTask.workspaceSync.waitingOn &&
-                  targetHead ? (
-                    <code className="break-all">
-                      {activeTask.workspaceSync.branch}@{targetHead}
-                    </code>
-                  ) : null}
-                  {activeTask.workspaceSync.resolutionThreadId ? (
+                  {sync?.message ? <p>{sync.message}</p> : null}
+                  {approvalTarget ? <code className="break-all">{approvalTarget}</code> : null}
+                  {sync?.resolutionThreadId ? (
                     <Button
                       size="xs"
                       variant="outline"
-                      onClick={() => onOpenThread(activeTask.workspaceSync!.resolutionThreadId!)}
+                      onClick={() => onOpenThread(sync.resolutionThreadId!)}
                     >
                       <MessageSquareIcon className="size-3.5" />
                       <T>Open thread</T>

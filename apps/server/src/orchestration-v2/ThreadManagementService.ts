@@ -624,7 +624,7 @@ export function userInputProgress(
   source: OrchestrationV2Run,
 ) {
   const { runs, runtimeRequests, turnItems, messages } = projection;
-  const knownRuns = new Set(runs.map((run) => run.id));
+  const knownRuns = new Map(runs.map((run) => [run.id, run]));
   const answerRuns = new Map(runs.map((run) => [run.userMessageId, run.id]));
   for (const message of messages) {
     if (message.runId !== null) answerRuns.set(message.id, message.runId);
@@ -653,8 +653,9 @@ export function userInputProgress(
   for (const id of runIds) {
     for (const run of continuations.get(id) ?? []) runIds.add(run.id);
     for (const message of deliveries.get(id) ?? []) {
-      const delivery = answerRuns.get(message.id);
-      if (delivery && knownRuns.has(delivery)) runIds.add(delivery);
+      const deliveryId = answerRuns.get(message.id);
+      const delivery = deliveryId && knownRuns.get(deliveryId);
+      if (delivery && !cancelledBeforeStart(delivery)) runIds.add(delivery.id);
     }
     for (const request of questionsByRun.get(id) ?? []) {
       questions.push(request);
