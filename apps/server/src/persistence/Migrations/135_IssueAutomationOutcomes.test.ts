@@ -171,6 +171,7 @@ describe("Issue automation outcome migrations", () => {
         const timeout = "runModelTurn: 模型执行超时（超过 25 分钟）";
         for (const [id, phase, error] of [
           ["late", "final_answer", timeout],
+          ["legacy-feedback", "final_answer", timeout],
           ["progress", "commentary", timeout],
           ["terminal", null, timeout],
           ["unphased-other", null, timeout],
@@ -195,6 +196,7 @@ describe("Issue automation outcome migrations", () => {
           (turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
           VALUES (${id},${id},${id},1,'assistant_message','completed','2026-12-03',json_object('phase',${phase},'messageId',${id}))`;
         }
+        yield* sql`UPDATE issue_automation_tasks SET steps_json='[{"evidenceSources":[{"id":"feedback-42","kind":"log","path":"/old/feedback-42.zip"}]}]' WHERE task_id='legacy-feedback'`;
         yield* sql`UPDATE issue_automation_tasks SET profile_id='changed', action_mode='diagnose_only' WHERE task_id='late'`;
         yield* sql`INSERT INTO issue_automation_profiles(profile_id,connector_id,name,scope_id,scope_name,
           repositories_json,models_json,filter_json,policy_json,updated_at)
@@ -209,6 +211,7 @@ describe("Issue automation outcome migrations", () => {
           [
             { task_id: "cancelled", stage: "cancelled", diagnosis_report: null, corrections: 1 },
             { task_id: "late", stage: "needs_human", diagnosis_report: "late", corrections: 1 },
+            { task_id: "legacy-feedback", stage: "failed", diagnosis_report: null, corrections: 1 },
             { task_id: "progress", stage: "failed", diagnosis_report: null, corrections: 0 },
             { task_id: "stopped", stage: "cancelled", diagnosis_report: null, corrections: 1 },
             {

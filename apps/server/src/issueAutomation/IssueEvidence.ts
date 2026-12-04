@@ -1,8 +1,8 @@
-import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+import type { IssueAutomationStepLog, OrchestrationV2TurnItem } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import type { PlatformIssueDetail } from "./plugin/IssuePlatformPlugin.ts";
 
-export type EvidenceSource = { id: string; kind: "log" | "image" | "video"; path: string };
+export type EvidenceSource = NonNullable<IssueAutomationStepLog["evidenceSources"]>[number];
 
 export function evidenceRequest(
   detail: Pick<PlatformIssueDetail, "title" | "stepsMarkdown" | "comments">,
@@ -49,6 +49,28 @@ export function evidenceInstructions(sources: ReadonlyArray<EvidenceSource>) {
     "在禅道评论小节之前，单独输出一个 t3-evidence 代码块，内容为单行 JSON。填写脱敏事实，不确定的字符串留空；不要复制原始日志、凭据或下载链接。observations 每份材料一项，必须使用 id、anchor、event 三个键。id 原样复制现场材料编号，anchor 为按时区与已知钟差折算后的故障时间（带时区的 ISO 时间）或共同的操作序列（seq:操作1>操作2），报告正文说明原始时刻、设备和版本依据。event 为观察到的异常或画面。location 填文件和函数，cause 解释触发机制。reproduction 与 normal 填实际命令，failureSignal 填修前输出中与故障对应的断言或错误。逐份读取日志，或用 rg -H 保留每一行的绝对文件路径。event 填输出中可回查的脱敏异常标识，anchor 和 event 必须能在同一条记录中核对。blocked 填待补证原因。",
     '```t3-evidence\n{"observations":[],"location":"","cause":"","reproduction":"","failureSignal":"","normal":"","blocked":""}\n```',
   ].join("\n");
+}
+
+function searchesOnlyFile(args: readonly string[], path: string) {
+  const operands: string[] = [];
+  let explicitPattern = false;
+  let options = true;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    if (!options || !arg.startsWith("-") || arg === "-") operands.push(arg);
+    else if (arg === "--") options = false;
+    else if (["-e", "-f", "--regexp", "--file"].includes(arg)) {
+      if (++index === args.length) return false;
+      explicitPattern = true;
+    } else if (/^(?:-[ef].+|--(?:regexp|file)=.+)$/.test(arg)) explicitPattern = true;
+    else if (
+      !/^(?:-[Fhisnvwx]+|--(?:fixed-strings|ignore-case|line-number|no-filename|no-heading|word-regexp|line-regexp)|--color=never)$/.test(
+        arg,
+      )
+    )
+      return false;
+  }
+  return operands.length === (explicitPattern ? 1 : 2) && operands.at(-1) === path;
 }
 
 export function assessIssueEvidence(
@@ -133,7 +155,7 @@ export function assessIssueEvidence(
           )
             return [];
           const forcedNames = args.some((arg) => /^-[^-]*H/.test(arg) || arg === "--with-filename");
-          if (!forcedNames && operands.length === 2 && operands[1] === s.path) return [raw];
+          if (!forcedNames && searchesOnlyFile(args, s.path)) return [raw];
           if (
             args.some(
               (arg) => /^-[^-]*h/.test(arg) || arg === "--no-filename" || arg === "--heading",

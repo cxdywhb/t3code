@@ -964,6 +964,39 @@ const make = Effect.gen(function* () {
     if (toggled) yield* Queue.offer(reconcileWake, undefined);
   });
 
+  const evidenceBudget = 256 * 1024 * 1024;
+  const feedbackInput = (task: IssueAutomationTask) => ({
+    stateDir: config.stateDir,
+    bindingKey: `${task.connectorId}/${task.execution?.instanceKey}/${task.scopeId}`,
+    issueKey: task.issueKey,
+    workers: iotWorkers,
+    bindings: iotBindings,
+    command: iotCommand,
+    run: runner.run,
+  });
+  const savedEvidence = (task: IssueAutomationTask) =>
+    task.steps.findLast((step) => step.evidenceSources)?.evidenceSources ?? [];
+  const uncertainFeedback =
+    "旧任务的反馈日志无法与已核实的导出文件对应，请重新发起诊断以采集原始材料。";
+  const verifySavedFeedback = Effect.fn("IssueAutomationService.verifySavedFeedback")(function* (
+    task: IssueAutomationTask,
+  ) {
+    let remaining = evidenceBudget;
+    for (const source of savedEvidence(task)) {
+      if (!source.id.startsWith("feedback-") || source.feedbackVerified) continue;
+      const result = yield* Effect.result(
+        acquireIotFeedbackLog({
+          ...feedbackInput(task),
+          feedbackId: source.id.slice("feedback-".length),
+          verifyCopy: source.path,
+          maxBytes: remaining,
+        }),
+      );
+      if (result._tag === "Failure") return false;
+      remaining -= result.success.size;
+    }
+    return true;
+  });
   const collectEvidence = Effect.fn("IssueAutomationService.collectEvidence")(function* (
     plugin: IssuePlatformPlugin,
     credentials: PlatformCredentials,
@@ -987,7 +1020,7 @@ const make = Effect.gen(function* () {
       return yield* missing("待补证：附件超过单次处理上限，请确认与故障相关的文件。");
     if (!files.length && !request.feedbackIds.length && !request.logMentioned) return sources;
     const directory = yield* makeEvidenceInputs(config.stateDir, task.id);
-    let remaining = 256 * 1024 * 1024;
+    let remaining = evidenceBudget;
     if (files.length) {
       const download = plugin.downloadAttachment;
       if (!download) return yield* missing("待补证：当前连接器无法下载工单附件。");
@@ -1016,20 +1049,15 @@ const make = Effect.gen(function* () {
     for (const feedbackId of request.feedbackIds) {
       yield* onWaiting(`正在核验并收集反馈 ${feedbackId} 的日志。`);
       const { path, size } = yield* acquireIotFeedbackLog({
-        stateDir: config.stateDir,
-        bindingKey: `${task.connectorId}/${task.execution?.instanceKey}/${task.scopeId}`,
+        ...feedbackInput(task),
         issueKey: detail.key,
         feedbackId,
         inputsDirectory: directory,
         maxBytes: remaining,
-        workers: iotWorkers,
-        bindings: iotBindings,
-        command: iotCommand,
-        run: runner.run,
         onWaiting,
       });
       remaining -= size;
-      sources.push({ id: `feedback-${feedbackId}`, kind: "log", path });
+      sources.push({ id: `feedback-${feedbackId}`, kind: "log", path, feedbackVerified: true });
     }
     if (request.logMentioned && !sources.some((s) => s.kind === "log"))
       return yield* missing("待补证：工单提到日志，尚未取得日志附件或可定位的反馈记录。");
@@ -1390,6 +1418,15 @@ const make = Effect.gen(function* () {
         return;
       }
 
+      if (!(yield* verifySavedFeedback(latest))) {
+        yield* updateTaskState(
+          latest,
+          { stage: "needs_human" },
+          { message: uncertainFeedback },
+          latest.stage,
+        );
+        return;
+      }
       const unavailable = new IssueAutomationError({
         operation: "resumeTask",
         detail: "原诊断会话无法继续，请查看会话状态",
@@ -1862,8 +1899,7 @@ const make = Effect.gen(function* () {
                   title: current.issueTitle,
                 });
               }
-              const sources =
-                current.steps.findLast((step) => step.evidenceSources)?.evidenceSources ?? [];
+              const sources = savedEvidence(current);
               const assessment = assessIssueEvidence(
                 result.reportText,
                 sources,
@@ -3517,8 +3553,14 @@ const make = Effect.gen(function* () {
           : "只能重新诊断已取消的同一缺陷",
       });
     }
+    const reuseEvidence = !previous || (yield* verifySavedFeedback(previous));
+    if (isRepair && !reuseEvidence)
+      return yield* new IssueAutomationError({
+        operation: "analyzeIssues",
+        detail: uncertainFeedback,
+      });
     const previousThread =
-      previous?.primaryThreadId == null
+      !reuseEvidence || previous?.primaryThreadId == null
         ? undefined
         : yield* threadManagement
             .getThreadProjection(previous.primaryThreadId)
@@ -4097,6 +4139,13 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     runId: RunId,
   ) {
+    if (!(yield* verifySavedFeedback(task)))
+      return yield* updateTaskState(
+        task,
+        { stage: "needs_human" },
+        { message: uncertainFeedback },
+        task.stage,
+      );
     const result = yield* Effect.result(
       collectModelResult({
         projectId,
@@ -4124,7 +4173,7 @@ const make = Effect.gen(function* () {
     }
     const solved = result.success;
     const reviewing = task.stage === "reviewing";
-    const sources = task.steps.findLast((step) => step.evidenceSources)?.evidenceSources ?? [];
+    const sources = savedEvidence(task);
     const localDiagnosis =
       !reviewing &&
       task.actionMode === "diagnose_only" &&

@@ -92,25 +92,26 @@ function exportFixture(
         yield* fs.writeFileString(file, direct || match?.id === target.id ? "A" : "B");
         return cliResult({ path: yield* fs.realPath(file) });
       }).pipe(Effect.orDie);
+    const input = {
+      stateDir,
+      workers,
+      command: "fixture",
+      run,
+      bindingKey: "scope",
+      issueKey: "5",
+      feedbackId: "42",
+      bindings: '{"scope":{"profile":"operator","region":"cn","confirmedFeedbackIds":["42"]}}',
+    };
     const acquire = (maxBytes = 256 * 1024 * 1024) =>
-      acquireIotFeedbackLog({
-        stateDir,
-        inputsDirectory,
-        workers,
-        maxBytes,
-        command: "fixture",
-        run,
-        bindingKey: "scope",
-        issueKey: "5",
-        feedbackId: "42",
-        bindings: '{"scope":{"profile":"operator","region":"cn","confirmedFeedbackIds":["42"]}}',
-      });
+      acquireIotFeedbackLog({ ...input, maxBytes, inputsDirectory });
+    const verify = (verifyCopy: string) =>
+      acquireIotFeedbackLog({ ...input, maxBytes: 1024, verifyCopy });
     const cache = Effect.gen(function* () {
       const root = path.join(stateDir, "issue-automation-assets", "feedback");
       const [key] = yield* fs.readDirectory(root);
       return path.join(root, key!);
     });
-    return { fs, path, acquire, calls, cache, inputsDirectory };
+    return { fs, path, acquire, verify, calls, cache, inputsDirectory };
   });
 }
 
@@ -144,6 +145,27 @@ it.effect(
       );
       expect(yield* fs.readFileString((yield* acquire()).path)).toBe("A");
       expect(calls.filter((args) => args[1] === "log-export")).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "verifies retained task bytes only against an identified export without contacting the platform",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, acquire, verify, calls, cache } = yield* exportFixture({ taskId: 71 });
+      const saved = yield* acquire();
+      const requests = calls.length;
+      expect(yield* verify(saved.path)).toEqual(saved);
+      yield* fs.writeFileString(saved.path, "B");
+      expect((yield* Effect.result(verify(saved.path)))._tag).toBe("Failure");
+      yield* fs.writeFileString(saved.path, "A");
+      const journal = path.join(yield* cache, "export.json");
+      const receipt = JSON.parse(yield* fs.readFileString(journal));
+      yield* fs.writeFileString(journal, JSON.stringify({ ...receipt, name: "feedback.zip" }));
+      expect((yield* Effect.result(verify(saved.path)))._tag).toBe("Failure");
+      yield* fs.remove(journal);
+      expect((yield* Effect.result(verify(saved.path)))._tag).toBe("Failure");
+      expect(calls).toHaveLength(requests);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

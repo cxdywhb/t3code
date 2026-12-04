@@ -133,19 +133,23 @@ const limitFileSize = [
 ].join("\n");
 
 export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIotFeedbackLog")(
-  function* (input: {
-    stateDir: string;
-    bindingKey: string;
-    issueKey: string;
-    feedbackId: string;
-    inputsDirectory: string;
-    maxBytes: number;
-    workers: Semaphore.Semaphore;
-    bindings: string;
-    command: string;
-    run: ProcessRunner.ProcessRunner["Service"]["run"];
-    onWaiting?: (message: string) => Effect.Effect<void, IssueAutomationError>;
-  }) {
+  function* (
+    input: {
+      stateDir: string;
+      bindingKey: string;
+      issueKey: string;
+      feedbackId: string;
+      maxBytes: number;
+      workers: Semaphore.Semaphore;
+      bindings: string;
+      command: string;
+      run: ProcessRunner.ProcessRunner["Service"]["run"];
+      onWaiting?: (message: string) => Effect.Effect<void, IssueAutomationError>;
+    } & (
+      | { inputsDirectory: string; verifyCopy?: never }
+      | { verifyCopy: string; inputsDirectory?: never }
+    ),
+  ) {
     const platform = yield* HostProcess.Platform;
     const bindings = decodeBindings(input.bindings);
     const config = bindings._tag === "Some" ? bindings.value[input.bindingKey] : undefined;
@@ -282,10 +286,19 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
     });
     const now = yield* Clock.currentTimeMillis;
     let verifiedModel = previous?.verifiedModel;
+    const verifiedBinding =
+      config.confirmedFeedbackIds?.includes(input.feedbackId) ||
+      (config.model !== undefined && verifiedModel === config.model);
     if (
-      !config.confirmedFeedbackIds?.includes(input.feedbackId) &&
-      (!config.model || verifiedModel !== config.model)
+      input.verifyCopy !== undefined &&
+      (!verifiedBinding ||
+        !previous?.file ||
+        previous.name !== undefined ||
+        !exactId(previous.taskId))
     ) {
+      return yield* pending(`待补证：旧任务的反馈文件缺少可核实的导出记录。${recovery}`);
+    }
+    if (!verifiedBinding) {
       let found = false;
       if (config.model) {
         for (let page = 1; page <= 5; page++) {
@@ -369,6 +382,24 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
           const prefix = Buffer.alloc(2);
           await handle.read(prefix, 0, prefix.length, 0);
           if (!prefix.equals(Buffer.from("PK"))) throw new Error();
+        }
+        if (input.verifyCopy !== undefined) {
+          const retained = await NodeFSP.lstat(input.verifyCopy);
+          if (
+            !retained.isFile() ||
+            retained.size !== stat.size ||
+            (retained.dev === stat.dev && retained.ino === stat.ino)
+          )
+            throw new Error();
+          const digest = async (file: string) => {
+            const hash = NodeCrypto.createHash("sha256");
+            for await (const chunk of NodeFS.createReadStream(file, { end: stat.size - 1 }))
+              hash.update(chunk);
+            return hash.digest("hex");
+          };
+          const [original, saved] = await Promise.all([digest(path), digest(input.verifyCopy)]);
+          if (original !== saved) throw new Error();
+          return { path: input.verifyCopy, size: retained.size };
         }
         const dest = NodePath.join(
           input.inputsDirectory,

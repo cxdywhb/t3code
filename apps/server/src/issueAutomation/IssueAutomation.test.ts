@@ -2197,6 +2197,28 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           steps: [],
         });
       }
+      for (const stage of ["diagnosing", "reviewing"] as const) {
+        const interrupted = (yield* repository.getTask(
+          IssueAutomationTaskId.make("recovery-" + stage),
+        ))!;
+        yield* repository.upsertTask({
+          ...interrupted,
+          id: IssueAutomationTaskId.make("recovery-old-feedback-" + stage),
+          issueKey: "old-feedback-" + stage,
+          diagnosisReport: null,
+          reviewReport: null,
+          steps: [
+            {
+              at: interrupted.createdAt,
+              stage: "routing",
+              message: "已取得现场材料",
+              evidenceSources: [
+                { id: "feedback-4120", kind: "log", path: "/legacy/feedback-4120-other.log" },
+              ],
+            },
+          ],
+        });
+      }
       yield* Effect.gen(function* () {
         const restarted = yield* IssueAutomationService.IssueAutomationService;
         const recovered = yield* restarted.subscribe.pipe(
@@ -2205,7 +2227,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
               state.activeRunCount === 0 &&
               state.tasks.filter(
                 (task) => task.id.startsWith("recovery-") && task.completedAt !== null,
-              ).length === 5,
+              ).length === 7,
           ),
           Stream.runHead,
           Effect.map(Option.getOrThrow),
@@ -2223,6 +2245,15 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           reviewReport: repairProjection().messages[0]!.text,
         });
         expect(taskAt("writing_back")?.stage).toBe("needs_human");
+        for (const stage of ["diagnosing", "reviewing"]) {
+          const saved = taskAt("old-feedback-" + stage);
+          expect(saved).toMatchObject({
+            stage: "needs_human",
+            diagnosisReport: null,
+            reviewReport: null,
+          });
+          expect(saved?.steps.at(-1)?.message).toContain("反馈");
+        }
       }).pipe(
         Effect.provide(
           Layer.fresh(IssueAutomationService.layer).pipe(

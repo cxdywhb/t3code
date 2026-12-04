@@ -218,6 +218,7 @@ export const IssueAutomationStepLog = Schema.Struct({
         id: Schema.String,
         kind: Schema.Literals(["log", "image", "video"]),
         path: Schema.String,
+        feedbackVerified: Schema.optionalKey(Schema.Literal(true)),
       }),
     ),
   ),

@@ -136,6 +136,12 @@ describe("issue evidence release decisions", () => {
     for (const [input, output] of [
       [`rg -H RECORD_MISSING ${second.path} application.log`, `application.log:${reads.output}`],
       [`rg RECORD_MISSING ${second.path} application.log`, `application.log:${reads.output}`],
+      [
+        `rg --regexp=RECORD_MISSING application.log ${second.path}`,
+        `application.log:${reads.output}`,
+      ],
+      [`grep -eRECORD_MISSING application.log ${second.path}`, `application.log:${reads.output}`],
+      [`rg -fpatterns application.log ${second.path}`, `application.log:${reads.output}`],
       [`cat ${second.path} application.log`, reads.output],
       [`python3 parser.py ${second.path} application.log`, reads.output],
     ] as const) {
@@ -148,6 +154,18 @@ describe("issue evidence release decisions", () => {
           3,
           views,
         ).blocked,
+      ).toBe(true);
+    }
+    for (const options of ["--regexp=RECORD_MISSING", "-e RECORD_MISSING", "-nF RECORD_MISSING"]) {
+      const input = `rg ${options} ${second.path}`;
+      expect(
+        assessIssueEvidence(
+          receipt,
+          [...sources, second],
+          [reads, command(1, input, 0, reads.output), ...runs.slice(1)],
+          3,
+          views,
+        ).eligible,
       ).toBe(true);
     }
     for (const input of ["cat", "python3 parser.py"]) {

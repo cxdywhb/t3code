@@ -27,6 +27,13 @@ export default Effect.gen(function* () {
       AND a.repair_confirmed_at IS NULL AND a.workspace_sync_json IS NULL
       AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs other
         WHERE other.thread_id = r.thread_id AND other.run_id <> r.run_id)
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each((
+          SELECT json_extract(step.value,'$.evidenceSources') FROM json_each(a.steps_json) step
+          WHERE json_type(step.value,'$.evidenceSources') = 'array' ORDER BY step.key DESC LIMIT 1
+        )) source WHERE json_extract(source.value,'$.id') GLOB 'feedback-*'
+          AND json_extract(source.value,'$.feedbackVerified') IS NOT 1
+      )
       AND ((a.stage = 'failed' AND a.diagnosis_report IS NULL AND a.last_error IN (
           'runModelTurn: 模型执行超时（超过 25 分钟）', 'runModelTurn: 模型会话以状态 failed 结束',
           'runModelTurn: 模型会话以状态 interrupted 结束', 'runModelTurn: 模型会话以状态 cancelled 结束'))
