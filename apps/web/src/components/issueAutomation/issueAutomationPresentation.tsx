@@ -37,7 +37,7 @@ export function formatIssueNumber(displayKey: string, fallbackKey?: string): str
   return fallbackKey ? `#${fallbackKey}` : "";
 }
 
-export function isStageActive(stage: IssueAutomationStage): boolean {
+export function isStageActive(stage: IssueAutomationStage) {
   return (
     stage === "queued" ||
     stage === "enriching" ||
@@ -54,6 +54,10 @@ export function isStageActive(stage: IssueAutomationStage): boolean {
 export function isTaskCancellable(task: IssueAutomationTask): boolean {
   return (
     task.stage === "paused" ||
+    (task.stage === "needs_human" &&
+      (task.repairOfTaskId !== undefined ||
+        task.workspaceSync?.status === "pending" ||
+        task.workspaceSync?.resolveAfterCommit === true)) ||
     (isStageActive(task.stage) &&
       task.stage !== "pausing" &&
       (task.stage !== "cancelling" || task.lastError !== null))
@@ -249,6 +253,12 @@ export function StageBadge({
         </Badge>
       );
     case "needs_human":
+      if (task?.workspaceSync?.waitingOn)
+        return (
+          <Badge variant="info" size={size}>
+            <T>Waiting</T>
+          </Badge>
+        );
       return (
         <Badge variant="warning" size={size}>
           {task?.repairOfTaskId !== undefined ? <T>Repair awaiting review</T> : <T>Needs review</T>}

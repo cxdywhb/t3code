@@ -13,6 +13,14 @@ import {
   IssueAutomationStepLog,
   IssueAutomationTask,
   IssueAutomationTaskId,
+  ISSUE_AUTOMATION_HISTORY_PAGE_SIZE,
+  type IssueAutomationStage,
+  type IssueAutomationFirstPassInput,
+  type IssueAutomationFirstPassResult,
+  type IssueAutomationHistoryInput,
+  type IssueAutomationHistoryResult,
+  IssueAutomationExecution,
+  IssueAutomationWorkspaceSync,
   ProjectId,
   RunId,
   ThreadId,
@@ -38,6 +46,12 @@ const FilterJson = Schema.fromJsonString(IssueAutomationProfile.fields.filter);
 const PolicyJson = Schema.fromJsonString(IssueAutomationProfile.fields.policy);
 const ProjectIdsJson = Schema.fromJsonString(Schema.Array(ProjectId));
 const StepsJson = Schema.fromJsonString(Schema.Array(IssueAutomationStepLog));
+const ExecutionJson = Schema.fromJsonString(IssueAutomationExecution);
+const decodeExecution = Schema.decodeUnknownEffect(ExecutionJson);
+const encodeExecution = Schema.encodeEffect(ExecutionJson);
+const WorkspaceSyncJson = Schema.fromJsonString(IssueAutomationWorkspaceSync);
+const decodeWorkspaceSync = Schema.decodeUnknownEffect(WorkspaceSyncJson);
+const encodeWorkspaceSync = Schema.encodeEffect(WorkspaceSyncJson);
 const encodeStep = Schema.encodeEffect(Schema.fromJsonString(IssueAutomationStepLog));
 
 const decodeScopes = Schema.decodeUnknownEffect(ScopesJson);
@@ -68,6 +82,7 @@ function toRepoError(sqlOp: string, decodeOp: string) {
 }
 
 interface ConnectorRow {
+  readonly binding_version: number;
   readonly connector_id: string;
   readonly platform: string;
   readonly name: string;
@@ -83,6 +98,7 @@ interface ConnectorRow {
 }
 
 interface ProfileRow {
+  readonly requires_rebind: number;
   readonly profile_id: string;
   readonly connector_id: string;
   readonly name: string;
@@ -105,6 +121,9 @@ export type StoredProfile = IssueAutomationProfile & {
 };
 
 interface TaskRow {
+  readonly execution_json: string | null;
+  readonly history_instance_key: string | null;
+  readonly is_repeat_attempt?: number;
   readonly task_id: string;
   readonly profile_id: string | null;
   readonly connector_id: string;
@@ -132,6 +151,7 @@ interface TaskRow {
   readonly repair_of_task_id: string | null;
   readonly repair_confirmed_at: string | null;
   readonly assigned_model_label: string;
+  readonly workspace_sync_json: string | null;
   readonly worktree_branch: string | null;
   readonly diagnosis_report: string | null;
   readonly review_report: string | null;
@@ -157,6 +177,7 @@ export class IssueAutomationRepository extends Context.Service<
     ) => Effect.Effect<IssueAutomationConnector | undefined, IssueAutomationRepositoryError>;
     readonly upsertConnector: (
       connector: IssueAutomationConnector,
+      resetBindings?: boolean,
     ) => Effect.Effect<void, IssueAutomationRepositoryError>;
     readonly deleteConnector: (
       id: IssueAutomationConnectorId,
@@ -173,12 +194,25 @@ export class IssueAutomationRepository extends Context.Service<
       profile: StoredProfile,
       stopAutomaticDiagnosis?: boolean,
     ) => Effect.Effect<ReadonlyArray<IssueAutomationTaskId>, IssueAutomationRepositoryError>;
+    readonly activeEvidencePaths: Effect.Effect<
+      ReadonlyArray<{ task_id: string; path: string | null }>,
+      IssueAutomationRepositoryError
+    >;
     readonly listPauseRelatedTasks: Effect.Effect<
+      ReadonlyArray<IssueAutomationTask>,
+      IssueAutomationRepositoryError
+    >;
+    readonly listWaitingWorkspaceSyncs: Effect.Effect<
+      ReadonlyArray<IssueAutomationTaskId>,
+      IssueAutomationRepositoryError
+    >;
+    readonly listInterruptedTasks: Effect.Effect<
       ReadonlyArray<IssueAutomationTask>,
       IssueAutomationRepositoryError
     >;
     readonly hasPendingResume: (
       id: IssueAutomationProfileId,
+      instanceKey: string,
     ) => Effect.Effect<boolean, IssueAutomationRepositoryError>;
     readonly recordProfilePoll: (
       id: IssueAutomationProfileId,
@@ -195,9 +229,33 @@ export class IssueAutomationRepository extends Context.Service<
     readonly getTask: (
       id: IssueAutomationTaskId,
     ) => Effect.Effect<IssueAutomationTask | undefined, IssueAutomationRepositoryError>;
+    readonly latestTasksForIssues: (
+      connectorId: IssueAutomationConnectorId,
+      scopeId: string,
+      instanceKey: string,
+      keys: ReadonlyArray<string>,
+    ) => Effect.Effect<
+      ReadonlyArray<Pick<IssueAutomationTask, "id" | "issueKey" | "stage">>,
+      IssueAutomationRepositoryError
+    >;
+    readonly history: (
+      input: IssueAutomationHistoryInput,
+    ) => Effect.Effect<IssueAutomationHistoryResult, IssueAutomationRepositoryError>;
+    readonly firstPass: (
+      input: IssueAutomationFirstPassInput,
+    ) => Effect.Effect<IssueAutomationFirstPassResult, IssueAutomationRepositoryError>;
+    readonly blocksPoll: (
+      connectorId: IssueAutomationConnectorId,
+      scopeId: string,
+      issueKey: string,
+      version: string | null,
+      instanceKey: string,
+    ) => Effect.Effect<boolean, IssueAutomationRepositoryError>;
     readonly listIssueTasks: (
       connectorId: IssueAutomationConnectorId,
       issueKey: string,
+      scopeId: string,
+      instanceKey: string,
     ) => Effect.Effect<ReadonlyArray<IssueAutomationTask>, IssueAutomationRepositoryError>;
     readonly upsertTask: (
       task: IssueAutomationTask,
@@ -222,6 +280,7 @@ const make = Effect.gen(function* () {
     return yield* decodeConnector({
       id: IssueAutomationConnectorId.make(row.connector_id),
       platform: IssueAutomationPlatformKind.make(row.platform),
+      bindingVersion: row.binding_version,
       name: row.name,
       baseUrl: row.base_url,
       mcpUrl: row.mcp_url,
@@ -249,6 +308,7 @@ const make = Effect.gen(function* () {
       connectorId: IssueAutomationConnectorId.make(row.connector_id),
       name: row.name,
       enabled: row.enabled === 1,
+      ...(row.requires_rebind ? { requiresRebind: true } : {}),
       scopeId: row.scope_id,
       scopeName: row.scope_name,
       repositories,
@@ -273,6 +333,12 @@ const make = Effect.gen(function* () {
     ]);
     return yield* decodeTask({
       id: IssueAutomationTaskId.make(row.task_id),
+      ...(row.execution_json
+        ? { execution: yield* decodeExecution(row.execution_json) }
+        : row.history_instance_key
+          ? { historicalInstanceKey: row.history_instance_key }
+          : {}),
+      ...(row.is_repeat_attempt ? { isRepeatAttempt: true } : {}),
       profileId: row.profile_id === null ? null : IssueAutomationProfileId.make(row.profile_id),
       connectorId: IssueAutomationConnectorId.make(row.connector_id),
       platform: IssueAutomationPlatformKind.make(row.platform),
@@ -303,6 +369,9 @@ const make = Effect.gen(function* () {
       ...(row.repair_confirmed_at === null ? {} : { repairConfirmedAt: row.repair_confirmed_at }),
       assignedModelLabel: row.assigned_model_label,
       worktreeBranch: row.worktree_branch,
+      ...(row.workspace_sync_json == null
+        ? {}
+        : { workspaceSync: yield* decodeWorkspaceSync(row.workspace_sync_json) }),
       diagnosisReport: row.diagnosis_report,
       reviewReport: row.review_report,
       commentSyncedAt: row.comment_synced_at,
@@ -337,7 +406,7 @@ const make = Effect.gen(function* () {
   const upsertConnector: IssueAutomationRepository["Service"]["upsertConnector"] = Effect.fn(
     "IssueAutomationRepository.upsertConnector",
   )(
-    function* (connector) {
+    function* (connector, resetBindings = false) {
       const scopesJson = yield* encodeScopes(connector.scopes);
       const writeActionsJson = yield* encodeWriteActions(connector.writeActions);
       yield* sql`
@@ -350,6 +419,7 @@ const make = Effect.gen(function* () {
           ${connector.serverVersion}, ${connector.statusDetail}, ${scopesJson}, ${connector.updatedAt}
         )
         ON CONFLICT (connector_id) DO UPDATE SET
+          binding_version = binding_version + ${resetBindings ? 1 : 0},
           platform = excluded.platform,
           name = excluded.name,
           base_url = excluded.base_url,
@@ -362,7 +432,21 @@ const make = Effect.gen(function* () {
           scopes_json = excluded.scopes_json,
           updated_at = excluded.updated_at
       `;
+      if (resetBindings) {
+        yield* sql`UPDATE issue_automation_profiles SET enabled = 0, requires_rebind = 1 WHERE connector_id = ${connector.id}`;
+      }
+      if (connector.status === "connected") {
+        yield* sql`
+          UPDATE issue_automation_profiles AS profile
+          SET scope_name = json_extract(product.value, '$.name')
+          FROM json_each(${scopesJson}) AS product
+          WHERE profile.connector_id = ${connector.id} AND profile.requires_rebind = 0
+            AND profile.scope_id = json_extract(product.value, '$.id')
+            AND profile.scope_name <> json_extract(product.value, '$.name')
+        `;
+      }
     },
+    sql.withTransaction,
     Effect.mapError(toRepoError("upsertIssueAutomationConnector", "IssueAutomationConnector")),
   );
 
@@ -405,12 +489,12 @@ const make = Effect.gen(function* () {
       ]);
       const save = sql`
         INSERT INTO issue_automation_profiles (
-          profile_id, connector_id, name, enabled, scope_id, scope_name,
+          profile_id, connector_id, name, enabled, requires_rebind, scope_id, scope_name,
           repositories_json, models_json, filter_json, policy_json,
           feishu_notification_enabled, feishu_webhook_secret_id,
           last_polled_at, last_poll_error, updated_at
         ) VALUES (
-          ${profile.id}, ${profile.connectorId}, ${profile.name}, ${profile.enabled ? 1 : 0},
+          ${profile.id}, ${profile.connectorId}, ${profile.name}, ${profile.enabled ? 1 : 0}, ${profile.requiresRebind ? 1 : 0},
           ${profile.scopeId}, ${profile.scopeName}, ${reposJson}, ${modelsJson},
           ${filterJson}, ${policyJson}, ${profile.feishuNotification?.enabled ? 1 : 0},
           ${profile.feishuWebhookSecretId}, ${profile.lastPolledAt}, ${profile.lastPollError},
@@ -420,6 +504,7 @@ const make = Effect.gen(function* () {
           connector_id = excluded.connector_id,
           name = excluded.name,
           enabled = excluded.enabled,
+          requires_rebind = excluded.requires_rebind,
           scope_id = excluded.scope_id,
           scope_name = excluded.scope_name,
           repositories_json = excluded.repositories_json,
@@ -499,8 +584,14 @@ const make = Effect.gen(function* () {
   )(
     function* (limit = 1000) {
       const rows = yield* sql<TaskRow>`
-        SELECT * FROM issue_automation_tasks
-        ORDER BY updated_at DESC, rowid DESC
+        SELECT task.*, EXISTS (
+          SELECT 1 FROM issue_automation_tasks earlier
+          WHERE earlier.connector_id = task.connector_id AND earlier.scope_id = task.scope_id AND earlier.issue_key = task.issue_key
+          AND earlier.history_instance_key IS task.history_instance_key
+          AND (task.history_instance_key IS NOT NULL OR (task.issue_url <> '' AND earlier.issue_url = task.issue_url))
+            AND (earlier.created_at, earlier.task_id) < (task.created_at, task.task_id)
+        ) AS is_repeat_attempt FROM issue_automation_tasks task
+        ORDER BY task.updated_at DESC, task.rowid DESC
         LIMIT ${limit}
       `;
       return yield* Effect.forEach(rows, rowToTask);
@@ -508,6 +599,137 @@ const make = Effect.gen(function* () {
     Effect.mapError(toRepoError("listIssueAutomationTasks", "IssueAutomationTask")),
   );
 
+  const encodeIssueKeys = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
+  const latestTasksForIssues: IssueAutomationRepository["Service"]["latestTasksForIssues"] =
+    Effect.fn("IssueAutomationRepository.latestTasksForIssues")(
+      function* (connectorId, scopeId, instanceKey, keys) {
+        return yield* sql<Pick<IssueAutomationTask, "id" | "issueKey" | "stage">>`
+      SELECT task_id AS id, issue_key AS issueKey, stage FROM issue_automation_tasks WHERE rowid IN (
+        SELECT (SELECT rowid FROM issue_automation_tasks WHERE connector_id = ${connectorId}
+          AND scope_id = ${scopeId} AND issue_key = issue.value
+          AND history_instance_key = ${instanceKey}
+          ORDER BY created_at DESC, rowid DESC LIMIT 1)
+        FROM json_each(${yield* encodeIssueKeys(keys)}) issue)`;
+      },
+      Effect.mapError(toRepoError("latestTasksForIssues", "IssueAutomationTask")),
+    );
+  const historyScope = (
+    input: IssueAutomationFirstPassInput,
+  ) => sql`${input.since ? sql`AND task.created_at >= ${input.since}` : sql``}
+      ${input.connectorId ? sql`AND task.connector_id = ${input.connectorId}` : sql``}
+      ${input.instanceKey !== undefined ? sql`AND task.history_instance_key = ${input.instanceKey}` : sql``}
+      ${input.scopeId ? sql`AND task.scope_id = ${input.scopeId}` : sql``}`;
+  const historyRows = (scope: ReturnType<typeof historyScope>, index: number) =>
+    sql<TaskRow>`SELECT task.* FROM issue_automation_tasks task WHERE 1=1 ${scope}
+      ORDER BY task.created_at DESC, task.task_id DESC LIMIT ${ISSUE_AUTOMATION_HISTORY_PAGE_SIZE}
+      OFFSET ${index * ISSUE_AUTOMATION_HISTORY_PAGE_SIZE}`.pipe(
+      Effect.flatMap((rows) => Effect.forEach(rows, rowToTask)),
+    );
+  const history: IssueAutomationRepository["Service"]["history"] = Effect.fn(
+    "IssueAutomationRepository.history",
+  )(
+    function* (input) {
+      const project = input.project;
+      const keyword = input.keyword?.trim();
+      const where = sql`${historyScope(input)}
+        ${
+          project
+            ? sql`AND task.connector_id = ${project.connectorId} AND task.scope_id = ${project.scopeId}
+                       AND task.history_instance_key IS ${project.instanceKey}`
+            : sql``
+        }
+        ${
+          keyword
+            ? sql`AND (instr(lower(task.display_key),lower(${keyword})) > 0 OR instr(lower(task.issue_title),lower(${keyword})) > 0
+                         OR instr(lower(task.assigned_model_label),lower(${keyword})) > 0)`
+            : sql``
+        }`;
+      if (input.page) {
+        const { stages, index } = input.page;
+        return {
+          tasks: yield* historyRows(
+            sql`${where} ${stages.length ? sql`AND task.stage IN ${sql.in(stages)}` : sql``}`,
+            index,
+          ),
+        };
+      }
+      const stageCounts = yield* sql<{
+        stage: IssueAutomationStage;
+        count: number;
+      }>`SELECT task.stage, count(*) AS count
+        FROM issue_automation_tasks task WHERE 1=1 ${where} GROUP BY task.stage`;
+      return { stageCounts };
+    },
+    sql.withTransaction,
+    Effect.mapError(toRepoError("history", "IssueAutomationTask")),
+  );
+
+  const firstPass: IssueAutomationRepository["Service"]["firstPass"] = Effect.fn(
+    "IssueAutomationRepository.firstPass",
+  )(
+    function* (input) {
+      const scope = historyScope(input);
+      const rows = yield* sql<{ stage: IssueAutomationStage; count: number; firsts: number }>`
+      SELECT task.stage, count(*) AS count, count(*) FILTER (
+        WHERE task.stage IN ('completed','failed','needs_human','cancelled') AND NOT EXISTS (SELECT 1 FROM issue_automation_tasks earlier
+        WHERE earlier.connector_id = task.connector_id AND earlier.scope_id = task.scope_id AND earlier.issue_key = task.issue_key
+          AND earlier.history_instance_key IS task.history_instance_key
+          AND (task.history_instance_key IS NOT NULL OR (task.issue_url <> '' AND earlier.issue_url = task.issue_url))
+          AND (earlier.created_at, earlier.task_id) < (task.created_at, task.task_id))
+      ) AS firsts FROM issue_automation_tasks task WHERE 1=1
+      ${scope}
+      GROUP BY task.stage
+    `;
+      const page = input.historyPage;
+      const history = page
+        ? yield* historyRows(
+            sql`${scope}
+        ${page.stages.length ? sql`AND task.stage IN ${sql.in(page.stages)}` : sql``}`,
+            page.index,
+          )
+        : undefined;
+      const projects = input.includeHistoryProjects
+        ? yield* sql<{
+            connectorId: IssueAutomationConnectorId;
+            scopeId: string;
+            instanceKey: string | null;
+            scopeName: string;
+            issueUrl: string;
+          }>`SELECT connector_id AS connectorId, scope_id AS scopeId, history_instance_key AS instanceKey,
+            scope_name AS scopeName, issue_url AS issueUrl FROM issue_automation_tasks task WHERE 1=1 ${scope}
+          GROUP BY connector_id, history_instance_key, scope_id HAVING max(task.updated_at) IS NOT NULL`
+        : undefined;
+      return {
+        ...(history ? { history } : {}),
+        ...(projects ? { projects } : {}),
+        stageCounts: rows.map(({ stage, count }) => ({ stage, count })),
+        total: rows.reduce((sum, row) => sum + row.firsts, 0),
+        completed: rows.find((row) => row.stage === "completed")?.firsts ?? 0,
+      };
+    },
+    sql.withTransaction,
+    Effect.mapError(toRepoError("firstPass", "IssueAutomationTask")),
+  );
+  const blocksPoll: IssueAutomationRepository["Service"]["blocksPoll"] = (
+    connectorId,
+    scopeId,
+    issueKey,
+    version,
+    instanceKey,
+  ) =>
+    sql`
+    SELECT 1 FROM issue_automation_tasks WHERE connector_id = ${connectorId} AND scope_id = ${scopeId}
+      AND issue_key = ${issueKey} AND history_instance_key = ${instanceKey}
+      AND (stage NOT IN ('completed','needs_human','failed','cancelled')
+        OR (stage = 'needs_human' AND (repair_of_task_id IS NOT NULL OR json_extract(workspace_sync_json,'$.status') = 'pending'
+          OR json_extract(workspace_sync_json,'$.resolveAfterCommit') = 1))
+        OR (stage = 'failed' AND remote_updated_marker IS ${version} AND (last_error = 'runModelTurn: 模型执行超时（超过 25 分钟）'
+          OR last_error GLOB 'waitForModelResult: *'))
+        OR (stage IN ('completed','needs_human') AND (remote_updated_marker IS ${version} OR comment_synced_at IS NOT NULL)))
+      LIMIT 1`.pipe(
+      Effect.map((rows) => rows.length > 0),
+      Effect.mapError(toRepoError("blocksPoll", "IssueAutomationTask")),
+    );
   const listPauseRelatedTasks = sql<TaskRow>`
     SELECT * FROM issue_automation_tasks
     WHERE stage IN ('pausing', 'paused', 'resuming')
@@ -519,11 +741,28 @@ const make = Effect.gen(function* () {
     Effect.mapError(toRepoError("listPauseRelatedIssueAutomationTasks", "IssueAutomationTask")),
   );
 
+  const listWaitingWorkspaceSyncs = sql<{ task_id: IssueAutomationTaskId }>`
+    SELECT task_id FROM issue_automation_tasks WHERE stage = 'needs_human'
+    AND json_type(workspace_sync_json, '$.waitingOn') = 'object'
+  `.pipe(
+    Effect.map((rows) => rows.map((row) => row.task_id)),
+    Effect.mapError(toRepoError("listWaitingWorkspaceSyncs", "IssueAutomationTask")),
+  );
+
+  const listInterruptedTasks = sql<TaskRow>`
+    SELECT * FROM issue_automation_tasks
+    WHERE stage IN ('queued', 'enriching', 'routing', 'diagnosing', 'reviewing', 'writing_back', 'cancelling')
+  `.pipe(
+    Effect.flatMap((rows) => Effect.forEach(rows, rowToTask)),
+    Effect.mapError(toRepoError("listInterruptedTasks", "IssueAutomationTask")),
+  );
+
   const hasPendingResume = Effect.fn("IssueAutomationRepository.hasPendingResume")(
-    function* (id: IssueAutomationProfileId) {
+    function* (id: IssueAutomationProfileId, instanceKey: string) {
       const rows = yield* sql`
         SELECT 1 FROM issue_automation_tasks
-        WHERE profile_id = ${id} AND stage IN ('pausing', 'paused') AND last_error IS NULL
+        WHERE profile_id = ${id} AND history_instance_key = ${instanceKey}
+          AND stage IN ('pausing', 'paused') AND last_error IS NULL
         LIMIT 1
       `;
       return rows.length > 0;
@@ -540,9 +779,15 @@ const make = Effect.gen(function* () {
   );
 
   const listIssueTasks = Effect.fn("IssueAutomationRepository.listIssueTasks")(
-    function* (connectorId: IssueAutomationConnectorId, issueKey: string) {
+    function* (
+      connectorId: IssueAutomationConnectorId,
+      issueKey: string,
+      scopeId: string,
+      instanceKey: string,
+    ) {
       const rows = yield* sql<TaskRow>`
       SELECT * FROM issue_automation_tasks WHERE connector_id = ${connectorId} AND issue_key = ${issueKey}
+        AND scope_id = ${scopeId} AND history_instance_key = ${instanceKey}
       ORDER BY created_at DESC, rowid DESC
     `;
       return yield* Effect.forEach(rows, rowToTask);
@@ -567,7 +812,7 @@ const make = Effect.gen(function* () {
           primary_thread_id, review_thread_id, primary_run_id, review_run_id, assigned_model_label, worktree_branch,
           diagnosis_report, review_report, comment_synced_at, state_synced_at,
           remote_updated_marker, last_error, steps_json, created_at, updated_at, completed_at,
-          repair_of_task_id, repair_confirmed_at
+          repair_of_task_id, repair_confirmed_at, workspace_sync_json, execution_json
         ) VALUES (
           ${task.id}, ${task.profileId}, ${task.connectorId}, ${task.platform},
           ${task.scopeId}, ${task.scopeName}, ${task.issueKey}, ${task.displayKey},
@@ -580,7 +825,9 @@ const make = Effect.gen(function* () {
           ${task.reviewReport}, ${task.commentSyncedAt}, ${task.stateSyncedAt},
           ${task.remoteUpdatedMarker}, ${task.lastError}, ${stepsJson},
           ${task.createdAt}, ${task.updatedAt}, ${task.completedAt},
-          ${task.repairOfTaskId ?? null}, ${task.repairConfirmedAt ?? null}
+          ${task.repairOfTaskId ?? null}, ${task.repairConfirmedAt ?? null},
+          ${task.workspaceSync ? yield* encodeWorkspaceSync(task.workspaceSync) : null},
+          ${task.execution ? yield* encodeExecution(task.execution) : null}
         )
         ON CONFLICT (task_id) DO UPDATE SET
           profile_id = excluded.profile_id,
@@ -608,6 +855,7 @@ const make = Effect.gen(function* () {
           remote_updated_marker = excluded.remote_updated_marker,
           last_error = excluded.last_error,
           repair_confirmed_at = excluded.repair_confirmed_at,
+          workspace_sync_json = excluded.workspace_sync_json,
           steps_json = excluded.steps_json,
           updated_at = excluded.updated_at,
           completed_at = excluded.completed_at
@@ -624,13 +872,27 @@ const make = Effect.gen(function* () {
     listProfiles,
     getProfile,
     upsertProfile,
+    activeEvidencePaths: sql<{ task_id: string; path: string | null }>`
+      SELECT t.task_id, json_extract(source.value,'$.path') AS path
+      FROM issue_automation_tasks t
+      LEFT JOIN json_each(t.steps_json) step ON json_type(step.value,'$.evidenceSources') = 'array'
+      LEFT JOIN json_each(step.value,'$.evidenceSources') source
+      WHERE t.stage NOT IN ('completed','failed','cancelled','needs_human')
+      OR t.updated_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days')
+    `.pipe(Effect.mapError(toRepoError("activeEvidencePaths", "IssueAutomationTask"))),
     listPauseRelatedTasks,
+    listInterruptedTasks,
+    listWaitingWorkspaceSyncs,
+    blocksPoll,
+    firstPass,
+    history,
     hasPendingResume,
     recordProfilePoll,
     deleteProfile,
     listTasks,
     getTask,
     listIssueTasks,
+    latestTasksForIssues,
     upsertTask,
     appendTaskStep,
   });

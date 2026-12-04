@@ -145,6 +145,17 @@ import Migration0129 from "./Migrations/129_WorkflowRunTagIndex.ts";
 import Migration0130 from "./Migrations/130_PullRequestThreadIndex.ts";
 import Migration0131 from "./Migrations/131_WorkflowRunReferenceLookup.ts";
 import Migration0132 from "./Migrations/132_ScheduledTaskPendingOutcome.ts";
+import Migration0133 from "./Migrations/133_IssueAutomationWorkspaceSync.ts";
+import Migration0134 from "./Migrations/134_IssueAutomationThreadTitles.ts";
+import Migration0137 from "./Migrations/137_IssueAutomationInstanceBinding.ts";
+import Migration0138 from "./Migrations/138_IssueAutomationFinalReports.ts";
+import Migration0136 from "./Migrations/136_IssueAutomationExecution.ts";
+import Migration0135 from "./Migrations/135_IssueAutomationOutcomes.ts";
+import Migration0139 from "./Migrations/139_IssueAutomationHistory.ts";
+import Migration0140 from "./Migrations/140_IssueAutomationReportOwnership.ts";
+import Migration0141 from "./Migrations/141_IssueAutomationVerifiedHistory.ts";
+import Migration0142 from "./Migrations/142_IssueAutomationTerminalReports.ts";
+import Migration0143 from "./Migrations/143_IssueAutomationBoundReports.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -280,6 +291,17 @@ const migrationEntries = [
   [130, "PullRequestThreadIndex", Migration0130],
   [131, "WorkflowRunReferenceLookup", Migration0131],
   [132, "ScheduledTaskPendingOutcome", Migration0132],
+  [133, "IssueAutomationWorkspaceSync", Migration0133],
+  [134, "IssueAutomationThreadTitles", Migration0134],
+  [135, "IssueAutomationOutcomes", Migration0135],
+  [136, "IssueAutomationExecution", Migration0136],
+  [137, "IssueAutomationInstanceBinding", Migration0137],
+  [138, "IssueAutomationFinalReports", Migration0138],
+  [139, "IssueAutomationHistory", Migration0139],
+  [140, "IssueAutomationReportOwnership", Migration0140],
+  [141, "IssueAutomationVerifiedHistory", Migration0141],
+  [142, "IssueAutomationTerminalReports", Migration0142],
+  [143, "IssueAutomationBoundReports", Migration0143],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -299,8 +321,17 @@ export function skippedV2Migrations(
   recorded: ReadonlyArray<{ readonly id: number; readonly name: string }>,
   throughId?: number,
 ): string[] {
-  const latestRecordedId = Math.max(0, ...recorded.map((row) => row.id));
-  const recordedNames = new Map(recorded.map((row) => [row.id, row.name]));
+  // Startup releases these fork ids before applying the canonical migrations from 126 onward.
+  const history = recorded.filter(
+    ({ id, name }) =>
+      !(
+        (id === 126 && name === "IssueAutomationWorkspaceSync") ||
+        (id === 127 && name === "IssueAutomationThreadTitles") ||
+        (id === 128 && name === "IssueAutomationOutcomes")
+      ),
+  );
+  const latestRecordedId = Math.max(0, ...history.map((row) => row.id));
+  const recordedNames = new Map(history.map((row) => [row.id, row.name]));
   return migrationManifest.flatMap(([id, name]) => {
     if (
       id < FIRST_V2_MIGRATION_ID ||
@@ -415,6 +446,9 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
            OR (migration_id = 124 AND name = 'PullRequestThreadIndex')
            OR (migration_id = 125 AND name = 'WorkflowRunReferenceLookup')
            OR (migration_id = 126 AND name = 'ScheduledTaskPendingOutcome')
+           OR (migration_id = 126 AND name = 'IssueAutomationWorkspaceSync')
+           OR (migration_id = 127 AND name = 'IssueAutomationThreadTitles')
+           OR (migration_id = 128 AND name = 'IssueAutomationOutcomes')
       `;
     }
     const preview = includesV2 ? yield* reconcileV2PreviewMigration() : [];

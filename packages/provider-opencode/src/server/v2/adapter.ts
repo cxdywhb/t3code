@@ -94,6 +94,7 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   backgroundWorkNotification,
+  backgroundWorkContinuation,
   type BackgroundWorkReport,
 } from "@t3tools/provider-core/server/notification";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -2435,14 +2436,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     const offerWake = Effect.fnUntraced(function* (state: ThreadState, wake: Wake) {
       const route = state.providerThread.appThreadId;
       if (route === null || wake.messageId === undefined) return;
-      const notification = backgroundWorkNotification(wake.reports);
+      const continuation = backgroundWorkContinuation(wake.reports);
       yield* continuationRequests.offer({
         threadId: route,
         providerThreadId: state.providerThread.id,
         driver,
         detail: wake.detail,
         messageId: wake.messageId,
-        ...(notification === null ? {} : { notification }),
+        ...continuation,
         dispatchIfCurrent: (dispatch) =>
           wake.dropped ? Effect.succeedNone : Effect.asSome(dispatch),
       });
@@ -3290,6 +3291,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           text: payload.text,
           report: {
             kind: "command",
+            runId: shell?.turn?.input.runId ?? shell?.recoveredRunId,
             label: shell?.command ?? payload.description,
             outcome: reportOutcome(stringField(payload.metadata, "state")),
           },
@@ -3370,6 +3372,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         text: payload.text,
         report: {
           kind: "subagent",
+          runId: call?.turn.input.runId,
           label: call?.title ?? stringField(payload.metadata, "description"),
           childThreadId: call?.child?.subagent?.appThread.id,
           outcome,

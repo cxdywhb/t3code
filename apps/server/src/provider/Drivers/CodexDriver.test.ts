@@ -257,6 +257,10 @@ it.layer(layerTest)("CodexDriver", (it) => {
         expect(catalogTokens).toEqual(["Bearer dummy-owned-access"]);
         expect(restored.auth.email).toBe("account@example.test");
         expect(restored.runtimePaths?.homePath).toBe(sharedHome);
+        expect(instance.continuationIdentity.continuationKey).toBe(
+          `codex:managed-home:${sharedHome}`,
+        );
+        expect(restored.continuation?.groupKey).toBe(instance.continuationIdentity.continuationKey);
         expect(restored.runtimePaths?.shadowHomePath).toContain(
           NodePath.join("providers", "codex", instanceId, "shadow"),
         );

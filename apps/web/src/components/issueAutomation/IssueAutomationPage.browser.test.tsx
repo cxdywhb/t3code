@@ -3,9 +3,11 @@ import {
   IssueAutomationPlatformKind,
   IssueAutomationProfileId,
   IssueAutomationTaskId,
+  ProjectId,
   ProviderInstanceId,
   WS_METHODS,
   type IssueAutomationAnalyzeIssuesInput,
+  type IssueAutomationHistoryInput,
   type IssueAutomationListRemoteIssuesInput,
   type IssueAutomationSaveProfileInput,
   type IssueAutomationRemoteIssue,
@@ -23,6 +25,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { AppRoot } from "~/AppRoot";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { getRouter } from "~/router";
 import {
   CLAUDE_PROVIDER,
@@ -43,20 +46,26 @@ vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
-it("scans without dispatching and opens diagnosis, repair and ZenTao sync from the task report", async () => {
-  using _environment = installFakeEnvironment([], {
-    capabilities: { issueAutomationRepair: true },
-    providers: [
-      CLAUDE_PROVIDER,
-      {
-        ...CODEX_PROVIDER,
-        supportsReadOnlyDiagnosis: true,
-        models: CODEX_PROVIDER.models.map((model) =>
-          model.slug === "gpt-5.4" ? { ...model, supportsReadOnlyDiagnosis: false } : model,
-        ),
-      },
-    ],
-  });
+async function mountWorkbench(stack: AsyncDisposableStack) {
+  appAtomRegistry.reset();
+  stack.defer(() => appAtomRegistry.reset());
+  const wearId = ProjectId.make("wear");
+  stack.use(
+    installFakeEnvironment([], {
+      extraProjects: [{ id: wearId, title: "Wear" }],
+      capabilities: { issueAutomationRepair: true, issueAutomationResolveAfterCommit: true },
+      providers: [
+        CLAUDE_PROVIDER,
+        {
+          ...CODEX_PROVIDER,
+          supportsReadOnlyDiagnosis: true,
+          models: CODEX_PROVIDER.models.map((model) =>
+            model.slug === "gpt-5.4" ? { ...model, supportsReadOnlyDiagnosis: false } : model,
+          ),
+        },
+      ],
+    }),
+  );
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -168,13 +177,44 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
         createdAt: updatedAt,
         diagnosisReport: "Diagnosis result",
       },
+      {
+        ...previous,
+        id: IssueAutomationTaskId.make("web-diagnosis"),
+        scopeId: "7",
+        scopeName: "Storefront",
+        issueKey: "313",
+        displayKey: "#313",
+        updatedAt: "2026-11-25T00:00:00.000Z",
+        issueTitle: "Checkout diagnosis",
+        stage: "failed",
+      },
+      {
+        ...previous,
+        id: IssueAutomationTaskId.make("store-search"),
+        scopeId: "7",
+        scopeName: "Storefront",
+        issueKey: "314",
+        displayKey: "#314",
+        issueTitle: "Catalog search",
+        stage: "paused",
+      },
     ],
     activeRunCount: 0,
   };
-  const savedModels = vi.fn((input: IssueAutomationSaveProfileInput) =>
-    Effect.succeed({ ...snapshot.profiles[0]!, models: input.models }),
+  let current = snapshot;
+  const saveRule = vi.fn((input: IssueAutomationSaveProfileInput) =>
+    Effect.sync(() => {
+      const saved = {
+        ...snapshot.profiles[0]!,
+        models: input.models,
+        repositories: input.repositories,
+      };
+      current = { ...current, profiles: [saved] };
+      updates.dispatchEvent(new CustomEvent("snapshot", { detail: current }));
+      return saved;
+    }),
   );
-  using _saveProfile = answerRpc(WS_METHODS.issueAutomationSaveProfile, savedModels);
+  stack.use(answerRpc(WS_METHODS.issueAutomationSaveProfile, saveRule));
   const diagnosis = snapshot.tasks[1]!;
   const repair = {
     ...diagnosis,
@@ -191,14 +231,28 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
       "解决方案：保存成功后会刷新列表。",
     ].join("\n"),
     worktreeBranch: "fix/zentao-312",
+    workspaceSync: {
+      branch: "main",
+      base: "base",
+      repair: "repair",
+      status: "pending",
+      confirmationHead: "abc123def4567890",
+      message: "Waiting for approval on main",
+    },
   } satisfies IssueAutomationTask;
-  let current = snapshot;
-  const publish = (task: IssueAutomationTask) =>
-    Effect.sync(() => {
-      current = { ...snapshot, tasks: [task, ...snapshot.tasks] };
-    });
-  using _state = answerRpc(WS_METHODS.issueAutomationGetState, () => Effect.sync(() => current));
-  using _subscribe = answerRpc(WS_METHODS.issueAutomationSubscribe, () => Stream.never);
+  const updates = new EventTarget();
+  const publish = (task: IssueAutomationTask) => {
+    current = { ...snapshot, tasks: [task, ...snapshot.tasks] };
+    updates.dispatchEvent(new CustomEvent("snapshot", { detail: current }));
+  };
+  stack.use(answerRpc(WS_METHODS.issueAutomationGetState, () => Effect.sync(() => current)));
+  stack.use(
+    answerRpc(WS_METHODS.issueAutomationSubscribe, () =>
+      Stream.fromEventListener<CustomEvent<IssueAutomationStateSnapshot>>(updates, "snapshot").pipe(
+        Stream.map((event) => event.detail),
+      ),
+    ),
+  );
   const matchingIssue: IssueAutomationRemoteIssue = {
     connectorId,
     platform,
@@ -222,71 +276,165 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
     latestTaskId: null,
     latestStage: null,
   };
-  using _detail = answerRpc(WS_METHODS.issueAutomationGetRemoteIssueDetail, () =>
-    Effect.succeed({
-      ...matchingIssue,
-      stepsHtml: "",
-      stepsMarkdown: "",
-      imageUrls: [],
-      openedBuild: "6",
-      availableBuilds: [{ id: "7", name: "v1.2.0" }],
-      availableUsers: [],
-      comments: [],
-    }),
+  stack.use(
+    answerRpc(WS_METHODS.issueAutomationGetRemoteIssueDetail, () =>
+      Effect.succeed({
+        ...matchingIssue,
+        stepsHtml: "",
+        stepsMarkdown: "",
+        imageUrls: [],
+        openedBuild: "6",
+        availableBuilds: [{ id: "7", name: "v1.2.0" }],
+        availableUsers: [],
+        comments: [],
+      }),
+    ),
   );
   const scans: IssueAutomationListRemoteIssuesInput[] = [];
-  using _list = answerRpc(
-    WS_METHODS.issueAutomationListRemoteIssues,
-    (input: IssueAutomationListRemoteIssuesInput) => {
-      if (input.keyword !== "Pairing") {
-        return Effect.succeed({ issues: [], total: 0, page: 1, pageSize: 25 });
-      }
-      scans.push(input);
-      return Effect.succeed({
-        issues: [
-          matchingIssue,
-          { ...matchingIssue, key: "313", title: "Pairing already confirmed", confirmed: true },
-        ],
-        total: 2,
-        page: 1,
-        pageSize: input.pageSize ?? 25,
-      });
-    },
+  stack.use(
+    answerRpc(
+      WS_METHODS.issueAutomationListRemoteIssues,
+      (input: IssueAutomationListRemoteIssuesInput) => {
+        if (input.keyword !== "Pairing") {
+          return Effect.succeed({ issues: [], total: 0, page: 1, pageSize: 25 });
+        }
+        scans.push(input);
+        return Effect.succeed({
+          issues: [
+            matchingIssue,
+            { ...matchingIssue, key: "313", title: "Pairing already confirmed", confirmed: true },
+          ],
+          total: 2,
+          page: 1,
+          pageSize: input.pageSize ?? 25,
+        });
+      },
+    ),
   );
   const unsupportedScan = vi.fn(() =>
     Effect.die("Unknown request tag: issueAutomation.scanProfileIssues"),
   );
-  using _scan = answerRpc(WS_METHODS.issueAutomationScanProfileIssues, unsupportedScan);
+  stack.use(answerRpc(WS_METHODS.issueAutomationScanProfileIssues, unsupportedScan));
   const dispatch = vi.fn((input: IssueAutomationAnalyzeIssuesInput) =>
     input.repairFromTaskId === diagnosis.id
-      ? publish(repair).pipe(Effect.as({ tasks: [repair] }))
+      ? Effect.sync(() =>
+          publish({
+            ...repair,
+            workspaceSync: {
+              ...repair.workspaceSync,
+              message: "Waiting for local edits",
+              waitingOn: { head: "old", tree: "tree", approved: true },
+            },
+          }),
+        ).pipe(Effect.as({ tasks: [repair] }))
       : Effect.die("Expected a repair launched from the diagnosis report"),
   );
-  using _dispatch = answerRpc(WS_METHODS.issueAutomationAnalyzeIssues, dispatch);
+  stack.use(answerRpc(WS_METHODS.issueAutomationAnalyzeIssues, dispatch));
   const legacyPoll = vi.fn(() => Effect.die("The scan must not trigger polling"));
-  using _legacyPoll = answerRpc(WS_METHODS.issueAutomationTriggerPoll, legacyPoll);
-  using _confirm = answerRpc(WS_METHODS.issueAutomationConfirmRepair, () =>
-    publish({ ...repair, stage: "completed", repairConfirmedAt: updatedAt }).pipe(Effect.asVoid),
+  stack.use(answerRpc(WS_METHODS.issueAutomationTriggerPoll, legacyPoll));
+  const confirm = vi.fn(() =>
+    Effect.sync(() =>
+      publish({
+        ...repair,
+        workspaceSync: {
+          ...repair.workspaceSync,
+          status: "committed",
+          message: "Committed to main",
+        },
+        stage: "completed",
+        repairConfirmedAt: updatedAt,
+      }),
+    ),
   );
+  stack.use(answerRpc(WS_METHODS.issueAutomationConfirmRepair, confirm));
   const writeBack = vi.fn(() => Effect.succeed({ ok: true }));
-  using _writeBack = answerRpc(WS_METHODS.issueAutomationWriteBack, writeBack);
+  stack.use(answerRpc(WS_METHODS.issueAutomationWriteBack, writeBack));
 
   await page.viewport(1200, 800);
   const router = getRouter(createMemoryHistory({ initialEntries: ["/issue-automation"] }));
   await router.load();
-  await using _screen = await render(<AppRoot router={router} />, {
-    // AppRoot mounts the actual routes.
-    router: false,
-  });
+  stack.use(
+    await render(<AppRoot router={router} />, {
+      // AppRoot mounts the actual routes.
+      router: false,
+    }),
+  );
+  const setSnapshot = (next: IssueAutomationStateSnapshot) => {
+    current = next;
+    updates.dispatchEvent(new CustomEvent("snapshot", { detail: current }));
+  };
+  return {
+    snapshot,
+    setSnapshot,
+    scope,
+    wearId,
+    saveRule,
+    connectorId,
+    scans,
+    dispatch,
+    legacyPoll,
+    unsupportedScan,
+    publish,
+    repair,
+    confirm,
+    writeBack,
+  };
+}
+
+it("pauses a rule when its bound product is inaccessible", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { snapshot, scope, setSnapshot } = await mountWorkbench(stack);
   await page.getByRole("button", { name: /^Automation/ }).click();
   await expect
     .element(page.getByRole("switch", { name: /Unconfirmed mobile issues/ }))
     .not.toBeChecked();
+  setSnapshot({
+    ...snapshot,
+    connectors: snapshot.connectors.map((connector) => ({
+      ...connector,
+      scopes: [{ ...scope, id: "another-product" }],
+    })),
+  });
+  await expect.element(page.getByRole("button", { name: "Scan now" })).toBeDisabled();
+  await expect
+    .element(
+      page.getByText(
+        "Rule paused because the bound product is inaccessible. Edit the rule to select another product.",
+      ),
+    )
+    .toBeVisible();
+  setSnapshot(snapshot);
+  await expect.element(page.getByRole("button", { name: "Scan now" })).toBeEnabled();
+});
+
+it("edits rule execution, models and repository mappings", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { saveRule, wearId } = await mountWorkbench(stack);
+  await page.getByRole("button", { name: /^Automation/ }).click();
   await page.getByRole("button", { name: "Edit", exact: true }).last().click();
   const profileDialog = page.getByRole("dialog", { name: "Edit unattended rule" });
   await expect
     .element(profileDialog.getByRole("combobox", { name: "Execution mode" }))
     .toHaveTextContent("Diagnose the root cause only");
+  const execution = profileDialog.getByRole("combobox", { name: "Execution mode" });
+  await execution.click();
+  await page
+    .getByRole("option", { name: "Fix in an isolated worktree and mark as resolved" })
+    .click();
+  const writeToZenTao = profileDialog.getByRole("switch", {
+    name: "Automatically write back to ZenTao",
+  });
+  await writeToZenTao.click();
+  await expect
+    .element(
+      profileDialog.getByText(
+        "After the fix is committed to the current branch, post the repair report and mark the bug as resolved in ZenTao.",
+      ),
+    )
+    .toBeVisible();
+  await writeToZenTao.click();
+  await execution.click();
+  await page.getByRole("option", { name: "Diagnose the root cause only" }).click();
   const primary = profileDialog.getByRole("button", { name: /Primary model/ });
   await expect.element(primary).toHaveTextContent("Opus 4.6");
   await primary.click();
@@ -304,15 +452,45 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   });
   await expect.element(backgroundPolling).not.toBeChecked();
   await backgroundPolling.click();
-  expect(savedModels).not.toHaveBeenCalled();
+  const interval = profileDialog.getByRole("spinbutton", { name: "Poll interval minutes" });
+  const concurrency = profileDialog.getByRole("spinbutton", { name: "Max concurrency" });
+  await interval.fill("");
+  await concurrency.fill("");
+  await expect.element(interval).toHaveProperty("value", "");
+  await expect.element(concurrency).toHaveProperty("value", "");
+  const keyword = profileDialog.getByPlaceholder("Keyword, e.g. Android / iOS / API");
+  const targetRepo = profileDialog.getByRole("button", { name: "Target repo", exact: true });
+  await expect.element(targetRepo).not.toBeInTheDocument();
+  await profileDialog.getByRole("button", { name: "Add", exact: true }).click();
+  await targetRepo.click();
+  await page.getByRole("menuitemradio", { name: "Wear", exact: true }).click();
+  await profileDialog.getByRole("button", { name: "Save rule" }).click();
+  await expect.element(keyword).toHaveFocus();
+  expect(saveRule).not.toHaveBeenCalled();
+  await keyword.fill("  watch  ");
   await profileDialog.getByRole("button", { name: "Save rule" }).click();
   await expect.element(profileDialog).not.toBeInTheDocument();
-  expect(savedModels).toHaveBeenCalledWith(
+  expect(saveRule).toHaveBeenCalledWith(
     expect.objectContaining({
       enabled: true,
+      filter: expect.objectContaining({ pollIntervalMinutes: 5, maxConcurrency: 2 }),
+      repositories: expect.objectContaining({
+        moduleMappings: [{ pattern: "watch", projectId: wearId }],
+      }),
       models: expect.objectContaining({ primaryModel: { instanceId: "codex", model: "gpt-5.5" } }),
     }),
   );
+  await page.getByRole("button", { name: "Edit", exact: true }).last().click();
+  await expect.element(keyword).toHaveValue("watch");
+  await expect.element(targetRepo).toHaveTextContent("Wear");
+  await profileDialog.getByRole("button", { name: "Cancel" }).click();
+});
+
+it("scans and selects matching issues without dispatching", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { connectorId, scope, scans, dispatch, unsupportedScan, legacyPoll } =
+    await mountWorkbench(stack);
+  await page.getByRole("button", { name: /^Automation/ }).click();
   await page.getByRole("button", { name: "Scan now" }).click();
   await expect.element(page.getByText("Pairing screen stays blank")).toBeVisible();
   await expect.element(page.getByText("Pairing already confirmed")).not.toBeInTheDocument();
@@ -350,8 +528,43 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   expect(scans).toEqual([scanInput, scanInput]);
   expect(unsupportedScan).not.toHaveBeenCalled();
   expect(dispatch).not.toHaveBeenCalled();
+});
 
+it("groups run history and filters by status and project", async () => {
+  await using stack = new AsyncDisposableStack();
+  await mountWorkbench(stack);
   await page.getByRole("button", { name: /^Runs/ }).click();
+  const projectFilter = page.getByRole("combobox", { name: "Project scope" });
+  const storefront = page.getByRole("button", { name: "Storefront 2 items" });
+  const mobile = page.getByRole("button", { name: "Mobile app 1 item" });
+  await expect.element(storefront).toBeVisible();
+  expect(storefront.element().compareDocumentPosition(mobile.element())).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  await expect.element(mobile).toHaveAttribute("aria-expanded", "true");
+  await mobile.click();
+  await expect.element(page.getByText("Pairing diagnosis")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Checkout diagnosis")).toBeVisible();
+  await mobile.click();
+  const runSearch = page.getByRole("searchbox", { name: "Search automation runs" });
+  await runSearch.fill("Checkout");
+  await expect.element(page.getByRole("button", { name: "Storefront 1 item" })).toBeVisible();
+  await expect.element(mobile).not.toBeInTheDocument();
+  await runSearch.fill("");
+  await expect.element(storefront).toBeVisible();
+  await page.getByRole("button", { name: /^Failed/ }).click();
+  await expect.element(page.getByRole("button", { name: "Storefront 1 item" })).toBeVisible();
+  await expect.element(mobile).not.toBeInTheDocument();
+  await page.getByRole("button", { name: /^All 4$/ }).click();
+  await expect.element(page.getByText("Checkout diagnosis")).toBeVisible();
+  await projectFilter.click();
+  await page.getByRole("option", { name: "Mobile app" }).click();
+  await expect.element(page.getByText("Checkout diagnosis")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Pairing diagnosis")).toBeVisible();
+  await projectFilter.click();
+  await page.getByRole("option", { name: "All projects" }).click();
+  await expect.element(page.getByText("Checkout diagnosis")).toBeVisible();
+
   await expect.element(page.getByText("Pairing diagnosis")).toBeVisible();
   await page.viewport(420, 800);
   await expect.element(page.getByText("Pairing diagnosis")).toBeVisible();
@@ -366,7 +579,25 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   await expect.element(page.getByText("Cancelled", { exact: true })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "View result" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "View logs" })).toBeVisible();
+});
 
+it("binds a run inspector status change to the selected task", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { connectorId, writeBack } = await mountWorkbench(stack);
+  await page.getByRole("button", { name: /^Runs/ }).click();
+  await page.getByRole("button", { name: "View diagnosis" }).click();
+  await page.getByRole("button", { name: "Update ZenTao issue status" }).click();
+  await page.getByRole("menuitem", { name: "Confirm bug" }).click();
+  expect(writeBack).toHaveBeenCalledWith({
+    connectorId,
+    action: { kind: "confirm", issueKey: "312", taskId: "attempt-2" },
+  });
+});
+
+it("confirms and syncs a repair from its diagnosis report", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { connectorId, publish, repair, confirm, writeBack } = await mountWorkbench(stack);
+  await page.getByRole("button", { name: /^Runs/ }).click();
   await expect.element(page.getByRole("button", { name: "Start repair" })).not.toBeInTheDocument();
   await page.getByRole("button", { name: "View diagnosis" }).click();
   await page.getByRole("button", { name: "Start repair" }).click();
@@ -375,7 +606,43 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
   await expect
     .element(page.getByRole("button", { name: "Sync repair to ZenTao" }))
     .not.toBeInTheDocument();
-  await page.getByRole("button", { name: "Confirm repair" }).click();
+  await expect.element(page.getByText("Waiting for local edits")).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Confirm commit to main" }))
+    .not.toBeInTheDocument();
+  publish({
+    ...repair,
+    workspaceSync: { branch: "main", base: "older-target", repair: "repair", status: "pending" },
+  });
+  await expect.element(page.getByText("main@older-target")).toBeVisible();
+  publish(repair);
+  await expect.element(page.getByText("Waiting for approval on main")).toBeVisible();
+  await expect.element(page.getByText("main@abc123def4567890")).toBeVisible();
+  await page.getByRole("button", { name: "Confirm commit to main" }).click();
+  await expect.element(page.getByText("Committed to main")).toBeVisible();
+  expect(confirm).toHaveBeenCalledWith({
+    taskId: repair.id,
+    workspaceBranch: "main",
+    repairCommit: "repair",
+    targetHead: "abc123def4567890",
+  });
+  publish({
+    ...repair,
+    workspaceSync: {
+      ...repair.workspaceSync,
+      status: "committed",
+      repair: "published-repair",
+      confirmationHead: "approved-target",
+    },
+  });
+  await expect.element(page.getByText("main@approved-target")).toBeVisible();
+  await page.getByRole("button", { name: "Confirm repair", exact: true }).click();
+  expect(confirm).toHaveBeenLastCalledWith({
+    taskId: repair.id,
+    workspaceBranch: "main",
+    repairCommit: "published-repair",
+    targetHead: "approved-target",
+  });
   expect(writeBack).not.toHaveBeenCalled();
   await page.getByRole("button", { name: "Sync repair to ZenTao" }).click();
   const dialog = page.getByRole("dialog", { name: "Sync repair to ZenTao" });
@@ -399,12 +666,113 @@ it("scans without dispatching and opens diagnosis, repair and ZenTao sync from t
     connectorId,
     action: { kind: "sync_repair", taskId: repair.id, writeComment: true, resolvedBuild: "7" },
   });
+});
 
+it("opens the all-time analytics view with the keyboard", async () => {
+  await using stack = new AsyncDisposableStack();
+  await mountWorkbench(stack);
   await page.getByRole("button", { name: "Analytics", exact: true }).click();
   const allTime = page.getByRole("button", { name: "All time", exact: true });
   await expect.element(allTime).toBeVisible();
   (allTime.element() as HTMLElement).focus();
   await userEvent.keyboard("{Enter}");
   await expect.element(page.getByText("Issues covered")).toBeVisible();
-  await expect.element(page.getByText("Pipeline outcome distribution")).toBeVisible();
+  await expect.element(page.getByText("Run outcomes (including retries)")).toBeVisible();
+});
+
+it("filters historical runs before paging and keeps project choices across pages", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { snapshot, setSnapshot, connectorId } = await mountWorkbench(stack);
+  const recent = {
+    ...snapshot.tasks[0]!,
+    id: IssueAutomationTaskId.make("recent"),
+    scopeId: "5",
+    scopeName: "Mobile app",
+    issueTitle: "Recent run",
+    stage: "failed" as const,
+    execution: {
+      instanceKey: "A",
+      requiresWorkspaceSync: false,
+      reviewRequired: false,
+      autoWriteComment: false,
+    },
+  };
+  const older = {
+    ...recent,
+    id: IssueAutomationTaskId.make("older"),
+    scopeId: "8",
+    scopeName: "Archive",
+    issueKey: "91",
+    displayKey: "#91",
+    issueTitle: "Oldest pairing failure",
+  };
+  const summary = vi.fn(() =>
+    Effect.succeed({
+      total: 1001,
+      completed: 0,
+      stageCounts: [{ stage: "failed" as const, count: 1001 }],
+      projects: [recent, older].map((t) => ({
+        connectorId,
+        scopeId: t.scopeId,
+        instanceKey: "A",
+        scopeName: t.scopeName,
+        issueUrl: t.issueUrl,
+      })),
+    }),
+  );
+  stack.use(answerRpc(WS_METHODS.issueAutomationFirstPass, summary));
+  const history = vi.fn((input: IssueAutomationHistoryInput) => {
+    const filtered = input.keyword === "pairing" || input.project?.scopeId === "8";
+    return Effect.succeed(
+      input.page
+        ? { tasks: [filtered || input.page.index > 0 ? older : recent] }
+        : { stageCounts: [{ stage: "failed" as const, count: filtered ? 1 : 1001 }] },
+    );
+  });
+  stack.use(answerRpc(WS_METHODS.issueAutomationHistory, history));
+  setSnapshot({
+    ...snapshot,
+    supportsFirstPassQuery: true,
+    supportsHistoryQuery: true,
+    connectors: snapshot.connectors.map((c) => ({ ...c, instanceKey: "A" })),
+    tasks: Array.from({ length: 1000 }, (_, index) => ({
+      ...recent,
+      id: IssueAutomationTaskId.make(`visible-${index}`),
+    })),
+  });
+  await page.getByRole("button", { name: /^Runs/ }).click();
+  await expect.element(page.getByRole("button", { name: "All 1001", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect.element(page.getByText("Oldest pairing failure")).toBeVisible();
+  await page.getByRole("searchbox", { name: "Search automation runs" }).fill("pairing");
+  await expect.element(page.getByRole("button", { name: "All 1", exact: true })).toBeVisible();
+  expect(history).toHaveBeenCalledWith({ keyword: "pairing", page: { index: 0, stages: [] } });
+  await page.getByRole("combobox", { name: "Project scope" }).click();
+  await page.getByRole("option", { name: "Archive", exact: true }).click();
+  await expect.element(page.getByText("Oldest pairing failure")).toBeVisible();
+  await page.getByRole("button", { name: "Analytics", exact: true }).click();
+  await page.getByRole("button", { name: "All time", exact: true }).click();
+  await expect.element(page.getByText(/Other metrics use the/)).toBeVisible();
+  await page.getByRole("button", { name: /Completion rate/ }).click();
+  await expect.element(page.getByText("Recent run")).toBeVisible();
+  const summaryRequests = summary.mock.calls.length;
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect.element(page.getByText("Oldest pairing failure")).toBeVisible();
+  expect(summary.mock.calls).toHaveLength(summaryRequests);
+  await page.getByRole("combobox", { name: "Project scope" }).click();
+  await expect.element(page.getByRole("option", { name: "Mobile app", exact: true })).toBeVisible();
+  await page.getByRole("option", { name: "Archive", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: "All 1", exact: true })).toBeVisible();
+  await page.getByRole("searchbox", { name: "Search automation runs" }).fill("pairing");
+  await vi.waitFor(() =>
+    expect(history).toHaveBeenCalledWith(
+      expect.objectContaining({
+        keyword: "pairing",
+        project: { connectorId, scopeId: "8", instanceKey: "A" },
+        page: { index: 0, stages: [] },
+      }),
+    ),
+  );
+  await expect.element(page.getByText("Oldest pairing failure")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Next page" })).not.toBeInTheDocument();
 });

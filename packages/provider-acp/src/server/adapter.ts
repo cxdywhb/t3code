@@ -150,7 +150,7 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import {
   type BackgroundWork,
   type BackgroundWorkReport,
-  backgroundWorkNotification,
+  backgroundWorkContinuation,
 } from "@t3tools/provider-core/server/notification";
 import {
   makeProviderFailure,
@@ -6706,7 +6706,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           );
           if (Option.isNone(pending)) return false;
           const { route, generation, reports } = pending.value;
-          const notification = backgroundWorkNotification([...reports.values()]);
+          const continuation = backgroundWorkContinuation([...reports.values()]);
           yield* Effect.logInfo("orchestration-v2.acp-wake-turn-detected", {
             driver,
             providerSessionId: input.providerSessionId,
@@ -6718,7 +6718,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             providerThreadId: route.providerThreadId,
             driver,
             detail: null,
-            ...(notification === null ? {} : { notification }),
+            ...continuation,
             clearIfCurrent: () =>
               continuationPermit.withPermit(
                 Effect.gen(function* () {
@@ -8374,6 +8374,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             );
           if (known !== undefined && acpSubagentStatusBlocksTurnSettlement(known.task.status)) {
             yield* recordWakeReport(notice.childSessionId, {
+              runId: known.task.runId,
               kind: "subagent",
               label: known.task.title ?? known.task.prompt,
               outcome: notice.status,
@@ -9226,6 +9227,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     ) {
                       yield* recordWakeReport(mutation.taskId, {
                         ...mutation.report,
+                        runId: context?.input.runId,
                         outcome: mutation.status,
                       });
                     }

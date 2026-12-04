@@ -19,6 +19,7 @@ import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import { Label } from "../ui/label";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Switch } from "../ui/switch";
 import type { SelectableProjectOption } from "./IssueAutomationConfigModals";
@@ -184,16 +185,22 @@ export function IssueAutomationRulesView({
           </Empty>
         ) : (
           profiles.map((prof) => {
+            const connector = connectors.find((item) => item.id === prof.connectorId);
+            const unavailable =
+              prof.requiresRebind || !connector?.scopes.some((scope) => scope.id === prof.scopeId);
             const primaryRepo =
               projects.find((p) => p.id === prof.repositories.primaryProjectId)?.title ??
               prof.repositories.primaryProjectId;
             const siblingCount = Math.max(0, prof.repositories.linkedProjectIds.length - 1);
+            const ruleNameId = `issue-rule-name-${prof.id}`;
+            const pollingId = `issue-rule-polling-${prof.id}`;
+            const pollingLabelId = `${pollingId}-label`;
             return (
               <SettingsRow
                 key={prof.id}
                 title={
                   <span className="inline-flex flex-wrap items-center gap-2">
-                    <span>{prof.name}</span>
+                    <span id={ruleNameId}>{prof.name}</span>
                     <Badge variant="secondary" size="sm">
                       #{prof.scopeId} · {prof.scopeName}
                     </Badge>
@@ -204,6 +211,11 @@ export function IssueAutomationRulesView({
                 }
                 description={
                   <span className="flex flex-col gap-1">
+                    {unavailable ? (
+                      <span className="text-warning-foreground">
+                        {gt`Rule paused because the bound product is inaccessible. Edit the rule to select another product.`}
+                      </span>
+                    ) : null}
                     <span>
                       <T>Codebases</T>:{" "}
                       <strong className="font-medium text-foreground">{primaryRepo}</strong>
@@ -247,7 +259,11 @@ export function IssueAutomationRulesView({
                       <Button
                         size="xs"
                         variant="outline"
-                        disabled={scanningProfileId !== null}
+                        disabled={
+                          unavailable ||
+                          connector?.status === "disconnected" ||
+                          scanningProfileId !== null
+                        }
                         onClick={() => onScanProfile(prof)}
                       >
                         <SearchIcon className="size-3" />
@@ -259,12 +275,22 @@ export function IssueAutomationRulesView({
                       <T>Edit</T>
                     </Button>
                     {environmentId ? (
-                      <Switch
-                        size="sm"
-                        checked={prof.enabled}
-                        aria-label={gt`Toggle unattended polling for ${{ name: prof.name }}`}
-                        onCheckedChange={(checked) => onToggleProfile(prof.id, checked)}
-                      />
+                      <div className="inline-flex items-center gap-2 border-l border-border pl-2">
+                        <Switch
+                          id={pollingId}
+                          size="sm"
+                          checked={prof.enabled}
+                          aria-labelledby={`${pollingLabelId} ${ruleNameId}`}
+                          onCheckedChange={(checked) => onToggleProfile(prof.id, checked)}
+                        />
+                        <Label
+                          id={pollingLabelId}
+                          htmlFor={pollingId}
+                          className="cursor-pointer whitespace-nowrap"
+                        >
+                          <T>Automatic polling</T>
+                        </Label>
+                      </div>
                     ) : null}
                     {environmentId ? (
                       <Menu>

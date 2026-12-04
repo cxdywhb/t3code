@@ -265,7 +265,7 @@ import {
 } from "@t3tools/provider-core/server/adapterDriver";
 import {
   type BackgroundWorkReport,
-  backgroundWorkNotification,
+  backgroundWorkContinuation,
 } from "@t3tools/provider-core/server/notification";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
@@ -7146,13 +7146,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const label = task?.description;
           switch (task?.kind) {
             case "subagent":
-              return { kind: "subagent", label, outcome, childThreadId: task.childThreadId };
+              return {
+                kind: "subagent",
+                label,
+                outcome,
+                runId: task.runId,
+                childThreadId: task.childThreadId,
+              };
             case "monitor":
             case "background_task":
-              return { kind: task.kind, label, outcome };
+              return { kind: task.kind, label, outcome, runId: task.runId };
             case "command":
             case undefined:
-              return { kind: "command", label, outcome };
+              return { kind: "command", label, outcome, runId: task?.runId };
           }
         });
         // `end` is the offered wake's last frame once known: its result, or the last frame a user turn absorbed.
@@ -11248,6 +11254,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 entry.task_id === message.task_id,
             );
             yield* recordWakeReport(wakeInput.nativeThreadId, message.task_id, {
+              runId: registered?.task.runId,
               kind: "subagent",
               label:
                 registered?.task.title ??
@@ -11350,7 +11357,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return;
           }
           const reports = yield* takeWakeReports(nativeThreadId);
-          const notification = backgroundWorkNotification(
+          const continuation = backgroundWorkContinuation(
             monitorEvent
               ? [{ kind: "monitor", outcome: "updated" }]
               : [...(reports?.values() ?? [])].map((entry) => entry.report),
@@ -11368,7 +11375,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             providerThreadId: route.providerThreadId,
             driver: CLAUDE_PROVIDER,
             detail: buffered?.detail ?? null,
-            ...(notification === null ? {} : { notification }),
+            ...continuation,
             clearIfCurrent: retire,
             onRunEndedWithoutStarting: retire,
           });
@@ -11566,7 +11573,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const backgroundTaskLaunch = (
           activeContext: ActiveClaudeTurnContext | null,
           toolUseId: string | undefined,
-        ): Pick<OrchestrationV2PendingBackgroundTask, "command" | "itemId" | "sourceThreadId"> => {
+        ): Pick<
+          OrchestrationV2PendingBackgroundTask,
+          "command" | "itemId" | "sourceThreadId" | "runId"
+        > => {
           // A background subagent keeps launching shells after the root turn settles.
           const launch =
             toolUseId === undefined
@@ -11579,6 +11589,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : undefined;
           if (launch === undefined || command === undefined) return {};
           return {
+            ...(launch.runId && { runId: launch.runId }),
             command,
             itemId: idAllocator.derive.turnItemFromProviderItem({
               driver: CLAUDE_PROVIDER,
@@ -12934,6 +12945,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ) {
                 const registered = (yield* Ref.get(sessionSubagentsByTaskId)).get(message.task_id);
                 yield* recordWakeReport(liveQuery.nativeThreadId, message.task_id, {
+                  runId: registered?.task.runId,
                   kind: "subagent",
                   label: registered?.task.title ?? undefined,
                   outcome: claudeTaskOutcome(message.status),

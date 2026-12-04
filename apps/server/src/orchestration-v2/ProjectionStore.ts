@@ -402,6 +402,7 @@ export interface ProjectionRecordFilter {
   readonly monitorNotificationsOnly?: boolean;
   /** User messages that are monitor notifications or delegated-completion wakes, through their partial index. */
   readonly delegatedTaskMessagesOnly?: true;
+  readonly taskWakeMessagesOnly?: true;
   readonly turnItemRunId?: RunId;
   readonly messageIds?: ReadonlyArray<MessageId>;
   readonly messageRunIds?: ReadonlyArray<RunId>;
@@ -853,6 +854,10 @@ export interface ProjectionStoreV2Shape {
       readonly scopeId: CheckpointScopeId;
     },
   ) => Effect.Effect<ProjectionCheckpointRollbackContext, ProjectionStoreV2Error>;
+  readonly getLatestRunProgressAt: (
+    threadId: ThreadId,
+    runIds: ReadonlyArray<RunId>,
+  ) => Effect.Effect<DateTime.Utc | null, ProjectionStoreV2Error>;
   readonly getRunMessage: (
     threadId: ThreadId,
     runId: RunId,
@@ -4661,6 +4666,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ${filter?.messageRoles === undefined ? sql`` : sql`AND role IN (SELECT value FROM json_each(${encodeIdList(filter.messageRoles)}))`}
                   ${filter?.monitorNotificationsOnly === true ? sql`AND json_extract(payload_json, '$.notification.source.kind') = 'monitor'` : sql``}
                   ${filter?.delegatedTaskMessagesOnly === true ? sql`AND ${sql.literal(DELEGATED_TASK_MESSAGE_CONDITION)}` : sql``}
+                  ${filter?.taskWakeMessagesOnly === true ? sql`AND role = 'user' AND (json_extract(payload_json, '$.notification') IS NOT NULL OR json_extract(payload_json, '$.delegatedCompletion') IS NOT NULL)` : sql``}
                   ${filter?.messageRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds)}))`}
                 ${
                   filter?.recentMessageLimit === undefined
@@ -6773,6 +6779,45 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           }),
         )
         .pipe(Effect.mapError(controlReadError(threadId)));
+
+    const getLatestRunProgressAt: ProjectionStoreV2Shape["getLatestRunProgressAt"] = (
+      threadId,
+      runIds,
+    ) =>
+      sql<{ readonly latest: string | null }>`
+        WITH RECURSIVE task_runs(thread_id, run_id) AS (
+          SELECT thread_id, run_id FROM orchestration_v2_projection_runs
+          WHERE thread_id = ${threadId} AND run_id IN (SELECT value FROM json_each(${encodeIdList(runIds)}))
+          UNION
+          SELECT child.thread_id, child.run_id FROM task_runs AS parent
+          JOIN orchestration_v2_projection_subagents AS task
+            ON task.thread_id = parent.thread_id AND task.run_id = parent.run_id
+          JOIN orchestration_v2_projection_runs AS child ON child.thread_id = task.child_thread_id
+          WHERE json_extract(child.payload_json, '$.delegatedTaskId') = task.subagent_id
+            OR (child.ordinal = 1 AND json_extract(child.payload_json, '$.delegatedTaskId') IS NULL
+              AND json_extract((SELECT payload_json FROM orchestration_v2_projection_threads
+                WHERE thread_id = child.thread_id), '$.forkedFrom.nodeId') = task.subagent_id)
+        )
+        SELECT MAX(at) AS latest FROM (
+          SELECT item.updated_at AS at FROM task_runs CROSS JOIN orchestration_v2_projection_turn_items AS item USING (thread_id, run_id)
+          WHERE item.type IN ('assistant_message', 'reasoning', 'proposed_plan', 'todo_list', 'file_change',
+            'command_execution', 'file_search', 'web_search', 'checkpoint', 'compaction', 'handoff', 'subagent', 'dynamic_tool')
+          UNION ALL
+          SELECT message.updated_at FROM task_runs CROSS JOIN orchestration_v2_projection_messages AS message USING (thread_id, run_id)
+          WHERE message.role = 'assistant'
+          UNION ALL
+          SELECT task.updated_at FROM task_runs CROSS JOIN orchestration_v2_projection_subagents AS task USING (thread_id, run_id)
+          UNION ALL
+          SELECT checkpoint.captured_at FROM task_runs CROSS JOIN orchestration_v2_projection_checkpoints AS checkpoint USING (thread_id, run_id)
+          WHERE checkpoint.status = 'ready'
+          UNION ALL
+          SELECT COALESCE(run.completed_at, json_extract(run.payload_json, '$.startedAt'))
+          FROM task_runs CROSS JOIN orchestration_v2_projection_runs AS run USING (thread_id, run_id)
+        )
+      `.pipe(
+        Effect.map(([row]) => (row?.latest == null ? null : DateTime.makeUnsafe(row.latest))),
+        Effect.mapError(controlReadError(threadId)),
+      );
 
     const getRunMessage: ProjectionStoreV2Shape["getRunMessage"] = (threadId, runId) =>
       sql
@@ -10475,6 +10520,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getCheckpointContext: readOnReader(getCheckpointContext),
       getCheckpointCaptureContext: readOnReader(getCheckpointCaptureContext),
       getCheckpointRollbackContext: readOnReader(getCheckpointRollbackContext),
+      getLatestRunProgressAt: readOnReader(getLatestRunProgressAt),
       getRunMessage: readOnReader(getRunMessage),
       getDelegatedChildControls: readOnReader(getDelegatedChildControls),
       getRun: readOnReader(getRun),

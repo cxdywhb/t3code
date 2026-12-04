@@ -1488,6 +1488,7 @@ it.effect("record reads filter notification sources without dropping matching me
     const now = yield* DateTime.now;
     for (const [id, role, kind] of [
       ["ordinary", "user", null],
+      ["command", "user", "command"],
       ["monitor", "user", "monitor"],
       ["system", "user", "system"],
       ["assistant-monitor", "assistant", "monitor"],
@@ -1524,6 +1525,9 @@ it.effect("record reads filter notification sources without dropping matching me
               : {
                   notification: {
                     source: { kind },
+                    ...(kind === "command"
+                      ? { sourceRunIds: [RunId.make("run:command-owner")] }
+                      : {}),
                     outcome: "updated",
                     summary: "Background notification",
                   },
@@ -1547,11 +1551,24 @@ it.effect("record reads filter notification sources without dropping matching me
       delegatedTaskMessages.messages.map((message) => message.id),
       ["monitor", "wake"],
     );
+    const taskWakes = yield* store.getThreadRecords(threadId, ["messages"], {
+      taskWakeMessagesOnly: true,
+      messageIds: ["command", "ordinary", "assistant-monitor", "wake"].map((id) =>
+        MessageId.make(id),
+      ),
+    });
+    assert.deepEqual(
+      taskWakes.messages.map((message) => [message.id, message.notification?.sourceRunIds]),
+      [
+        [MessageId.make("command"), [RunId.make("run:command-owner")]],
+        [MessageId.make("wake"), undefined],
+      ],
+    );
     const { statements, tracer } = traceSqlStatements();
     const userMessages = yield* store
       .getThreadRecords(threadId, ["messages"], { messageRoles: ["user"] })
       .pipe(Effect.withTracer(tracer));
-    assert.lengthOf(userMessages.messages, 4);
+    assert.lengthOf(userMessages.messages, 5);
     const ordinalLookup = statements.find((statement) => statement.includes("MIN(ordinal)"));
     // User-only reads must seek the message-ordinal index instead of scanning every turn item.
     yield* assertReadsThroughMessageOrdinalIndex(ordinalLookup, ["thread_id=?", "<expr>=?"]);
@@ -1565,7 +1582,7 @@ it.effect("record reads filter notification sources without dropping matching me
       .pipe(Effect.withTracer(withItems.tracer));
     assert.deepEqual(ordered.messages, userMessages.messages);
     assert.isFalse(withItems.statements.some((statement) => statement.includes("MIN(ordinal)")));
-    assert.lengthOf((yield* store.getThreadRecords(threadId, ["messages"])).messages, 5);
+    assert.lengthOf((yield* store.getThreadRecords(threadId, ["messages"])).messages, 6);
     assert.lengthOf(
       (yield* store.getThreadRecords(threadId, ["messages"], {
         monitorNotificationsOnly: true,
@@ -1576,7 +1593,7 @@ it.effect("record reads filter notification sources without dropping matching me
       (yield* store.getThreadRecords(threadId, ["messages"], {
         monitorNotificationsOnly: false,
       })).messages,
-      5,
+      6,
     );
   }).pipe(Effect.provide(layerTest)),
 );
@@ -8261,6 +8278,52 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const markedUnread = yield* projectionStore.getThreadProjection(threadId);
       assert.isNull(markedUnread.thread.lastVisitedAt);
       assert.deepEqual(markedUnread.thread.updatedAt, createdAt);
+    }),
+  );
+
+  it.effect("uses only model and tool progress belonging to the watched task", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const thread = ThreadId.make("thread:progress");
+      const child = ThreadId.make("thread:progress:child");
+      const run = RunId.make("run:progress");
+      const other = RunId.make("run:unrelated");
+      const stamp = (minute: number) => DateTime.formatIso(DateTime.makeUnsafe(minute * 60_000));
+      const latest = () =>
+        store
+          .getLatestRunProgressAt(thread, [run])
+          .pipe(Effect.map((at) => at && DateTime.formatIso(at)));
+      for (const [id, owner, ordinal, metadata] of [
+        [run, thread, 1, {}],
+        [other, thread, 2, {}],
+        ["child-run", child, 1, { delegatedTaskId: "child-task" }],
+        ["other-child-run", child, 2, { delegatedTaskId: "other-task" }],
+      ] as const) {
+        yield* sql`INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+          VALUES (${id}, ${owner}, ${ordinal}, 'codex', 'running', ${stamp(0)}, ${JSON.stringify({ startedAt: stamp(1), ...metadata })})`;
+      }
+      const item = (owner: ThreadId, id: string, type: string, minute: number) =>
+        sql`INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+          VALUES (${"item:" + minute}, ${owner}, ${id}, ${minute}, ${type}, 'running', ${stamp(minute)}, '{}')`;
+      yield* item(thread, run, "command_execution", 10);
+      yield* item(thread, run, "user_input_request", 40);
+      yield* item(thread, run, "system_notice", 41);
+      yield* item(thread, other, "file_change", 42);
+      assert.equal(yield* latest(), stamp(10));
+      yield* sql`INSERT INTO orchestration_v2_projection_messages
+        (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES ('assistant-progress', ${thread}, ${run}, 'assistant', 1, ${stamp(15)}, ${stamp(20)}, '{}')`;
+      assert.equal(yield* latest(), stamp(20));
+      yield* sql`INSERT INTO orchestration_v2_projection_subagents
+        (subagent_id, thread_id, run_id, parent_node_id, provider, child_thread_id, origin, status, updated_at, payload_json)
+        VALUES ('child-task', ${thread}, ${run}, 'root', 'codex', ${child}, 'app_owned', 'running', ${stamp(21)}, '{}')`;
+      yield* item(child, "child-run", "reasoning", 30);
+      yield* item(child, "other-child-run", "command_execution", 43);
+      assert.equal(yield* latest(), stamp(30));
+      assert.isNull(yield* store.getLatestRunProgressAt(child, [run]));
     }),
   );
 

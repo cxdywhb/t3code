@@ -1,0 +1,12 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
+
+export function connectorInstanceKey(connector: {
+  readonly platform: string;
+  readonly mcpUrl: string | null;
+  readonly baseUrl: string;
+}) {
+  return NodeCrypto.createHash("sha256")
+    .update(JSON.stringify([connector.platform, connector.mcpUrl, connector.baseUrl]))
+    .digest("hex");
+}

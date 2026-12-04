@@ -15,10 +15,14 @@ const headers = {
   "x-content-type-options": "nosniff",
 };
 
-function callbackPage(success: boolean) {
-  const title = success ? "ZenTao connected" : "ZenTao authorization could not finish";
+function callbackPage(success: boolean, pending = false) {
+  const title = pending
+    ? "Confirm the connection in T3 Code"
+    : success
+      ? "ZenTao connected"
+      : "ZenTao authorization could not finish";
   return HttpServerResponse.text(
-    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><body data-connected="${success}"><h1>${title}</h1><p>Return to T3 Code to continue.</p><script>history.replaceState(null, "", location.pathname);if (document.body.dataset.connected === "true") window.close();</script></body></html>`,
+    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><body data-connected="${success && !pending}"><h1>${title}</h1><p>Return to T3 Code to continue.</p><script>history.replaceState(null, "", location.pathname);if (document.body.dataset.connected === "true") window.close();</script></body></html>`,
     { status: success ? 200 : 400, contentType: "text/html; charset=utf-8", headers },
   );
 }
@@ -36,7 +40,7 @@ export const layer = Layer.unwrap(
         return yield* issueAutomation.handleConnectorAuthCallback(callback.value).pipe(
           Effect.match({
             onFailure: () => callbackPage(false),
-            onSuccess: () => callbackPage(true),
+            onSuccess: (result) => callbackPage(true, "confirmationToken" in result),
           }),
         );
       }).pipe(HttpMiddleware.withLoggerDisabled),

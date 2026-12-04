@@ -1,15 +1,16 @@
 import { WORKSPACE_TAB_PANEL_CLASS } from "~/components/WorkspacePageHeader";
-import type {
-  EnvironmentId,
-  IssueAutomationActionMode,
-  IssueAutomationConnector,
-  IssueAutomationProfile,
-  IssueAutomationRemoteIssue,
-  IssueAutomationRemoteIssueDetail,
-  IssueAutomationSyncRepairAction,
-  IssueAutomationTask,
-  ModelSelection,
-  ThreadId,
+import {
+  issueAutomationRepairTargetHead,
+  type EnvironmentId,
+  type IssueAutomationActionMode,
+  type IssueAutomationConnector,
+  type IssueAutomationProfile,
+  type IssueAutomationRemoteIssue,
+  type IssueAutomationRemoteIssueDetail,
+  type IssueAutomationSyncRepairAction,
+  type IssueAutomationTask,
+  type ModelSelection,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import {
@@ -174,6 +175,7 @@ export function IssueAutomationInspectorContent({
   onStartRepair,
   onConfirmRepair,
   canWriteBack,
+  resolveAfterCommit,
   writingBack,
   onManualWriteBack,
   onCancelTask,
@@ -202,8 +204,9 @@ export function IssueAutomationInspectorContent({
   readonly dispatching: boolean;
   readonly onDispatchIssue: (issueKey: string) => void;
   readonly onStartRepair?: (() => void) | undefined;
-  readonly onConfirmRepair?: ((taskId: IssueAutomationTask["id"]) => void) | undefined;
+  readonly onConfirmRepair?: ((task: IssueAutomationTask) => void) | undefined;
   readonly canWriteBack: boolean;
+  readonly resolveAfterCommit: boolean;
   readonly writingBack: boolean;
   readonly onManualWriteBack: (payload: ManualWriteBackPayload) => Promise<boolean>;
   readonly onCancelTask: (taskId: IssueAutomationTask["id"]) => void;
@@ -268,6 +271,11 @@ export function IssueAutomationInspectorContent({
     effectiveTab === "trace" && activeTask
       ? activeTask.issueUrl
       : (issueDetail?.url ?? issueSummary?.url ?? activeTask?.issueUrl ?? "");
+  const sync = activeTask?.workspaceSync;
+  const approvalTarget =
+    activeTask?.stage === "needs_human" && sync && !sync.waitingOn
+      ? `${sync.branch}@${issueAutomationRepairTargetHead(sync)}`
+      : null;
   const targetIssueKey = issueDetail?.key ?? issueSummary?.key ?? activeTask?.issueKey ?? null;
   const formattedBugKey = formatIssueNumber(displayKey, targetIssueKey ?? undefined);
 
@@ -859,10 +867,7 @@ export function IssueAutomationInspectorContent({
                   { idx: 6, label: gt`Done` },
                 ].map((step) => {
                   const currentIdx = stageStepIndex(activeTask.stage);
-                  const done =
-                    currentIdx > step.idx ||
-                    activeTask.stage === "completed" ||
-                    activeTask.stage === "needs_human";
+                  const done = currentIdx > step.idx || activeTask.stage === "completed";
                   const current = currentIdx === step.idx && isStageActive(activeTask.stage);
                   return (
                     <div key={step.idx} className="flex min-w-0 items-center gap-1.5">
@@ -892,6 +897,22 @@ export function IssueAutomationInspectorContent({
                 })}
               </div>
 
+              {sync?.message || approvalTarget ? (
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+                  {sync?.message ? <p>{sync.message}</p> : null}
+                  {approvalTarget ? <code className="break-all">{approvalTarget}</code> : null}
+                  {sync?.resolutionThreadId ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => onOpenThread(sync.resolutionThreadId!)}
+                    >
+                      <MessageSquareIcon className="size-3.5" />
+                      <T>Open thread</T>
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
               {activeTask.lastError ? (
                 <div className="mt-3">
                   <Alert variant="error">
@@ -915,7 +936,21 @@ export function IssueAutomationInspectorContent({
                 }
                 keepMounted
                 actions={
-                  onStartRepair ? (
+                  (activeTask.workspaceSync?.status === "pending" ||
+                    activeTask.workspaceSync?.resolveAfterCommit) &&
+                  activeTask.stage === "needs_human" ? (
+                    activeTask.workspaceSync.waitingOn ? null : (
+                      <Button
+                        size="xs"
+                        disabled={dispatching || !canWriteBack || !onConfirmRepair}
+                        onClick={() => onConfirmRepair?.(activeTask)}
+                      >
+                        {activeTask.workspaceSync.status === "committed"
+                          ? gt`Retry now`
+                          : gt`Confirm commit to ${{ branch: activeTask.workspaceSync.branch }}`}
+                      </Button>
+                    )
+                  ) : onStartRepair ? (
                     <Button size="xs" disabled={dispatching} onClick={onStartRepair}>
                       {activeTask.repairOfTaskId !== undefined ? (
                         <T>Retry repair</T>
@@ -928,7 +963,7 @@ export function IssueAutomationInspectorContent({
                       <Button
                         size="xs"
                         disabled={dispatching}
-                        onClick={() => onConfirmRepair(activeTask.id)}
+                        onClick={() => onConfirmRepair(activeTask)}
                       >
                         <T>Confirm repair</T>
                       </Button>
@@ -974,7 +1009,10 @@ export function IssueAutomationInspectorContent({
                           )}
                         </Button>
                       ) : null}
-                      {canResolve ? (
+                      {canResolve &&
+                      (!resolveAfterCommit ||
+                        activeTask.actionMode !== "auto_resolve" ||
+                        activeTask.workspaceSync?.status === "committed") ? (
                         <Button
                           size="xs"
                           disabled={writingBack}

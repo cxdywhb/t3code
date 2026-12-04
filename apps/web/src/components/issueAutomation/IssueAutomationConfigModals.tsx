@@ -1,3 +1,4 @@
+import { APP_DISPLAY_NAME } from "~/branding";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { inferProjectTitleFromPath } from "@t3tools/client-runtime/state/projects";
@@ -16,6 +17,7 @@ import {
   type IssueAutomationProfile,
   type IssueAutomationRemoteScope,
   type IssueAutomationStartConnectorAuthResult,
+  type IssueAutomationFinishConnectorAuthResult,
   type ModelSelection,
   type ProjectId,
 } from "@t3tools/contracts";
@@ -318,7 +320,7 @@ export function SearchableProjectMenu({
 }) {
   const gt = useGT();
   const [query, setQuery] = useState("");
-  const current = projects.find((p) => p.id === value) ?? projects[0] ?? null;
+  const title = projects.find((p) => p.id === value)?.title ?? (value || gt`Select repository`);
   const {
     groups,
     collapsedSet,
@@ -338,7 +340,7 @@ export function SearchableProjectMenu({
         >
           <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-left">
             {leadingIcon}
-            <span className="truncate">{current?.title ?? gt`Select repository`}</span>
+            <span className="truncate">{title}</span>
           </span>
           <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 opacity-70" />
         </MenuTrigger>
@@ -349,7 +351,7 @@ export function SearchableProjectMenu({
         >
           <span className="inline-flex min-w-0 items-center gap-1.5">
             {leadingIcon}
-            <span className="truncate">{current?.title ?? gt`Select repository`}</span>
+            <span className="truncate">{title}</span>
           </span>
         </MenuTrigger>
       )}
@@ -580,7 +582,9 @@ export function ConnectorModal({
   readonly environmentId: EnvironmentId;
   readonly platforms: ReadonlyArray<IssueAutomationPlatformDescriptor>;
   readonly initial: IssueAutomationConnector | null;
-  readonly onSaved?: ((connector: IssueAutomationConnector) => void) | undefined;
+  readonly onSaved?:
+    | ((connector: IssueAutomationConnector, pausedRuleCount: number) => void)
+    | undefined;
 }) {
   const gt = useGT();
   const callbackBaseUrl = Option.getOrUndefined(usePreparedConnection(environmentId))?.httpBaseUrl;
@@ -605,6 +609,10 @@ export function ConnectorModal({
   const [mcpUrl, setMcpUrl] = useState(initial?.mcpUrl ?? "");
   const [authorization, setAuthorization] =
     useState<IssueAutomationStartConnectorAuthResult | null>(null);
+  const [confirmation, setConfirmation] = useState<Extract<
+    IssueAutomationFinishConnectorAuthResult,
+    { confirmationToken: string }
+  > | null>(null);
   const [callbackUrl, setCallbackUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -615,13 +623,23 @@ export function ConnectorModal({
 
   const selectedPlatformDesc = platforms.find((p) => p.platform === platform) ?? platforms[0];
 
+  const handleAuthorized = (result: IssueAutomationFinishConnectorAuthResult) => {
+    if ("confirmationToken" in result) {
+      setConfirmation(result);
+      setCallbackUrl("");
+      return;
+    }
+    onSaved?.(result, result.pausedRuleCount ?? 0);
+    onOpenChange(false);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (
       !canAuthorize ||
       busy ||
       (authorization
-        ? authorization.automatic || !callbackUrl.trim()
+        ? !confirmation && (authorization.automatic || !callbackUrl.trim())
         : !mcpUrl.trim() || !name.trim())
     )
       return;
@@ -632,13 +650,14 @@ export function ConnectorModal({
         environmentId,
         input: {
           attemptId: authorization.attemptId,
-          callbackUrl: Redacted.make(callbackUrl.trim()),
+          ...(confirmation
+            ? { confirmationToken: confirmation.confirmationToken }
+            : { callbackUrl: Redacted.make(callbackUrl.trim()) }),
         },
       });
       setBusy(false);
       if (result._tag === "Success") {
-        onSaved?.(result.value);
-        onOpenChange(false);
+        handleAuthorized(result.value);
       } else {
         const error = squashAtomCommandFailure(result);
         setErrorText(error instanceof Error ? error.message : gt`Connection verification failed.`);
@@ -653,6 +672,7 @@ export function ConnectorModal({
         platform: IssueAutomationPlatformKind.make(platform),
         name: name.trim(),
         mcpUrl: mcpUrl.trim(),
+        supportsBindingConfirmation: true,
         baseUrl: initial?.baseUrl ?? "",
         ...(callbackBaseUrl === undefined ? {} : { callbackBaseUrl }),
       },
@@ -675,9 +695,8 @@ export function ConnectorModal({
     if (controller.signal.aborted) return;
     pendingCallback.current = null;
     if (completed._tag === "Success") {
-      onSaved?.(completed.value);
+      handleAuthorized(completed.value);
       void window.desktopBridge?.revealWindow?.().catch(() => undefined);
-      onOpenChange(false);
     } else {
       setAuthorization(null);
       const error = squashAtomCommandFailure(completed);
@@ -700,8 +719,10 @@ export function ConnectorModal({
             {initial ? <T>Edit platform connection</T> : <T>Connect issue platform</T>}
           </DialogTitle>
           <DialogDescription>
-            {authorization?.automatic ? (
-              <T>T3 Code completes the connection after you approve access in your browser.</T>
+            {confirmation ? (
+              <T>Check the ZenTao account and instance before replacing this connection.</T>
+            ) : authorization?.automatic ? (
+              gt`${{ appName: APP_DISPLAY_NAME }} completes the connection after you approve access in your browser.`
             ) : authorization ? (
               <T>
                 Approve access in your browser. It then opens a page that may not load: copy that
@@ -721,8 +742,15 @@ export function ConnectorModal({
             className="min-w-0 space-y-4"
             onSubmit={(e) => void handleSubmit(e)}
           >
-            {authorization ? (
-              <div className="rounded-xl border border-border/70 bg-card/40 p-4 space-y-3.5">
+            {confirmation ? (
+              <Alert variant="warning">
+                <AlertTitle>{gt`Confirm the product and repository bindings`}</AlertTitle>
+                <AlertDescription>
+                  {gt`Rules that will be paused if you continue: ${{ count: confirmation.affectedRuleCount }}.`}
+                </AlertDescription>
+              </Alert>
+            ) : authorization ? (
+              <div className="grid gap-4">
                 <Button
                   type="button"
                   variant="outline"
@@ -848,6 +876,7 @@ export function ConnectorModal({
               onClick={() => {
                 pendingCallback.current?.abort();
                 setAuthorization(null);
+                setConfirmation(null);
                 setCallbackUrl("");
                 setErrorText(null);
               }}
@@ -855,7 +884,7 @@ export function ConnectorModal({
               <T>Start over</T>
             </Button>
           ) : null}
-          {!authorization?.automatic ? (
+          {confirmation || !authorization?.automatic ? (
             <DialogAction
               form="issue-automation-connector-form"
               type="submit"
@@ -863,6 +892,8 @@ export function ConnectorModal({
             >
               {busy ? (
                 <T>Verifying…</T>
+              ) : confirmation ? (
+                <T>Replace connection</T>
               ) : authorization ? (
                 <T>Verify & save</T>
               ) : (
@@ -926,6 +957,9 @@ function focusRuleField(container: HTMLDivElement | null) {
   )?.focus();
 }
 
+const DEFAULT_POLL_INTERVAL_MINUTES = 5;
+const DEFAULT_MAX_CONCURRENCY = 2;
+
 export function ProfileModal({
   open,
   onOpenChange,
@@ -954,6 +988,8 @@ export function ProfileModal({
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
   const canCreateProject = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const serverConfig = useEnvironment(environmentId)?.serverConfig;
+  const resolveAfterCommit =
+    serverConfig?.environment.capabilities.issueAutomationResolveAfterCommit === true;
   const projectBaseDirectory = serverConfig?.settings.addProjectBaseDirectory;
   const supportsFeishuNotifications =
     serverConfig?.environment.capabilities.issueAutomationFeishuNotifications === true ||
@@ -970,8 +1006,13 @@ export function ProfileModal({
   const [connectorId, setConnectorId] = useState<string>(firstConnector?.id ?? "");
   const activeConnector = connectors.find((c) => c.id === connectorId) ?? firstConnector;
 
+  const [bindingVersions] = useState(
+    () => new Map(connectors.map((connector) => [connector.id, connector.bindingVersion ?? 0])),
+  );
   const activeSortedScopes = activeConnector ? sortScopesByIdDesc(activeConnector.scopes) : [];
-  const initialScope = initial?.scopeId ?? defaultScopeId ?? activeSortedScopes[0]?.id ?? "";
+  const initialScope = initial?.requiresRebind
+    ? ""
+    : (initial?.scopeId ?? defaultScopeId ?? activeSortedScopes[0]?.id ?? "");
   const [scopeId, setScopeId] = useState<string>(initialScope);
   const [name, setName] = useState(
     initial?.name ?? activeSortedScopes.find((s) => s.id === initialScope)?.name ?? "",
@@ -979,20 +1020,24 @@ export function ProfileModal({
   const [enabled, setEnabled] = useState<boolean>(initial?.enabled ?? true);
 
   const [primaryProjectId, setPrimaryProjectId] = useState<string>(
-    initial?.repositories.primaryProjectId ?? projects[0]?.id ?? "",
+    initial?.requiresRebind
+      ? ""
+      : (initial?.repositories.primaryProjectId ?? projects[0]?.id ?? ""),
   );
   const primaryProject = projects.find((project) => project.id === primaryProjectId);
-  const [linkedProjectIds, setLinkedProjectIds] = useState<ReadonlyArray<ProjectId>>(
-    () =>
-      initial?.repositories.linkedProjectIds.filter(
-        (id) => id !== initial.repositories.primaryProjectId,
-      ) ?? [],
+  const [linkedProjectIds, setLinkedProjectIds] = useState<ReadonlyArray<ProjectId>>(() =>
+    initial?.requiresRebind
+      ? []
+      : (initial?.repositories.linkedProjectIds.filter(
+          (id) => id !== initial.repositories.primaryProjectId,
+        ) ?? []),
   );
-  const [moduleMappings, setModuleMappings] = useState<
-    ReadonlyArray<IssueAutomationModuleRepoMapping>
-  >(initial?.repositories.moduleMappings ?? []);
-  const [draftPattern, setDraftPattern] = useState("");
-  const [draftRuleProjectId, setDraftRuleProjectId] = useState<string>(projects[0]?.id ?? "");
+  const [moduleMappings, setModuleMappings] = useState(() =>
+    (initial?.requiresRebind ? [] : (initial?.repositories.moduleMappings ?? [])).map(
+      (mapping, key) => ({ ...mapping, key }),
+    ),
+  );
+  const nextMappingKey = useRef(moduleMappings.length);
 
   const [primaryModel, setPrimaryModel] = useState<ModelSelection | null>(
     initial?.models.primaryModel ?? catalog.firstAvailableSelection,
@@ -1021,10 +1066,14 @@ export function ProfileModal({
   const [assignedToAccount, setAssignedToAccount] = useState<string>(
     initial?.filter.assignedToAccount ?? "",
   );
-  const [pollIntervalMinutes, setPollIntervalMinutes] = useState<number>(
-    initial?.filter.pollIntervalMinutes ?? 5,
+  const [pollIntervalInput, setPollIntervalInput] = useState(
+    String(initial?.filter.pollIntervalMinutes ?? DEFAULT_POLL_INTERVAL_MINUTES),
   );
-  const [maxConcurrency, setMaxConcurrency] = useState<number>(initial?.filter.maxConcurrency ?? 2);
+  const [maxConcurrencyInput, setMaxConcurrencyInput] = useState(
+    String(initial?.filter.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY),
+  );
+  const pollIntervalMinutes = Number(pollIntervalInput) || DEFAULT_POLL_INTERVAL_MINUTES;
+  const maxConcurrency = Number(maxConcurrencyInput) || DEFAULT_MAX_CONCURRENCY;
 
   const [autoWriteComment, setAutoWriteComment] = useState<boolean>(
     initial?.policy.autoWriteComment ?? true,
@@ -1063,7 +1112,6 @@ export function ProfileModal({
         setProjectError(error instanceof Error ? error.message : gt`Failed to add project`);
       } else {
         setPrimaryProjectId(projectId);
-        setDraftRuleProjectId((current) => current || projectId);
         await waitForProject(scopeProjectRef(environmentId, projectId));
       }
     } catch (error) {
@@ -1077,12 +1125,16 @@ export function ProfileModal({
       case "fix_worktree_review":
         return autoWriteComment
           ? gt`Post the diagnosis and repair report as a bug comment.`
-          : gt`The fix stays in the worktree. The ZenTao bug stays unchanged.`;
+          : gt`Keep the repair report in ${{ appName: APP_DISPLAY_NAME }}.`;
       case "diagnose_only":
         return autoWriteComment
           ? gt`Post the root cause report as a bug comment.`
-          : gt`The report stays in T3 Code. The ZenTao bug stays unchanged.`;
+          : gt`The report stays in ${{ appName: APP_DISPLAY_NAME }}. The ZenTao bug stays unchanged.`;
       case "auto_resolve":
+        if (resolveAfterCommit)
+          return autoWriteComment
+            ? gt`After the fix is committed to the current branch, post the repair report and mark the bug as resolved in ZenTao.`
+            : gt`Keep the repair report in ${{ appName: APP_DISPLAY_NAME }}.`;
         return autoWriteComment
           ? gt`Post the repair report as a bug comment and try to mark the bug as resolved.`
           : gt`The fix still runs in the worktree. No comment is posted and the bug is not marked as resolved.`;
@@ -1153,13 +1205,8 @@ export function ProfileModal({
     setName(product?.name ?? "");
   };
 
-  const addMappingRule = () => {
-    if (!draftPattern.trim() || !draftRuleProjectId) return;
-    setModuleMappings((prev) => [
-      ...prev,
-      { pattern: draftPattern.trim(), projectId: draftRuleProjectId as ProjectId },
-    ]);
-    setDraftPattern("");
+  const updateMapping = (key: number, patch: Partial<IssueAutomationModuleRepoMapping>) => {
+    setModuleMappings((prev) => prev.map((row) => (row.key === key ? { ...row, ...patch } : row)));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -1192,7 +1239,7 @@ export function ProfileModal({
     }
 
     const scopeObj = activeConnector.scopes.find((s) => s.id === scopeId);
-    const scopeName = scopeObj?.name ?? scopeId;
+    const scopeName = scopeObj?.name ?? initial?.scopeName ?? scopeId;
     const notification = supportsFeishuNotifications
       ? { enabled: notifyFeishu, ...(webhook ? { webhook: Redacted.make(webhook) } : {}) }
       : undefined;
@@ -1203,6 +1250,7 @@ export function ProfileModal({
       input: {
         ...(initial ? { id: initial.id } : {}),
         connectorId: activeConnector.id,
+        bindingVersion: bindingVersions.get(activeConnector.id) ?? 0,
         name: name.trim() || `${scopeName} 自动诊断规则`,
         enabled,
         scopeId,
@@ -1210,7 +1258,10 @@ export function ProfileModal({
         repositories: {
           primaryProjectId: primaryProject.id,
           linkedProjectIds: [primaryProject.id, ...linkedProjectIds],
-          moduleMappings: [...moduleMappings],
+          moduleMappings: moduleMappings.map(({ pattern, projectId }) => ({
+            pattern: pattern.trim(),
+            projectId,
+          })),
         },
         models: {
           primaryModel: resolvedPrimaryModel,
@@ -1308,6 +1359,9 @@ export function ProfileModal({
                     onValueChange={(next) => {
                       if (!next || next === connectorId) return;
                       setConnectorId(next);
+                      setLinkedProjectIds([]);
+                      setModuleMappings([]);
+                      setPrimaryProjectId("");
                       const nextConn = connectors.find((c) => c.id === next);
                       const nextSorted = nextConn ? sortScopesByIdDesc(nextConn.scopes) : [];
                       selectProduct(nextSorted[0]);
@@ -1406,8 +1460,8 @@ export function ProfileModal({
                     max={1440}
                     disabled={!enabled}
                     aria-label={gt`Poll interval minutes`}
-                    value={String(pollIntervalMinutes)}
-                    onChange={(e) => setPollIntervalMinutes(Number(e.target.value) || 5)}
+                    value={pollIntervalInput}
+                    onChange={(e) => setPollIntervalInput(e.target.value)}
                   />
                   {gt`minutes`}
                 </label>
@@ -1420,8 +1474,8 @@ export function ProfileModal({
                     min={1}
                     max={8}
                     aria-label={gt`Max concurrency`}
-                    value={String(maxConcurrency)}
-                    onChange={(e) => setMaxConcurrency(Number(e.target.value) || 2)}
+                    value={maxConcurrencyInput}
+                    onChange={(e) => setMaxConcurrencyInput(e.target.value)}
                   />
                   {gt`bugs at once`}
                 </label>
@@ -1485,49 +1539,57 @@ export function ProfileModal({
               </p>
               <RuleSection title={gt`Module & keyword routing`}>
                 <div className="mt-2 space-y-2 pb-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Input
-                      size="sm"
-                      className="min-w-44 flex-1"
-                      value={draftPattern}
-                      onChange={(e) => setDraftPattern(e.target.value)}
-                      placeholder={gt`Keyword, e.g. Android / iOS / API`}
-                    />
-                    <SearchableProjectMenu
-                      projects={projects}
-                      value={draftRuleProjectId}
-                      onChange={setDraftRuleProjectId}
-                      ariaLabel={gt`Target repo`}
-                      className="w-44 min-w-0"
-                    />
-                    <Button type="button" size="sm" variant="outline" onClick={addMappingRule}>
-                      <PlusIcon className="size-3.5" />
-                      <T>Add</T>
-                    </Button>
-                  </div>
-                  {moduleMappings.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {moduleMappings.map((m, idx) => {
-                        const projName =
-                          projects.find((p) => p.id === m.projectId)?.title ?? m.projectId;
-                        return (
-                          <Badge key={`${m.pattern}-${String(idx)}`} variant="secondary">
-                            <span className="font-mono">{m.pattern}</span> → {projName}
-                            <button
-                              type="button"
-                              aria-label={gt`Remove mapping rule`}
-                              onClick={() =>
-                                setModuleMappings((prev) => prev.filter((_, i) => i !== idx))
-                              }
-                              className="ml-1 text-muted-foreground hover:text-destructive"
-                            >
-                              <Trash2Icon className="size-3" />
-                            </button>
-                          </Badge>
-                        );
-                      })}
+                  {moduleMappings.map((row) => (
+                    <div key={row.key} className="flex flex-wrap items-center gap-2">
+                      <Input
+                        size="sm"
+                        className="min-w-44 flex-1"
+                        value={row.pattern}
+                        required
+                        pattern={String.raw`.*\S.*`}
+                        maxLength={200}
+                        onChange={(e) => updateMapping(row.key, { pattern: e.target.value })}
+                        aria-label={gt`Keyword, e.g. Android / iOS / API`}
+                        placeholder={gt`Keyword, e.g. Android / iOS / API`}
+                      />
+                      <SearchableProjectMenu
+                        projects={projects}
+                        value={row.projectId}
+                        onChange={(id) => updateMapping(row.key, { projectId: id as ProjectId })}
+                        ariaLabel={gt`Target repo`}
+                        className="w-44 min-w-0"
+                      />
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={gt`Remove mapping rule`}
+                        onClick={() =>
+                          setModuleMappings((prev) => prev.filter((m) => m.key !== row.key))
+                        }
+                      >
+                        <Trash2Icon />
+                      </Button>
                     </div>
-                  ) : null}
+                  ))}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!primaryProject || moduleMappings.length >= 100}
+                    onClick={() => {
+                      if (!primaryProject) return;
+                      const row = {
+                        key: nextMappingKey.current++,
+                        pattern: "",
+                        projectId: primaryProject.id,
+                      };
+                      setModuleMappings((prev) => [...prev, row]);
+                    }}
+                  >
+                    <PlusIcon />
+                    <T>Add</T>
+                  </Button>
                 </div>
               </RuleSection>
             </RuleSection>
@@ -1637,6 +1699,16 @@ export function ProfileModal({
               <p id="issue-rule-write-back-description" className="text-xs text-muted-foreground">
                 {writeBackDescription()}
               </p>
+              {(actionMode === "fix_worktree_review" &&
+                serverConfig?.environment.capabilities.issueAutomationWorkspaceSync) ||
+              (actionMode === "auto_resolve" && resolveAfterCommit) ? (
+                <p className="text-xs text-muted-foreground">
+                  <T>
+                    The agent resolves conflicts in an isolated workspace, verifies the fix, and
+                    commits it to the current branch. The default branch requires your confirmation.
+                  </T>
+                </p>
+              ) : null}
               <RuleSection title={gt`More execution settings`}>
                 <RuleField title={gt`Worktree base branch`}>
                   <Input

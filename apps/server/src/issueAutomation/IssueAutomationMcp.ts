@@ -101,7 +101,11 @@ function isOAuthMetadataUrl(url: URL): boolean {
   );
 }
 
-function mcpFetch(endpoint: URL, signal: AbortSignal): NonNullable<McpFetch> {
+export function mcpFetch(
+  endpoint: URL,
+  signal: AbortSignal,
+  deadline = timeoutMs,
+): NonNullable<McpFetch> {
   return async (input, init) => {
     const url = new URL(input);
     if (url.protocol !== "https:" || url.username || url.password) {
@@ -116,7 +120,7 @@ function mcpFetch(endpoint: URL, signal: AbortSignal): NonNullable<McpFetch> {
       ...init,
       signal: AbortSignal.any([
         signal,
-        AbortSignal.timeout(timeoutMs),
+        AbortSignal.timeout(deadline),
         ...(init?.signal ? [init.signal] : []),
       ]),
       ...(external && !NodeNet.isIP(host)
