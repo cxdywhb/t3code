@@ -660,6 +660,7 @@ const make = Effect.gen(function* () {
       connectorId: IssueAutomationConnectorId,
       scopeId?: string,
       task?: IssueAutomationTask,
+      expectedInstance?: string,
     ) {
       const connector = yield* getConnector(connectorId);
       if (!connector?.mcpUrl || connector.status === "disconnected") {
@@ -668,7 +669,10 @@ const make = Effect.gen(function* () {
           detail: "请先连接或重新授权禅道 MCP。",
         });
       }
-      if (task && task.execution?.instanceKey !== connectorInstanceKey(connector)) {
+      if (
+        (task && task.execution?.instanceKey !== connectorInstanceKey(connector)) ||
+        (expectedInstance !== undefined && expectedInstance !== connectorInstanceKey(connector))
+      ) {
         return yield* new IssueAutomationError({
           operation: "readConnector",
           detail: "无法核实任务原有的平台实例，请在当前实例重新诊断。",
@@ -695,7 +699,10 @@ const make = Effect.gen(function* () {
       return {
         supportsFirstPassQuery: true,
         platforms: plugins.descriptors,
-        connectors,
+        connectors: connectors.map((connector) => ({
+          ...connector,
+          instanceKey: connectorInstanceKey(connector),
+        })),
         profiles: profiles.map(profileForClient),
         tasks,
         activeRunCount:
@@ -723,9 +730,18 @@ const make = Effect.gen(function* () {
       const profile = yield* repo.getProfile(profileId);
       if (
         !profile?.feishuNotification?.enabled ||
+        profile.requiresRebind ||
+        !task.execution ||
         !profile.feishuWebhookSecretId ||
         profile.connectorId !== task.connectorId ||
         profile.scopeId !== task.scopeId
+      )
+        return;
+      const connector = yield* repo.getConnector(task.connectorId);
+      if (
+        !connector ||
+        connectorInstanceKey(connector) !== task.execution.instanceKey ||
+        !connector.scopes.some((scope) => scope.id === task.scopeId)
       )
         return;
       const webhook = yield* secrets.get(profile.feishuWebhookSecretId);
@@ -959,7 +975,7 @@ const make = Effect.gen(function* () {
         onUserInputPending: input.onUserInputPending,
         onIdle: input.onIdle,
         onResume: input.onResume,
-        ...(input.existingThreadId === undefined ? {} : { messageId }),
+        messageId,
       });
     },
   );
@@ -981,6 +997,7 @@ const make = Effect.gen(function* () {
         runId,
         timeoutMs: MODEL_INACTIVITY_TIMEOUT_MS,
         onUserInputPending: input.onUserInputPending,
+        ...(input.onResume ? { onUserInputResumed: input.onResume } : {}),
         untilDelegatedWorkSettled: true,
       });
 
@@ -1006,12 +1023,12 @@ const make = Effect.gen(function* () {
       );
       const terminalRun =
         result &&
-        ((input.messageId === undefined && !progress?.questions.length) ||
-          result.userMessageId === input.messageId ||
+        ((input.messageId !== undefined && result.userMessageId === input.messageId) ||
           taskRunIds.has(result.id) ||
-          resultMessage?.delegatedCompletion?.parentRunId === runId)
+          (resultMessage?.delegatedCompletion &&
+            taskRunIds.has(resultMessage.delegatedCompletion.parentRunId)))
           ? result
-          : waited.run;
+          : (progress?.run ?? (waited.run?.id === runId ? waited.run : undefined));
       const assistantMessages = projection.messages.filter(
         (m) => m.runId === terminalRun?.id && m.role === "assistant" && m.text.trim().length > 0,
       );
@@ -1311,6 +1328,7 @@ const make = Effect.gen(function* () {
       initial: IssueAutomationWorkspaceSync,
       confirmed: boolean,
       tracking?: {
+        readonly onUserInputPending: () => Effect.Effect<void>;
         onIdle: () => Effect.Effect<void, IssueAutomationError>;
         onResume: () => Effect.Effect<void>;
       },
@@ -1387,7 +1405,8 @@ const make = Effect.gen(function* () {
                 projectId: project.id,
                 threadId: resume.threadId,
                 runId: resume.runId,
-                onUserInputPending: () => notifyTask(task, false, true),
+                onUserInputPending:
+                  tracking?.onUserInputPending ?? (() => notifyTask(task, false, true)),
                 onIdle: tracking?.onIdle ?? (() => Effect.void),
                 onResume: tracking?.onResume,
               })
@@ -1416,7 +1435,8 @@ const make = Effect.gen(function* () {
                   `任务：${task.issueTitle}\n原修复报告：${task.diagnosisReport ?? ""}`,
                   "只在本工作区编辑和验证，保持当前分支，交给系统同步。运行覆盖双方行为的相关测试或可复现检查，列出命令、结果和解决方法。仅在所有冲突解决且验证通过时，将【冲突验证通过】单独写在报告最后一行。否则说明阻塞原因。",
                 ].join("\n\n"),
-                onUserInputPending: () => notifyTask(task, false, true),
+                onUserInputPending:
+                  tracking?.onUserInputPending ?? (() => notifyTask(task, false, true)),
                 onIdle: tracking?.onIdle ?? (() => Effect.void),
                 onResume: tracking?.onResume,
                 onStarted: (threadId, runId) => {
@@ -1519,7 +1539,8 @@ const make = Effect.gen(function* () {
     );
 
     let current = initialTask;
-    const onUserInputPending = () => notifyTask(current, false, true);
+    const onUserInputPending = () =>
+      releasePermits.pipe(Effect.andThen(notifyTask(current, false, true)));
     let permits: Scope.Closeable | undefined;
     const releasePermits = Effect.suspend(() => {
       const held = permits;
@@ -1527,6 +1548,7 @@ const make = Effect.gen(function* () {
       return held ? Scope.close(held, Exit.succeed(undefined)) : Effect.void;
     });
     const acquirePermits = Effect.gen(function* () {
+      if (permits) return;
       permits = yield* Scope.make();
       yield* profileSem.takeScoped(1).pipe(Scope.provide(permits));
       yield* globalSemaphore.takeScoped(1).pipe(Scope.provide(permits));
@@ -2008,7 +2030,7 @@ const make = Effect.gen(function* () {
                 targetProject,
                 workspaceSync,
                 false,
-                { onIdle, onResume },
+                { onIdle, onResume, onUserInputPending },
               );
               current = yield* updateTaskState(
                 current,
@@ -2168,25 +2190,28 @@ const make = Effect.gen(function* () {
     yield* publishSnapshot;
   }, Effect.uninterruptible);
 
-  const enrichRemoteIssuesWithTasks = (
-    connectorId: IssueAutomationConnectorId,
-    platform: IssueAutomationConnector["platform"],
+  const enrichRemoteIssuesWithTasks = Effect.fn(
+    "IssueAutomationService.enrichRemoteIssuesWithTasks",
+  )(function* (
+    connector: IssueAutomationConnector,
+    scopeId: string,
     items: ReadonlyArray<PlatformIssueSummary>,
-    existingTasks: ReadonlyArray<IssueAutomationTask>,
     supportsPauseStages: boolean | undefined,
-  ): IssueAutomationRemoteIssue[] => {
-    const latestByKey = new Map<string, IssueAutomationTask>();
-    for (const task of existingTasks) {
-      if (task.connectorId !== connectorId) continue;
-      if (!latestByKey.has(task.issueKey)) {
-        latestByKey.set(task.issueKey, task);
-      }
-    }
+  ) {
+    const tasks = yield* repo
+      .latestTasksForIssues(
+        connector.id,
+        scopeId,
+        connectorInstanceKey(connector),
+        items.map((item) => item.key),
+      )
+      .pipe(Effect.mapError(mapRepoErr("latestTasksForIssues")));
+    const latestByKey = new Map(tasks.map((task) => [task.issueKey, task]));
     return items.map((item) => {
-      const matched = latestByKey.get(item.key);
+      const matched = item.scopeId === scopeId ? latestByKey.get(item.key) : undefined;
       return {
-        connectorId,
-        platform,
+        connectorId: connector.id,
+        platform: connector.platform,
         scopeId: item.scopeId,
         scopeName: item.scopeName,
         key: item.key,
@@ -2212,7 +2237,7 @@ const make = Effect.gen(function* () {
           : null,
       };
     });
-  };
+  });
 
   const pollSingleProfile = Effect.fn("IssueAutomationService.pollSingleProfile")(function* (
     profileId: IssueAutomationProfileId,
@@ -2632,7 +2657,17 @@ const make = Effect.gen(function* () {
           delete attempt.pending;
           for (const profile of missing) pollGenerations.set(profile.id, Symbol());
           yield* publishSnapshot;
-          return missing.length ? { ...connector, pausedRuleCount: missing.length } : connector;
+          const saved = yield* getConnector(connectorId);
+          if (!saved)
+            return yield* new IssueAutomationError({
+              operation: "saveConnector",
+              detail: "无法读取已保存的连接。",
+            });
+          return {
+            ...saved,
+            instanceKey: connectorInstanceKey(saved),
+            ...(missing.length ? { pausedRuleCount: missing.length } : {}),
+          };
         }),
       );
     },
@@ -2780,6 +2815,8 @@ const make = Effect.gen(function* () {
     const { connector, plugin, credentials } = yield* readConnectorCredentials(
       input.connectorId,
       input.scopeId,
+      undefined,
+      input.instanceKey,
     );
     const page = yield* plugin.listIssues({
       credentials,
@@ -2789,13 +2826,11 @@ const make = Effect.gen(function* () {
       page: input.page ?? 1,
       pageSize: input.pageSize ?? 25,
     });
-    const tasks = yield* repo.listTasks(250).pipe(Effect.orElseSucceed(() => []));
     return {
-      issues: enrichRemoteIssuesWithTasks(
-        connector.id,
-        connector.platform,
+      issues: yield* enrichRemoteIssuesWithTasks(
+        connector,
+        input.scopeId,
         page.items,
-        tasks,
         input.supportsPauseStages,
       ),
       total: page.total,
@@ -2838,13 +2873,11 @@ const make = Effect.gen(function* () {
           pageSize,
         }),
     );
-    const tasks = yield* repo.listTasks(250).pipe(Effect.orElseSucceed(() => []));
     return {
-      issues: enrichRemoteIssuesWithTasks(
-        connector.id,
-        connector.platform,
+      issues: yield* enrichRemoteIssuesWithTasks(
+        connector,
+        profile.scopeId,
         items,
-        tasks,
         input.supportsPauseStages,
       ),
       hasNextPage,
@@ -2854,18 +2887,36 @@ const make = Effect.gen(function* () {
   const getRemoteIssueDetail: IssueAutomationService["Service"]["getRemoteIssueDetail"] = Effect.fn(
     "IssueAutomationService.getRemoteIssueDetail",
   )(function* (input) {
-    const { connector, plugin, credentials } = yield* readConnectorCredentials(input.connectorId);
+    const task =
+      input.taskId === undefined
+        ? undefined
+        : yield* repo.getTask(input.taskId).pipe(Effect.mapError(mapRepoErr("getTask")));
+    if (
+      input.taskId !== undefined &&
+      (!task ||
+        task.connectorId !== input.connectorId ||
+        task.scopeId !== input.scopeId ||
+        task.issueKey !== input.issueKey)
+    )
+      return yield* new IssueAutomationError({
+        operation: "getRemoteIssueDetail",
+        detail: "任务与当前连接、产品或缺陷不匹配。",
+      });
+    const { connector, plugin, credentials } = yield* readConnectorCredentials(
+      input.connectorId,
+      input.scopeId,
+      task,
+      input.instanceKey,
+    );
     const detail = yield* plugin.getIssueDetail({
       credentials,
       scopeId: input.scopeId,
       issueKey: input.issueKey,
     });
-    const tasks = yield* repo.listTasks(250).pipe(Effect.orElseSucceed(() => []));
-    const [enriched] = enrichRemoteIssuesWithTasks(
-      connector.id,
-      connector.platform,
+    const [enriched] = yield* enrichRemoteIssuesWithTasks(
+      connector,
+      input.scopeId,
       [detail],
-      tasks,
       input.supportsPauseStages,
     );
     return {
@@ -2908,6 +2959,34 @@ const make = Effect.gen(function* () {
       const feishuWebhookSecretId = replacementSecretId ?? prevSecretId;
       const connector = yield* getConnector(input.connectorId);
       const boundScope = connector?.scopes.find((scope) => scope.id === input.scopeId);
+      if (
+        !connector ||
+        (input.bindingVersion ?? 0) !== (connector.bindingVersion ?? 0) ||
+        (prev?.requiresRebind && input.bindingVersion === undefined)
+      )
+        return yield* new IssueAutomationError({
+          operation: "saveProfile",
+          detail: "连接实例已变更，请重新打开规则并确认产品和代码库。",
+        });
+      if (prev?.requiresRebind) {
+        const available = new Set(
+          (yield* projects.listShells().pipe(Effect.mapError(mapRepoErr("getProject")))).map(
+            (project) => project.id,
+          ),
+        );
+        const binding = input.repositories;
+        const linked = new Set([binding.primaryProjectId, ...binding.linkedProjectIds]);
+        if (
+          [...linked].some((id) => !available.has(id)) ||
+          binding.moduleMappings.some(
+            (route) => !route.pattern.trim() || !available.has(route.projectId),
+          )
+        )
+          return yield* new IssueAutomationError({
+            operation: "saveProfile",
+            detail: "请重新选择可用的代码库并确认路由。",
+          });
+      }
       if (prev?.requiresRebind && !boundScope)
         return yield* new IssueAutomationError({
           operation: "saveProfile",
@@ -3165,13 +3244,9 @@ const make = Effect.gen(function* () {
 
     const createdTasks: IssueAutomationTask[] = [];
     for (const issueKey of new Set(input.issueKeys)) {
-      const history = (yield* repo
-        .listIssueTasks(connector.id, issueKey)
-        .pipe(Effect.mapError(mapRepoErr("listIssueTasks")))).filter(
-        (task) =>
-          task.scopeId === input.scopeId &&
-          (!task.execution || task.execution.instanceKey === connectorInstanceKey(connector)),
-      );
+      const history = yield* repo
+        .listIssueTasks(connector.id, issueKey, input.scopeId, connectorInstanceKey(connector))
+        .pipe(Effect.mapError(mapRepoErr("listIssueTasks")));
       const latest = history[0];
       const canRepairAgain =
         isRepair &&
@@ -3832,11 +3907,22 @@ const make = Effect.gen(function* () {
         operation: "writeBack",
         detail: "任务与当前连接或缺陷不匹配。",
       });
-    const { plugin, credentials } = yield* readConnectorCredentials(
+    const { connector, plugin, credentials } = yield* readConnectorCredentials(
       input.connectorId,
       linkedTask?.scopeId,
       linkedTask,
+      input.instanceKey,
     );
+    if (
+      !linkedTask &&
+      input.action.kind !== "create" &&
+      (connector.bindingVersion ?? 0) > 0 &&
+      input.instanceKey === undefined
+    )
+      return yield* new IssueAutomationError({
+        operation: "writeBack",
+        detail: "请刷新客户端，确认当前实例后再操作。",
+      });
     if (linkedTask)
       yield* plugin.getIssueDetail({
         credentials,

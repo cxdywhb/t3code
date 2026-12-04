@@ -198,12 +198,21 @@ export function isStageRunning(stage: IssueAutomationStage): boolean {
   );
 }
 
+export function issueTaskKey(task: IssueAutomationTask) {
+  return JSON.stringify([
+    task.connectorId,
+    task.execution?.instanceKey,
+    task.scopeId,
+    task.issueKey,
+  ]);
+}
+
 export function groupIssueAutomationTasks(tasks: ReadonlyArray<IssueAutomationTask>) {
   const groups = new Map<string, IssueAutomationTask[]>();
   for (const task of tasks.toSorted((left, right) =>
     right.createdAt.localeCompare(left.createdAt),
   )) {
-    const key = JSON.stringify([task.connectorId, task.issueKey]);
+    const key = issueTaskKey(task);
     const group = groups.get(key);
     if (group) group.push(task);
     else groups.set(key, [task]);
@@ -411,6 +420,7 @@ export function computeIssueAutomationAnalytics(input: {
   readonly tasks: ReadonlyArray<IssueAutomationTask>;
   readonly range: AnalyticsTimeRange;
   readonly scopeMode: AnalyticsScopeMode;
+  readonly currentInstanceKey?: string | undefined;
   readonly currentConnectorId: string | null;
   readonly currentScopeId: string;
   readonly projectTitleById: ReadonlyMap<string, string>;
@@ -422,7 +432,11 @@ export function computeIssueAutomationAnalytics(input: {
   const scopeFiltered =
     input.scopeMode === "current" && input.currentConnectorId && input.currentScopeId
       ? input.tasks.filter(
-          (t) => t.connectorId === input.currentConnectorId && t.scopeId === input.currentScopeId,
+          (t) =>
+            t.connectorId === input.currentConnectorId &&
+            t.scopeId === input.currentScopeId &&
+            (input.currentInstanceKey === undefined ||
+              t.execution?.instanceKey === input.currentInstanceKey),
         )
       : input.tasks;
 
@@ -480,7 +494,7 @@ export function computeIssueAutomationAnalytics(input: {
       }
     }
 
-    const issueUid = `${task.connectorId}::${task.issueKey}`;
+    const issueUid = issueTaskKey(task);
     const prev = bestTaskByIssue.get(issueUid);
     if (!prev || taskQualityRank(task) > taskQualityRank(prev)) {
       bestTaskByIssue.set(issueUid, task);
@@ -496,7 +510,7 @@ export function computeIssueAutomationAnalytics(input: {
   const firstByIssue = new Map<string, IssueAutomationTask>();
   for (const task of scopeFiltered) {
     if (task.isRepeatAttempt) continue;
-    const key = JSON.stringify([task.connectorId, task.issueKey]);
+    const key = issueTaskKey(task);
     const first = firstByIssue.get(key);
     if (
       !first ||
@@ -822,7 +836,7 @@ function computeDailySeries(
     else if (task.stage === "paused") bucket.paused += 1;
     else if (isStageRunning(task.stage)) bucket.active += 1;
 
-    const uid = `${task.connectorId}::${task.issueKey}`;
+    const uid = issueTaskKey(task);
     const prev = bucket.bestByIssue.get(uid);
     if (!prev || taskQualityRank(task) > taskQualityRank(prev)) {
       bucket.bestByIssue.set(uid, task);
@@ -966,7 +980,7 @@ function computeRepoHotspots(
       };
       groups.set(key, g);
     }
-    const uid = `${task.connectorId}::${task.issueKey}`;
+    const uid = issueTaskKey(task);
     g.issueSet.add(uid);
     g.runs += 1;
     if (task.stage === "completed") {
@@ -1031,7 +1045,12 @@ function computeModuleHotspots(
 
   for (const task of tasks) {
     const modName = task.moduleName?.trim() || "未分类模块";
-    const key = `${task.scopeId}::${modName}`;
+    const key = JSON.stringify([
+      task.connectorId,
+      task.execution?.instanceKey,
+      task.scopeId,
+      modName,
+    ]);
     let g = groups.get(key);
     if (!g) {
       g = {
@@ -1047,7 +1066,7 @@ function computeModuleHotspots(
       };
       groups.set(key, g);
     }
-    const uid = `${task.connectorId}::${task.issueKey}`;
+    const uid = issueTaskKey(task);
     g.issueSet.add(uid);
     g.runs += 1;
     if (task.stage === "completed") {

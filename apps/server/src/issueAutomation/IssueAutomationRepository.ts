@@ -77,6 +77,7 @@ function toRepoError(sqlOp: string, decodeOp: string) {
 }
 
 interface ConnectorRow {
+  readonly binding_version: number;
   readonly connector_id: string;
   readonly platform: string;
   readonly name: string;
@@ -217,6 +218,15 @@ export class IssueAutomationRepository extends Context.Service<
     readonly getTask: (
       id: IssueAutomationTaskId,
     ) => Effect.Effect<IssueAutomationTask | undefined, IssueAutomationRepositoryError>;
+    readonly latestTasksForIssues: (
+      connectorId: IssueAutomationConnectorId,
+      scopeId: string,
+      instanceKey: string,
+      keys: ReadonlyArray<string>,
+    ) => Effect.Effect<
+      ReadonlyArray<Pick<IssueAutomationTask, "id" | "issueKey" | "stage">>,
+      IssueAutomationRepositoryError
+    >;
     readonly firstPass: (
       input: IssueAutomationFirstPassInput,
     ) => Effect.Effect<{ total: number; completed: number }, IssueAutomationRepositoryError>;
@@ -230,6 +240,8 @@ export class IssueAutomationRepository extends Context.Service<
     readonly listIssueTasks: (
       connectorId: IssueAutomationConnectorId,
       issueKey: string,
+      scopeId: string,
+      instanceKey: string,
     ) => Effect.Effect<ReadonlyArray<IssueAutomationTask>, IssueAutomationRepositoryError>;
     readonly upsertTask: (
       task: IssueAutomationTask,
@@ -254,6 +266,7 @@ const make = Effect.gen(function* () {
     return yield* decodeConnector({
       id: IssueAutomationConnectorId.make(row.connector_id),
       platform: IssueAutomationPlatformKind.make(row.platform),
+      bindingVersion: row.binding_version,
       name: row.name,
       baseUrl: row.base_url,
       mcpUrl: row.mcp_url,
@@ -388,6 +401,7 @@ const make = Effect.gen(function* () {
           ${connector.serverVersion}, ${connector.statusDetail}, ${scopesJson}, ${connector.updatedAt}
         )
         ON CONFLICT (connector_id) DO UPDATE SET
+          binding_version = binding_version + ${resetBindings ? 1 : 0},
           platform = excluded.platform,
           name = excluded.name,
           base_url = excluded.base_url,
@@ -555,6 +569,7 @@ const make = Effect.gen(function* () {
         SELECT task.*, EXISTS (
           SELECT 1 FROM issue_automation_tasks earlier
           WHERE earlier.connector_id = task.connector_id AND earlier.scope_id = task.scope_id AND earlier.issue_key = task.issue_key
+          AND json_extract(earlier.execution_json,'$.instanceKey') IS json_extract(task.execution_json,'$.instanceKey')
             AND (earlier.created_at, earlier.task_id) < (task.created_at, task.task_id)
         ) AS is_repeat_attempt FROM issue_automation_tasks task
         ORDER BY task.updated_at DESC, task.rowid DESC
@@ -565,6 +580,20 @@ const make = Effect.gen(function* () {
     Effect.mapError(toRepoError("listIssueAutomationTasks", "IssueAutomationTask")),
   );
 
+  const encodeIssueKeys = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
+  const latestTasksForIssues: IssueAutomationRepository["Service"]["latestTasksForIssues"] =
+    Effect.fn("IssueAutomationRepository.latestTasksForIssues")(
+      function* (connectorId, scopeId, instanceKey, keys) {
+        return yield* sql<Pick<IssueAutomationTask, "id" | "issueKey" | "stage">>`
+      SELECT task_id AS id, issue_key AS issueKey, stage FROM issue_automation_tasks WHERE rowid IN (
+        SELECT (SELECT rowid FROM issue_automation_tasks WHERE connector_id = ${connectorId}
+          AND scope_id = ${scopeId} AND issue_key = issue.value
+          AND json_extract(execution_json,'$.instanceKey') = ${instanceKey}
+          ORDER BY created_at DESC, rowid DESC LIMIT 1)
+        FROM json_each(${yield* encodeIssueKeys(keys)}) issue)`;
+      },
+      Effect.mapError(toRepoError("latestTasksForIssues", "IssueAutomationTask")),
+    );
   const firstPass: IssueAutomationRepository["Service"]["firstPass"] = (input) =>
     sql<{ total: number; completed: number }>`
     SELECT count(*) AS total, count(*) FILTER (WHERE task.stage = 'completed') AS completed
@@ -572,9 +601,11 @@ const make = Effect.gen(function* () {
     WHERE task.stage IN ('completed','failed','needs_human','cancelled')
       ${input.since ? sql`AND task.created_at >= ${input.since}` : sql``}
       ${input.connectorId ? sql`AND task.connector_id = ${input.connectorId}` : sql``}
+      ${input.instanceKey !== undefined ? sql`AND json_extract(task.execution_json,'$.instanceKey') = ${input.instanceKey}` : sql``}
       ${input.scopeId ? sql`AND task.scope_id = ${input.scopeId}` : sql``}
       AND NOT EXISTS (SELECT 1 FROM issue_automation_tasks earlier
         WHERE earlier.connector_id = task.connector_id AND earlier.scope_id = task.scope_id AND earlier.issue_key = task.issue_key
+          AND json_extract(earlier.execution_json,'$.instanceKey') IS json_extract(task.execution_json,'$.instanceKey')
           AND (earlier.created_at, earlier.task_id) < (task.created_at, task.task_id))
     `.pipe(
       Effect.map((rows) => rows[0]!),
@@ -589,7 +620,7 @@ const make = Effect.gen(function* () {
   ) =>
     sql`
     SELECT 1 FROM issue_automation_tasks WHERE connector_id = ${connectorId} AND scope_id = ${scopeId}
-      AND issue_key = ${issueKey} AND (execution_json IS NULL OR json_extract(execution_json,'$.instanceKey') = ${instanceKey})
+      AND issue_key = ${issueKey} AND json_extract(execution_json,'$.instanceKey') = ${instanceKey}
       AND (stage NOT IN ('completed','needs_human','failed','cancelled')
         OR (stage = 'needs_human' AND (repair_of_task_id IS NOT NULL OR json_extract(workspace_sync_json,'$.status') = 'pending'
           OR json_extract(workspace_sync_json,'$.resolveAfterCommit') = 1))
@@ -648,9 +679,15 @@ const make = Effect.gen(function* () {
   );
 
   const listIssueTasks = Effect.fn("IssueAutomationRepository.listIssueTasks")(
-    function* (connectorId: IssueAutomationConnectorId, issueKey: string) {
+    function* (
+      connectorId: IssueAutomationConnectorId,
+      issueKey: string,
+      scopeId: string,
+      instanceKey: string,
+    ) {
       const rows = yield* sql<TaskRow>`
       SELECT * FROM issue_automation_tasks WHERE connector_id = ${connectorId} AND issue_key = ${issueKey}
+        AND scope_id = ${scopeId} AND json_extract(execution_json,'$.instanceKey') = ${instanceKey}
       ORDER BY created_at DESC, rowid DESC
     `;
       return yield* Effect.forEach(rows, rowToTask);
@@ -746,6 +783,7 @@ const make = Effect.gen(function* () {
     listTasks,
     getTask,
     listIssueTasks,
+    latestTasksForIssues,
     upsertTask,
     appendTaskStep,
   });

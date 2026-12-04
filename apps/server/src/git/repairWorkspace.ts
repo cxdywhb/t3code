@@ -277,6 +277,11 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
     const repair =
       (yield* prepareWorkspaceRepair(cwd, source, branch, conflict.start, message, false)) ??
       conflict.start;
+    if (
+      (yield* read(source, ["rev-parse", `${repair}^{tree}`])) ===
+      (yield* read(source, ["rev-parse", `${conflict.head}^{tree}`]))
+    )
+      return yield* failure(source, "冲突处理丢弃了全部修复，请人工复核。");
     const changed = yield* run(source, [
       "diff",
       "--no-renames",

@@ -1521,10 +1521,15 @@ it.effect.each([
         ),
       );
       let notifications = 0;
+      let resumptions = 0;
       const options = {
         projectId,
         threadId,
         timeoutMs: 25 * minute,
+        onUserInputResumed: () =>
+          Effect.sync(() => {
+            resumptions++;
+          }),
         onUserInputPending: () =>
           Effect.sync(() => {
             notifications++;
@@ -1595,6 +1600,7 @@ it.effect.each([
       if (answerStatus === "running") expect(task.pollUnsafe()).toBeUndefined();
       yield* TestClock.adjust("1 minute");
       expect(task.pollUnsafe()).toBeDefined();
+      expect(resumptions).toBe(1);
       expect(yield* Fiber.join(task)).toMatchObject({
         timedOut: answerStatus === "running",
         run: { id: delivery === "new turn" ? answerId : runId },

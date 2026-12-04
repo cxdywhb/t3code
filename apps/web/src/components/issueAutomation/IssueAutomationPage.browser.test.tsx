@@ -579,6 +579,19 @@ it("groups run history and filters by status and project", async () => {
   await expect.element(page.getByRole("button", { name: "View logs" })).toBeVisible();
 });
 
+it("binds a run inspector status change to the selected task", async () => {
+  await using stack = new AsyncDisposableStack();
+  const { connectorId, writeBack } = await mountWorkbench(stack);
+  await page.getByRole("button", { name: /^Runs/ }).click();
+  await page.getByRole("button", { name: "View diagnosis" }).click();
+  await page.getByRole("button", { name: "Update ZenTao issue status" }).click();
+  await page.getByRole("menuitem", { name: "Confirm bug" }).click();
+  expect(writeBack).toHaveBeenCalledWith({
+    connectorId,
+    action: { kind: "confirm", issueKey: "312", taskId: "attempt-2" },
+  });
+});
+
 it("confirms and syncs a repair from its diagnosis report", async () => {
   await using stack = new AsyncDisposableStack();
   const { connectorId, publish, repair, confirm, writeBack } = await mountWorkbench(stack);

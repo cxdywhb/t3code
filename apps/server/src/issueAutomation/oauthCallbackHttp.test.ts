@@ -151,7 +151,11 @@ it.effect("returns through the HTTP callback and saves the connection only once"
       expect((yield* service.getState).connectors).toEqual([connector]);
 
       const repository = yield* IssueAutomationRepository.IssueAutomationRepository;
-      const legacy = { ...connector, status: "disconnected" as const, mcpUrl: null };
+      const legacy = {
+        ...(yield* repository.getConnector(connector.id))!,
+        status: "disconnected" as const,
+        mcpUrl: null,
+      };
       yield* repository.upsertConnector(legacy);
       const rule = yield* service.saveProfile({
         connectorId: connector.id,
@@ -227,9 +231,11 @@ it.effect("returns through the HTTP callback and saves the connection only once"
       expect((yield* Effect.flip(service.triggerPoll({ profileId: rule.id }))).operation).toBe(
         "triggerPoll",
       );
+      const bindingVersion = (yield* service.getState).connectors[0]!.bindingVersion!;
       const second = yield* service.saveProfile({
         ...rule,
         id: undefined,
+        bindingVersion,
         enabled: true,
         scopeId: "6",
       });
@@ -256,7 +262,7 @@ it.effect("returns through the HTTP callback and saves the connection only once"
       expect(
         (yield* Effect.flip(service.scanProfileIssues({ profileId: rule.id }))).operation,
       ).toBe("checkProductAccess");
-      const rebound = yield* service.saveProfile({ ...second, scopeId: scope.id });
+      const rebound = yield* service.saveProfile({ ...second, bindingVersion, scopeId: scope.id });
       expect(rebound).toMatchObject({ enabled: true, scopeName: "Renamed App" });
       expect(yield* service.scanProfileIssues({ profileId: second.id })).toMatchObject({
         issues: [],

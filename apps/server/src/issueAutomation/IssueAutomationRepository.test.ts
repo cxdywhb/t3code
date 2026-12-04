@@ -26,10 +26,21 @@ it.effect("aggregates the original attempt beyond the 1,000-row snapshot", () =>
       completed: 0,
     });
     expect(yield* repo.firstPass({ scopeId: "8" })).toEqual({ total: 0, completed: 0 });
+    yield* sql`UPDATE issue_automation_tasks SET execution_json = json_object('instanceKey',
+      CASE WHEN task_id='00000' THEN 'A' ELSE 'B' END, 'autoWriteComment', json('false'),
+      'reviewRequired', json('false'), 'requiresWorkspaceSync', json('false'))`;
+    const firstB = (yield* repo.listTasks(1002)).find((task) => task.id === "00001");
+    expect(firstB).toBeDefined();
+    expect(firstB?.isRepeatAttempt).toBeUndefined();
+    expect(yield* repo.firstPass({ scopeId: "7" })).toEqual({ total: 2, completed: 1 });
+    expect(yield* repo.firstPass({ scopeId: "7", instanceKey: "B" })).toEqual({
+      total: 1,
+      completed: 0,
+    });
     const plan = yield* sql<{
       detail: string;
     }>`EXPLAIN QUERY PLAN SELECT 1 FROM issue_automation_tasks
-      WHERE connector_id='tracker' AND scope_id='7' AND issue_key='4' AND (created_at,task_id)<('2026-12-01','00300')`;
+      WHERE connector_id='tracker' AND scope_id='7' AND issue_key='4' AND json_extract(execution_json,'$.instanceKey')='B' AND (created_at,task_id)<('2026-12-01','00300')`;
     expect(plan.some((row) => row.detail.includes("idx_automation_first_attempt"))).toBe(true);
     const waitingPlan = yield* sql<{
       detail: string;

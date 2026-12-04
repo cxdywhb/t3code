@@ -94,6 +94,8 @@ export type IssueAutomationWriteKind = typeof IssueAutomationWriteKind.Type;
 
 /** Persisted platform connection metadata. OAuth credentials are stored separately on the server. */
 export const IssueAutomationConnector = Schema.Struct({
+  bindingVersion: Schema.optionalKey(NonNegativeInt),
+  instanceKey: Schema.optionalKey(Schema.String),
   id: IssueAutomationConnectorId,
   platform: IssueAutomationPlatformKind,
   name: TrimmedNonEmptyString,
@@ -343,6 +345,7 @@ export const IssueAutomationRemoteIssueDetail = Schema.Struct({
 export type IssueAutomationRemoteIssueDetail = typeof IssueAutomationRemoteIssueDetail.Type;
 
 export const IssueAutomationFirstPassInput = Schema.Struct({
+  instanceKey: Schema.optionalKey(Schema.String),
   connectorId: Schema.optionalKey(IssueAutomationConnectorId),
   scopeId: Schema.optionalKey(Schema.String),
   since: Schema.optionalKey(IsoDateTime),
@@ -419,6 +422,7 @@ export const IssueAutomationPauseStagesInput = Schema.Struct({
 });
 
 export const IssueAutomationListRemoteIssuesInput = Schema.Struct({
+  instanceKey: Schema.optionalKey(Schema.String),
   ...IssueAutomationPauseStagesInput.fields,
   connectorId: IssueAutomationConnectorId,
   scopeId: TrimmedNonEmptyString,
@@ -454,6 +458,8 @@ export type IssueAutomationScanProfileIssuesResult =
   typeof IssueAutomationScanProfileIssuesResult.Type;
 
 export const IssueAutomationGetRemoteIssueDetailInput = Schema.Struct({
+  taskId: Schema.optionalKey(IssueAutomationTaskId),
+  instanceKey: Schema.optionalKey(Schema.String),
   ...IssueAutomationPauseStagesInput.fields,
   connectorId: IssueAutomationConnectorId,
   scopeId: TrimmedNonEmptyString,
@@ -463,6 +469,7 @@ export type IssueAutomationGetRemoteIssueDetailInput =
   typeof IssueAutomationGetRemoteIssueDetailInput.Type;
 
 export const IssueAutomationSaveProfileInput = Schema.Struct({
+  bindingVersion: Schema.optionalKey(NonNegativeInt),
   id: Schema.optional(IssueAutomationProfileId),
   connectorId: IssueAutomationConnectorId,
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
@@ -609,6 +616,7 @@ export const IssueAutomationWriteBackAction = Schema.Union([
 export type IssueAutomationWriteBackAction = typeof IssueAutomationWriteBackAction.Type;
 
 export const IssueAutomationWriteBackInput = Schema.Struct({
+  instanceKey: Schema.optionalKey(Schema.String),
   connectorId: IssueAutomationConnectorId,
   action: Schema.Union([IssueAutomationWriteBackAction, IssueAutomationSyncRepairAction]),
 });

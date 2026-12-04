@@ -131,7 +131,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       assert.equal((yield* sync("main", true)).status, "committed");
       yield* git(["switch", "-c", "diverged", base]);
       yield* fs.writeFileString(`${cwd}/file`, "other commit\n");
-      yield* git(["commit", "--only", "-m", "other", "--", "file"]);
+      yield* git(["restore", `--source=${repair}`, "--staged", "--worktree", "--", "new.bin"]);
+      yield* git(["commit", "--only", "-m", "other", "--", "file", "new.bin"]);
       const outcome = yield* sync("diverged");
       assert.equal(outcome.status, "pending");
       if (!("conflict" in outcome) || !outcome.conflict) return assert.fail("expected conflict");
@@ -144,6 +145,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       const finish = () =>
         workflow.finishRepairResolution(cwd, resolver, "fix/resolve", conflict, "resolve");
       assert.equal((yield* Effect.result(finish()))._tag, "Failure");
+      yield* fs.writeFileString(`${resolver}/file`, "other commit\n");
+      const dropped = yield* Effect.flip(finish());
+      assert.include(dropped.detail, "丢弃了全部修复");
+      assert.equal(yield* git(["rev-parse", "HEAD"]), conflict.head);
       yield* fs.writeFileString(`${resolver}/file`, "other commit and repair\n");
       const combined = yield* finish();
       const ready = {

@@ -205,6 +205,7 @@ export interface ThreadManagementWaitInput {
    */
   readonly untilOutput?: boolean;
   /** Use a run-scoped inactivity timeout and pause it while waiting for user input. */
+  readonly onUserInputResumed?: () => Effect.Effect<void>;
   readonly onUserInputPending?: () => Effect.Effect<void>;
 }
 
@@ -631,7 +632,10 @@ export function userInputProgress(
     runtimeRequests.filter((request) => request.kind === "user_input"),
     (request) => requestRuns.get(request.id),
   );
-  const restarts = Map.groupBy(runs, (run) => run.restartContinuationOfRunId);
+  const continuations = Map.groupBy(
+    runs,
+    (run) => run.restartContinuationOfRunId ?? run.manualContinuationOfRunId,
+  );
   const deliveries = Map.groupBy(
     messages.filter((m) => m.delegatedCompletion),
     (m) => m.delegatedCompletion?.parentRunId,
@@ -641,9 +645,10 @@ export function userInputProgress(
   let awaitingDispatch = false;
   // Set iteration follows newly discovered runs, including questions asked after an earlier answer.
   for (const id of runIds) {
-    for (const run of restarts.get(id) ?? []) runIds.add(run.id);
+    for (const run of continuations.get(id) ?? []) runIds.add(run.id);
     for (const message of deliveries.get(id) ?? []) {
-      if (message.runId) runIds.add(message.runId);
+      const delivery = answerRuns.get(message.id);
+      if (delivery && knownRuns.has(delivery)) runIds.add(delivery);
     }
     for (const request of questionsByRun.get(id) ?? []) {
       questions.push(request);
@@ -1340,10 +1345,12 @@ const make = Effect.gen(function* () {
         );
         const current = yield* evaluate(records.runs, progress.run.id);
         const pending = progress.questions.some((request) => request.status === "pending");
+        if (wasPending && !pending && !progress.awaitingDispatch && input.onUserInputResumed)
+          yield* input.onUserInputResumed();
         if (!pending && !progress.awaitingDispatch && current.settled)
           return settledResult(current);
         if (pending && !wasPending) yield* input.onUserInputPending();
-        wasPending = pending;
+        wasPending = pending || (wasPending && progress.awaitingDispatch);
 
         const wake = changes(
           sequence,

@@ -54,6 +54,41 @@ it("groups repeated attempts by connector and bug, with the newest attempt first
   ]);
 });
 
+it("counts same-number issues separately across instances, products and legacy history", () => {
+  const first = makeTask({ id: "A", stage: "failed" });
+  const execution = {
+    instanceKey: "A",
+    requiresWorkspaceSync: false,
+    autoWriteComment: false,
+    reviewRequired: false,
+  };
+  const tasks = [
+    { ...first, execution },
+    { ...makeTask({ id: "B" }), execution: { ...execution, instanceKey: "B" } },
+  ];
+  const options = {
+    tasks,
+    nowMs: Date.parse(first.createdAt),
+    range: "all" as const,
+    currentConnectorId: first.connectorId,
+    currentScopeId: first.scopeId,
+    projectTitleById: new Map(),
+  };
+  expect(computeIssueAutomationAnalytics({ ...options, scopeMode: "all" })).toMatchObject({
+    firstPassCompleted: 1,
+    firstPassTotal: 2,
+  });
+  expect(
+    computeIssueAutomationAnalytics({ ...options, scopeMode: "current", currentInstanceKey: "B" }),
+  ).toMatchObject({
+    firstPassCompleted: 1,
+    firstPassTotal: 1,
+  });
+  expect(
+    groupIssueAutomationTasks([...tasks, first, { ...first, execution, scopeId: "other" }]),
+  ).toHaveLength(4);
+});
+
 function makeTask(
   overrides: Omit<Partial<IssueAutomationTask>, "id"> & { id: string },
 ): IssueAutomationTask {

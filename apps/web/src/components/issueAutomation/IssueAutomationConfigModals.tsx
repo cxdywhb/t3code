@@ -1006,6 +1006,9 @@ export function ProfileModal({
   const [connectorId, setConnectorId] = useState<string>(firstConnector?.id ?? "");
   const activeConnector = connectors.find((c) => c.id === connectorId) ?? firstConnector;
 
+  const [bindingVersions] = useState(
+    () => new Map(connectors.map((connector) => [connector.id, connector.bindingVersion ?? 0])),
+  );
   const activeSortedScopes = activeConnector ? sortScopesByIdDesc(activeConnector.scopes) : [];
   const initialScope = initial?.requiresRebind
     ? ""
@@ -1022,14 +1025,17 @@ export function ProfileModal({
       : (initial?.repositories.primaryProjectId ?? projects[0]?.id ?? ""),
   );
   const primaryProject = projects.find((project) => project.id === primaryProjectId);
-  const [linkedProjectIds, setLinkedProjectIds] = useState<ReadonlyArray<ProjectId>>(
-    () =>
-      initial?.repositories.linkedProjectIds.filter(
-        (id) => id !== initial.repositories.primaryProjectId,
-      ) ?? [],
+  const [linkedProjectIds, setLinkedProjectIds] = useState<ReadonlyArray<ProjectId>>(() =>
+    initial?.requiresRebind
+      ? []
+      : (initial?.repositories.linkedProjectIds.filter(
+          (id) => id !== initial.repositories.primaryProjectId,
+        ) ?? []),
   );
   const [moduleMappings, setModuleMappings] = useState(() =>
-    (initial?.repositories.moduleMappings ?? []).map((mapping, key) => ({ ...mapping, key })),
+    (initial?.requiresRebind ? [] : (initial?.repositories.moduleMappings ?? [])).map(
+      (mapping, key) => ({ ...mapping, key }),
+    ),
   );
   const nextMappingKey = useRef(moduleMappings.length);
 
@@ -1244,6 +1250,7 @@ export function ProfileModal({
       input: {
         ...(initial ? { id: initial.id } : {}),
         connectorId: activeConnector.id,
+        bindingVersion: bindingVersions.get(activeConnector.id) ?? 0,
         name: name.trim() || `${scopeName} 自动诊断规则`,
         enabled,
         scopeId,
@@ -1352,6 +1359,9 @@ export function ProfileModal({
                     onValueChange={(next) => {
                       if (!next || next === connectorId) return;
                       setConnectorId(next);
+                      setLinkedProjectIds([]);
+                      setModuleMappings([]);
+                      setPrimaryProjectId("");
                       const nextConn = connectors.find((c) => c.id === next);
                       const nextSorted = nextConn ? sortScopesByIdDesc(nextConn.scopes) : [];
                       selectProduct(nextSorted[0]);

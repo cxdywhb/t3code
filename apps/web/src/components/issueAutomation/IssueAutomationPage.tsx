@@ -119,6 +119,7 @@ import {
   groupIssueAutomationTasks,
   isStageRunning,
   IssueAutomationWorkbenchPrefsSchema,
+  issueTaskKey,
   makeScopePrefKey,
   resolvePersistedModelSelection,
   resolvePersistedTarget,
@@ -292,7 +293,13 @@ export function IssueAutomationPage() {
             filter: {
               ...(cutoff === null ? {} : { since: new Date(cutoff).toISOString() }),
               ...(analyticsScopeMode === "current" && activeConnector && effectiveScopeId
-                ? { connectorId: activeConnector.id, scopeId: effectiveScopeId }
+                ? {
+                    connectorId: activeConnector.id,
+                    scopeId: effectiveScopeId,
+                    ...(activeConnector.instanceKey
+                      ? { instanceKey: activeConnector.instanceKey }
+                      : {}),
+                  }
                 : {}),
             },
             revision: snapshot.tasks[0]?.updatedAt ?? "",
@@ -309,6 +316,7 @@ export function IssueAutomationPage() {
         nowMs,
         range: analyticsRange,
         scopeMode: analyticsScopeMode,
+        currentInstanceKey: activeConnector?.instanceKey,
         currentConnectorId: activeConnector?.id ?? null,
         currentScopeId: effectiveScopeId,
         projectTitleById,
@@ -324,11 +332,16 @@ export function IssueAutomationPage() {
   >();
   for (const group of taskGroups) {
     const { latest } = group;
-    const key = makeScopePrefKey(latest.connectorId, latest.scopeId);
+    const key = JSON.stringify([latest.connectorId, latest.execution?.instanceKey, latest.scopeId]);
     let project = runProjects.get(key);
     if (!project) {
       const connector = snapshot.connectors.find((item) => item.id === latest.connectorId);
-      const scopeName = latest.scopeName || latest.scopeId;
+      const instance = latest.execution?.instanceKey;
+      const historicalInstance =
+        instance && connector?.instanceKey && connector.instanceKey !== instance;
+      const scopeName = historicalInstance
+        ? `${latest.scopeName || latest.scopeId} · ${URL.canParse(latest.issueUrl) ? new URL(latest.issueUrl).host : latest.connectorId} (${instance.slice(0, 8)})`
+        : latest.scopeName || latest.scopeId;
       const name =
         snapshot.connectors.length > 1
           ? `${scopeName} · ${connector?.name ?? latest.connectorId} #${latest.scopeId}`
@@ -366,10 +379,14 @@ export function IssueAutomationPage() {
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [editingProfile, setEditingProfile] = useState<IssueAutomationProfile | null>(null);
 
-  const scopePrefKey = makeScopePrefKey(activeConnector?.id, effectiveScopeId);
+  const scopePrefKey =
+    (activeConnector?.bindingVersion ?? 0) > 0
+      ? JSON.stringify([activeConnector?.id, activeConnector?.instanceKey, effectiveScopeId])
+      : makeScopePrefKey(activeConnector?.id, effectiveScopeId);
   const issueSelectionScope = JSON.stringify([
     environmentId,
     activeConnector?.id,
+    activeConnector?.instanceKey,
     effectiveScopeId,
   ]);
   const checkedIssueKeys = checkedIssues?.scope === issueSelectionScope ? checkedIssues.keys : [];
@@ -430,6 +447,7 @@ export function IssueAutomationPage() {
 
   const clearIssueSelection = () => {
     setSelectedIssueKey(null);
+    setSelectedTaskId(null);
     setCheckedIssueKeys([]);
     setPage(1);
   };
@@ -547,6 +565,7 @@ export function IssueAutomationPage() {
             environmentId,
             input: {
               connectorId: activeConnector.id,
+              ...(activeConnector.instanceKey ? { instanceKey: activeConnector.instanceKey } : {}),
               scopeId: effectiveScopeId,
               browseType,
               ...(keyword.trim() ? { keyword: keyword.trim() } : {}),
@@ -557,18 +576,15 @@ export function IssueAutomationPage() {
       : null,
   );
 
+  const selectedIssueSummary =
+    remoteIssuesQuery.data?.issues.find((issue) => issue.key === selectedIssueKey) ?? null;
   const activeTask: IssueAutomationTask | null =
     selectedTaskId !== null
       ? (snapshot.tasks.find((t) => t.id === selectedTaskId) ?? null)
-      : selectedIssueKey !== null
-        ? (taskGroups.find(
-            ({ latest }) =>
-              latest.issueKey === selectedIssueKey && latest.connectorId === activeConnector?.id,
-          )?.latest ?? null)
-        : null;
-  const inspectingRun = inspectorTab === "trace" && activeTask !== null;
-  const detailConnectorId = inspectingRun ? activeTask.connectorId : activeConnector?.id;
-  const detailScopeId = inspectingRun ? activeTask.scopeId : effectiveScopeId;
+      : (snapshot.tasks.find((task) => task.id === selectedIssueSummary?.latestTaskId) ?? null);
+  const inspectingRun = selectedTaskId !== null;
+  const detailConnectorId = inspectingRun ? activeTask?.connectorId : activeConnector?.id;
+  const detailScopeId = inspectingRun ? (activeTask?.scopeId ?? "") : effectiveScopeId;
   const remoteDetailQuery = useEnvironmentQuery(
     environmentId !== null &&
       detailConnectorId !== undefined &&
@@ -578,6 +594,10 @@ export function IssueAutomationPage() {
       ? issueAutomationEnvironment.remoteIssueDetail({
           environmentId,
           input: {
+            ...(inspectingRun && activeTask ? { taskId: activeTask.id } : {}),
+            ...(!inspectingRun && activeConnector?.instanceKey
+              ? { instanceKey: activeConnector.instanceKey }
+              : {}),
             connectorId: detailConnectorId,
             scopeId: detailScopeId,
             issueKey: selectedIssueKey,
@@ -630,16 +650,12 @@ export function IssueAutomationPage() {
     }
     setPage(next);
   };
-  const selectedIssueSummary =
-    selectedIssueKey !== null ? (issues.find((i) => i.key === selectedIssueKey) ?? null) : null;
+
   const selectedDetail = remoteDetailQuery.data;
 
   const latestTask =
     activeTask &&
-    taskGroups.find(
-      ({ latest }) =>
-        latest.connectorId === activeTask.connectorId && latest.issueKey === activeTask.issueKey,
-    )?.latest;
+    taskGroups.find(({ latest }) => issueTaskKey(latest) === issueTaskKey(activeTask))?.latest;
   const canRetryRepair =
     activeTask?.repairOfTaskId !== undefined &&
     (activeTask.stage === "cancelled" || activeTask.stage === "failed");
@@ -667,9 +683,9 @@ export function IssueAutomationPage() {
     });
   };
 
-  const selectIssue = (issueKey: string, linkedTaskId: IssueAutomationTask["id"] | null) => {
+  const selectIssue = (issueKey: string) => {
     setSelectedIssueKey(issueKey);
-    setSelectedTaskId(linkedTaskId ?? null);
+    setSelectedTaskId(null);
     setInspectorTab("detail");
     setInspectorOpen(true);
   };
@@ -899,7 +915,10 @@ export function IssueAutomationPage() {
       environmentId,
       input: {
         connectorId: detailConnectorId,
-        action,
+        ...(!inspectingRun && activeConnector?.instanceKey
+          ? { instanceKey: activeConnector.instanceKey }
+          : {}),
+        action: inspectingRun && activeTask ? { ...action, taskId: activeTask.id } : action,
       },
     });
     setWritingBack(false);
@@ -981,14 +1000,17 @@ export function IssueAutomationPage() {
       <IssueAutomationInspectorContent
         environmentId={environmentId}
         connector={activeConnector}
-        issueSummary={selectedIssueSummary}
+        issueSummary={inspectingRun ? null : selectedIssueSummary}
         issueDetail={selectedDetail}
         detailLoading={remoteDetailQuery.isPending}
         detailError={remoteDetailQuery.error}
         onRefreshDetail={remoteDetailQuery.refresh}
         activeTask={activeTask}
         inspectorTab={inspectorTab}
-        onInspectorTabChange={setInspectorTab}
+        onInspectorTabChange={(tab) => {
+          if (tab === "trace" && activeTask) setSelectedTaskId(activeTask.id);
+          setInspectorTab(tab);
+        }}
         projects={envProjects}
         matchedProfile={matchedScopeProfile}
         adhocProjectId={resolvedProjectId}
@@ -1488,7 +1510,7 @@ export function IssueAutomationPage() {
                           <button
                             type="button"
                             aria-current={selected ? "true" : undefined}
-                            onClick={() => selectIssue(issue.key, issue.latestTaskId)}
+                            onClick={() => selectIssue(issue.key)}
                             className={cn(PULL_REQUEST_ROW_CLASS, "min-w-0 flex-1 py-1.5")}
                           >
                             <RemoteIssueStatusGlyph

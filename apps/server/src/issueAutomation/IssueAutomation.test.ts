@@ -7,6 +7,7 @@ import {
   CheckpointScopeId,
   EventId,
   IssueAutomationPlatformKind,
+  GitCommandError,
   IssueAutomationConnectorId,
   MessageId,
   NodeId,
@@ -188,6 +189,10 @@ describe("MultiRepoRouter", () => {
 it.effect("handles diagnosis retries, repair review and write-back, and Feishu notifications", () =>
   Effect.gen(function* () {
     const quietRuns = new Map<ThreadId, OrchestrationV2Run>();
+    const pendingInputs = new Set<RunId>();
+    const threeQuestions = yield* Deferred.make<void>();
+    const answerQuestions = yield* Deferred.make<void>();
+    const otherRuleStarted = yield* Deferred.make<void>();
     const quietTracking = new Set<RunId>();
     const threeStarted = yield* Deferred.make<void>();
     const fourthStarted = yield* Deferred.make<void>();
@@ -195,6 +200,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     const resolverWaiting = yield* Deferred.make<void>();
     const releaseResolver = yield* Deferred.make<void>();
     let holdResolver = false;
+    let discardRepair = false;
     const pollStarted = yield* Deferred.make<void>();
     const finishPoll = yield* Deferred.make<void>();
     const cancellableTaskStarted = yield* Deferred.make<void>();
@@ -567,6 +573,15 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
             branch: resolutionBranch,
             conflict: { head: "main-head" },
           });
+          if (discardRepair)
+            return Effect.fail(
+              new GitCommandError({
+                operation: "repairWorkspace",
+                cwd: source,
+                command: "git",
+                detail: "冲突处理丢弃了全部修复，请人工复核。",
+              }),
+            );
           return Effect.succeed("resolved");
         },
         containsWorkspaceRepair: () => Effect.succeed(true),
@@ -750,10 +765,29 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
               });
             }
             if (failedModelRun && input.runId === failedModelRun.id)
-              return { threadId, run: failedModelRun, timedOut: false };
+              return {
+                threadId,
+                run: failedModelRun,
+                resultRun: makeRun(
+                  RunId.make("unrelated"),
+                  MessageId.make("unrelated"),
+                  "completed",
+                ),
+                timedOut: false,
+              };
             if (input.runId === timeoutRunId) return { threadId, run: null, timedOut: true };
             const quiet = quietRuns.get(input.threadId);
             if (quiet) {
+              if (quiet.id.startsWith("#quiet-ask-")) {
+                yield* input.onUserInputPending!();
+                pendingInputs.add(quiet.id);
+                if (pendingInputs.size === 3) yield* Deferred.succeed(threeQuestions, undefined);
+                yield* Deferred.await(answerQuestions);
+                yield* input.onUserInputResumed!();
+                return { threadId: input.threadId, run: quiet, timedOut: false };
+              }
+              if (quiet.id === "#quiet-fourth")
+                yield* Deferred.succeed(otherRuleStarted, undefined);
               if (quietTracking.size < 3 && !quietTracking.has(quiet.id)) {
                 yield* Deferred.await(threeStarted);
                 quietTracking.add(quiet.id);
@@ -995,7 +1029,12 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       });
       detail = { ...detail, updatedAt: "2026-11-25T00:00:00.000Z" };
       expect((yield* pollAgain).enqueuedCount).toBe(1);
-      const [updatedTask] = yield* repository.listIssueTasks(connector.id, detail.key);
+      const [updatedTask] = yield* repository.listIssueTasks(
+        connector.id,
+        detail.key,
+        scope.id,
+        afterPoll.tasks[0]!.execution!.instanceKey,
+      );
       yield* whenSettled(updatedTask!.id);
       expect(startedTitles.at(-1)).toBe(`[自动修复] ${detail.displayKey} ${detail.title}`);
 
@@ -1652,6 +1691,108 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       expect((yield* repository.getTask(IssueAutomationTaskId.make("conflict-A")))?.stage).toBe(
         "needs_human",
       );
+
+      discardRepair = true;
+      yield* preparePending("discarded", true, project.id);
+      const discardedId = IssueAutomationTaskId.make("discarded");
+      const pending = (yield* repository.getTask(discardedId))!;
+      yield* repository.upsertTask({
+        ...pending,
+        workspaceSync: { ...pending.workspaceSync!, resolveAfterCommit: true },
+      });
+      const writesBeforeDiscard = writeBacks.length;
+      expect(
+        (yield* Effect.result(
+          service.confirmRepair({ taskId: discardedId, workspaceBranch: "main" }),
+        ))._tag,
+      ).toBe("Failure");
+      expect(yield* repository.getTask(discardedId)).toMatchObject({
+        stage: "needs_human",
+        workspaceSync: { base: "base", repair: "repair", status: "pending" },
+      });
+      expect(writeBacks).toHaveLength(writesBeforeDiscard);
+
+      const waitingRule = yield* service.saveProfile({
+        ...input,
+        filter: { ...input.filter, maxConcurrency: 3 },
+        policy: { ...input.policy, autoWriteComment: false },
+        feishuNotification: { enabled: true, webhook: Redacted.make(webhook) },
+      });
+      const dispatch = (profileId: typeof waitingRule.id, issueKeys: string[]) =>
+        service.analyzeIssues({
+          connectorId: connector.id,
+          scopeId: scope.id,
+          scopeName: scope.name,
+          profileId,
+          issueKeys,
+        });
+      const waiting = yield* dispatch(waitingRule.id, [
+        "quiet-ask-1",
+        "quiet-ask-2",
+        "quiet-ask-3",
+      ]);
+      yield* Deferred.await(threeQuestions);
+      yield* dispatch(quietRule.id, ["quiet-fourth"]);
+      yield* Deferred.await(otherRuleStarted);
+
+      const instanceB = { ...connector, baseUrl: "https://b.example.test" };
+      yield* repository.upsertConnector(instanceB, true);
+      const saveB = { ...input, id: waitingRule.id, enabled: false };
+      for (const stale of [saveB, { ...saveB, bindingVersion: 0 }])
+        expect((yield* Effect.result(service.saveProfile(stale)))._tag).toBe("Failure");
+      expect((yield* repository.getProfile(waitingRule.id))?.requiresRebind).toBe(true);
+      const bindingVersion = (yield* service.getState).connectors[0]!.bindingVersion!;
+      expect(
+        (yield* Effect.result(
+          service.saveProfile({
+            ...saveB,
+            bindingVersion,
+            repositories: {
+              ...input.repositories,
+              moduleMappings: [{ pattern: "old", projectId: ProjectId.make("removed") }],
+            },
+          }),
+        ))._tag,
+      ).toBe("Failure");
+      const webhookB = webhook + "-instance-b";
+      yield* service.saveProfile({
+        ...saveB,
+        bindingVersion,
+        feishuNotification: {
+          enabled: true,
+          webhook: Redacted.make(webhookB),
+        },
+      });
+      const selected = waiting.tasks[0]!;
+      const remote = { connectorId: connector.id, scopeId: scope.id, issueKey: selected.issueKey };
+      expect((yield* service.getRemoteIssueDetail(remote)).latestTaskId).toBeNull();
+      expect(
+        (yield* Effect.result(service.getRemoteIssueDetail({ ...remote, taskId: selected.id })))
+          ._tag,
+      ).toBe("Failure");
+      const writesBefore = writeBacks.length;
+      for (const taskId of [selected.id, undefined])
+        expect(
+          (yield* Effect.result(
+            service.writeBack({
+              connectorId: connector.id,
+              action: {
+                kind: "resolve",
+                issueKey: selected.issueKey,
+                resolution: "fixed",
+                resolvedBuild: "trunk",
+                ...(taskId ? { taskId } : {}),
+              },
+            }),
+          ))._tag,
+        ).toBe("Failure");
+      expect(writeBacks).toHaveLength(writesBefore);
+      yield* Deferred.succeed(answerQuestions, undefined);
+      yield* whenSettled(selected.id);
+      expect(outbound.filter((post) => post.url === webhookB)).toHaveLength(0);
+      const currentTask = (yield* dispatch(waitingRule.id, ["quiet-current"])).tasks[0]!;
+      yield* whenSettled(currentTask.id);
+      expect(outbound.some((post) => post.url === webhookB)).toBe(true);
     }).pipe(Effect.provide(IssueAutomationService.layer.pipe(Layer.provideMerge(dependencies))));
   }),
 );
