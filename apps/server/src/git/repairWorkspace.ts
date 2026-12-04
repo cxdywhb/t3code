@@ -243,29 +243,29 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
             ...pending("修复涉及的文件有未提交的编辑，已保留。文件空闲后将自动重试同步。"),
             waitingOn,
           };
-        // A single-parent commit includes only the repair. Git fast-forwards the checkout and
-        // index together, preserving unrelated staged edits and rejecting obstructing local files.
         const commit = yield* read(root, ["commit-tree", tree, "-p", head, "-m", message]);
-        if (!(yield* branchMatches()) || (yield* resolveRepairBase(root, "HEAD")) !== head)
-          return pending("当前工作区的分支或提交已改变，请核对后确认同步。");
-        const applied = yield* run(
-          root,
-          [
-            "merge",
-            "--no-squash",
-            "--commit",
-            "--ff-only",
-            "--no-autostash",
-            "--no-overwrite-ignore",
-            "--no-edit",
-            commit,
-          ],
-          true,
+        const applied = yield* Effect.result(
+          git.refreshCheckedOutBranch({
+            cwd: root,
+            branch: sync.branch,
+            targetCommit: commit,
+            fastForwardMergeFrom: head,
+          }),
         );
-        if (applied.exitCode !== 0) {
+        if (applied._tag === "Failure" || !applied.success.onTarget) {
+          if (!(yield* branchMatches()))
+            return pending(`请切回任务开始时的分支 ${sync.branch}，再确认同步。`);
+          const current = yield* resolveRepairBase(root, branchRef);
+          if (current !== head)
+            return {
+              ...pending("目标分支已改变，请核对后重新确认同步。"),
+              requiresConfirmation: true,
+              confirmationHead: current,
+            };
           if (yield* repairPathsBusy(root, head, tree))
             return { ...pending("同步期间检测到新的编辑，文件空闲后将自动重试。"), waitingOn };
-          return pending(`Git 同步失败，可重试。${applied.stderr.trim().slice(-400)}`);
+          const detail = applied._tag === "Failure" ? applied.failure.detail : "";
+          return pending(`Git 同步失败，可重试。${detail.slice(-400)}`);
         }
         return {
           status: "committed" as const,

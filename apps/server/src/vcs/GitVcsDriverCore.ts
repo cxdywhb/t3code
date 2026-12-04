@@ -7549,13 +7549,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return { headCommit, moved: false, onTarget };
       }
 
-      const worktreeChanges = yield* runGitStdout(
-        "GitVcsDriver.refreshCheckedOutBranch.status",
-        input.cwd,
-        ["status", "--porcelain"],
-      );
-      if (worktreeChanges.trim().length > 0) {
-        return { headCommit, moved: false, onTarget: false };
+      const mergeFrom = input.fastForwardMergeFrom;
+      if (mergeFrom !== undefined) {
+        if (headCommit !== mergeFrom) return { headCommit, moved: false, onTarget: false };
+      } else {
+        const worktreeChanges = yield* runGitStdout(
+          "GitVcsDriver.refreshCheckedOutBranch.status",
+          input.cwd,
+          ["status", "--porcelain"],
+        );
+        if (worktreeChanges.trim().length > 0) return { headCommit, moved: false, onTarget: false };
       }
 
       const isAncestor = yield* executeGit(
@@ -7565,7 +7568,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         { allowNonZeroExit: true },
       ).pipe(Effect.map((result) => result.exitCode === 0));
       // Rewritten heads require reset; allow only clean checkouts still at the pre-fetch upstream commit.
-      if (!isAncestor && headCommit !== input.resetWhenHeadCommit) {
+      if (!isAncestor && (mergeFrom !== undefined || headCommit !== input.resetWhenHeadCommit)) {
         return { headCommit, moved: false, onTarget: false };
       }
 
@@ -7625,36 +7628,119 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         }
 
         const lockedIndex = { GIT_INDEX_FILE: lockPath };
-        const checkout = (from: string, to: string) =>
-          executeGit(
-            "GitVcsDriver.refreshCheckedOutBranch.move",
-            input.cwd,
-            // A two-way merge refuses to overwrite edits racing our cleanliness check.
-            ["read-tree", "-m", "-u", from, to],
-            {
-              env: lockedIndex,
-              // Killing a slow checkout partway through strands a half-updated working tree.
-              timeoutMs: null,
-              fallbackErrorDetail: "git failed to move the checkout onto the pull request head",
-            },
+        const checkout = (from: string, to: string) => {
+          if (mergeFrom === undefined) {
+            return executeGit(
+              "GitVcsDriver.refreshCheckedOutBranch.move",
+              input.cwd,
+              ["read-tree", "-m", "-u", from, to],
+              {
+                env: lockedIndex,
+                timeoutMs: null,
+                fallbackErrorDetail: "git failed to move the checkout onto the pull request head",
+              },
+            );
+          }
+          // read-tree overwrites ignored files. A detached Git directory lets Git's protected
+          // checkout update the real files and locked index without publishing through a mutable HEAD.
+          return Effect.scoped(
+            Effect.gen(function* () {
+              const admin = path.dirname(indexPath);
+              const scratch = yield* fileSystem.makeTempDirectoryScoped({
+                directory: admin,
+                prefix: "t3-repair-merge-",
+              });
+              const locations = yield* runGitStdout(
+                "GitVcsDriver.refreshCheckedOutBranch.checkoutPaths",
+                input.cwd,
+                ["rev-parse", "--path-format=absolute", "--git-common-dir", "--shared-index-path"],
+              );
+              const [common, shared] = locations.trimEnd().split("\n");
+              yield* fileSystem.writeFileString(path.join(scratch, "commondir"), `${common}\n`);
+              yield* fileSystem.writeFileString(
+                path.join(scratch, "gitdir"),
+                `${path.join(input.cwd, ".git")}\n`,
+              );
+              yield* fileSystem.writeFileString(path.join(scratch, "HEAD"), `${from}\n`);
+              yield* fileSystem.makeDirectory(path.join(scratch, "info"));
+              for (const file of ["config.worktree", "info/sparse-checkout"]) {
+                const original = path.join(admin, file);
+                if (yield* fileSystem.exists(original)) {
+                  yield* fileSystem.copyFile(original, path.join(scratch, file));
+                }
+              }
+              // Keep split-index entries backed by the real worktree's immutable shared index.
+              if (shared) yield* fileSystem.link(shared, path.join(scratch, path.basename(shared)));
+              const args =
+                from === mergeFrom
+                  ? [
+                      "merge",
+                      "--no-squash",
+                      "--commit",
+                      "--ff-only",
+                      "--no-autostash",
+                      "--no-overwrite-ignore",
+                      "--no-edit",
+                      to,
+                    ]
+                  : ["switch", "--detach", "--no-overwrite-ignore", to];
+              return yield* executeGit(
+                "GitVcsDriver.refreshCheckedOutBranch.mergeCheckout",
+                input.cwd,
+                [
+                  "-c",
+                  `core.splitIndex=${Boolean(shared)}`,
+                  "-c",
+                  "splitIndex.maxPercentChange=100",
+                  ...args,
+                ],
+                {
+                  env: { ...lockedIndex, GIT_DIR: scratch, GIT_WORK_TREE: input.cwd },
+                  timeoutMs: null,
+                },
+              ).pipe(Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }));
+            }),
+          ).pipe(
+            Effect.mapError((cause) =>
+              cause._tag === "GitCommandError" ? cause : lockFailed(cause),
+            ),
           );
+        };
         // Uninterruptible so a cancelled refresh cannot leave the files, branch and index apart.
         yield* Effect.uninterruptible(
           Effect.gen(function* () {
             yield* checkout(headCommit, input.targetCommit);
             // Moves only the branch HEAD named under the lock, and only from the commit just checked.
+            const ref = headRef ?? "HEAD";
+            const moveRef =
+              mergeFrom === undefined
+                ? [
+                    "-m",
+                    `refresh: moving to ${input.targetCommit}`,
+                    ...(headRef === null ? ["--no-deref"] : []),
+                    ref,
+                    input.targetCommit,
+                    headCommit,
+                  ]
+                : [
+                    "-m",
+                    `merge ${input.targetCommit}: Fast-forward`,
+                    "--no-deref",
+                    "--stdin",
+                    "-z",
+                  ];
             yield* executeGit(
               "GitVcsDriver.refreshCheckedOutBranch.moveRef",
               input.cwd,
-              [
-                "update-ref",
-                "-m",
-                `refresh: moving to ${input.targetCommit}`,
-                ...(headRef === null ? ["--no-deref", "HEAD"] : [headRef]),
-                input.targetCommit,
-                headCommit,
-              ],
-              { fallbackErrorDetail: "git failed to move the branch onto the pull request head" },
+              ["update-ref", ...moveRef],
+              {
+                ...(mergeFrom === undefined
+                  ? {}
+                  : {
+                      stdin: `update ${ref}\0${input.targetCommit}\0${headCommit}\0update ORIG_HEAD\0${headCommit}\0\0`,
+                    }),
+                fallbackErrorDetail: "git failed to move the branch onto the target commit",
+              },
             ).pipe(
               Effect.tapError(() => checkout(input.targetCommit, headCommit).pipe(Effect.ignore)),
             );
@@ -7667,6 +7753,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             });
           }),
         );
+        if (mergeFrom !== undefined) {
+          // Native fast-forward merges run this notification after releasing the index lock.
+          yield* executeGit(
+            "GitVcsDriver.refreshCheckedOutBranch.postMerge",
+            input.cwd,
+            ["hook", "run", "--ignore-missing", "post-merge", "--", "0"],
+            { allowNonZeroExit: true },
+          ).pipe(Effect.ignore({ log: "Debug" }));
+        }
         return { headCommit: input.targetCommit, moved: true, onTarget: true };
       }).pipe(
         Effect.ensuring(

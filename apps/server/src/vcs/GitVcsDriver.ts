@@ -265,6 +265,8 @@ export interface GitRefreshCheckedOutBranchInput {
   branch?: string | undefined;
   /** Pre-fetch upstream commit; resetting away is safe only if HEAD stayed here. */
   resetWhenHeadCommit?: string | null | undefined;
+  /** Original tip of a fast-forward merge that carries forward unrelated local edits. */
+  fastForwardMergeFrom?: string | undefined;
 }
 
 export interface GitRefreshCheckedOutBranchResult {
