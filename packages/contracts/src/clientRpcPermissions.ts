@@ -56,6 +56,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.issueTrackersConnect]: AuthSettingsWriteScope,
   [WS_METHODS.issueTrackersBindProject]: AuthSettingsWriteScope,
   [WS_METHODS.issueAutomationStartConnectorAuth]: AuthSettingsWriteScope,
+  [WS_METHODS.feishuBaseConnection]: AuthSettingsWriteScope,
+  [WS_METHODS.feishuBaseReadForm]: AuthSettingsWriteScope,
   [WS_METHODS.issueAutomationFinishConnectorAuth]: AuthSettingsWriteScope,
   [WS_METHODS.issueAutomationDeleteConnector]: AuthSettingsWriteScope,
   [WS_METHODS.issueAutomationRefreshScopes]: AuthSettingsWriteScope,

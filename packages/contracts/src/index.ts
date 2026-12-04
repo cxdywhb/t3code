@@ -39,6 +39,7 @@ export * from "./pullRequest.ts";
 export * from "./pullRequestReviewGuide.ts";
 export * from "./issue.ts";
 export * from "./issueAutomation.ts";
+export * from "./feishuBase.ts";
 export * from "./prReview.ts";
 export * from "./orchestrationDispatch.ts";
 export * from "./orchestrationProject.ts";

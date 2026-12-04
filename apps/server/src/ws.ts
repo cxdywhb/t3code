@@ -281,6 +281,7 @@ import * as IssueService from "./issue/IssueService.ts";
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as IssueAutomationService from "./issueAutomation/IssueAutomationService.ts";
+import * as FeishuBaseConnection from "./feishuBase/FeishuBaseConnection.ts";
 import * as PrReviewService from "./prReview/PrReviewService.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
 import { listLinkedPullRequestThreads } from "./pullRequest/linkedThreads.ts";
@@ -1556,6 +1557,7 @@ export const layerWsRpc = (
       const threadIssues = yield* ThreadIssueService.ThreadIssueService;
       const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
       const issueAutomation = yield* IssueAutomationService.IssueAutomationService;
+      const feishuBase = yield* FeishuBaseConnection.FeishuBaseConnection;
       const prReview = yield* PrReviewService.PrReviewService;
       const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
       const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
@@ -2123,6 +2125,8 @@ export const layerWsRpc = (
         [WS_METHODS.issueTrackersList]: () => issueTrackers.list,
         [WS_METHODS.issueTrackersConnect]: (input) => issueTrackers.connect(input),
         [WS_METHODS.issueTrackersBindProject]: (input) => issueTrackers.bindProject(input),
+        [WS_METHODS.feishuBaseConnection]: (input) => feishuBase.update(input.action),
+        [WS_METHODS.feishuBaseReadForm]: (input) => feishuBase.readForm(input.url),
         [WS_METHODS.issueAutomationGetState]: (input) =>
           issueAutomation.getState.pipe(
             Effect.map((snapshot) =>
@@ -4084,6 +4088,7 @@ export const layer = Layer.unwrap(
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
     const issueAutomation = yield* IssueAutomationService.IssueAutomationService;
+    const feishuBase = yield* FeishuBaseConnection.FeishuBaseConnection;
     const prReview = yield* PrReviewService.PrReviewService;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
@@ -4189,7 +4194,10 @@ export const layer = Layer.unwrap(
                 Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
               ),
               Layer.provide(
-                Layer.succeed(IssueAutomationService.IssueAutomationService, issueAutomation),
+                Layer.merge(
+                  Layer.succeed(IssueAutomationService.IssueAutomationService, issueAutomation),
+                  Layer.succeed(FeishuBaseConnection.FeishuBaseConnection, feishuBase),
+                ),
               ),
               Layer.provide(Layer.succeed(PrReviewService.PrReviewService, prReview)),
               Layer.provide(OtlpEndpointCheck.layer),

@@ -28,6 +28,7 @@ import { Route as ChatPrReviewRouteImport } from './routes/_chat.pr-review'
 import { Route as ChatNewRouteImport } from './routes/_chat.new'
 import { Route as ChatIssuesRouteImport } from './routes/_chat.issues'
 import { Route as ChatIssueAutomationRouteImport } from './routes/_chat.issue-automation'
+import { Route as ChatFeishuBaseRouteImport } from './routes/_chat.feishu-base'
 import { Route as ThreadsEnvironmentIdThreadIdRouteImport } from './routes/threads.$environmentId.$threadId'
 import { Route as ChatSettingsWorktreesRouteImport } from './routes/_chat.settings.worktrees'
 import { Route as ChatSettingsVoiceRouteImport } from './routes/_chat.settings.voice'
@@ -154,6 +155,11 @@ const ChatIssuesRoute = ChatIssuesRouteImport.update({
 const ChatIssueAutomationRoute = ChatIssueAutomationRouteImport.update({
   id: '/issue-automation',
   path: '/issue-automation',
+  getParentRoute: () => ChatRoute,
+} as any)
+const ChatFeishuBaseRoute = ChatFeishuBaseRouteImport.update({
+  id: '/feishu-base',
+  path: '/feishu-base',
   getParentRoute: () => ChatRoute,
 } as any)
 const ThreadsEnvironmentIdThreadIdRoute =
@@ -334,6 +340,7 @@ export interface FileRoutesByFullPath {
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
+  '/feishu-base': typeof ChatFeishuBaseRoute
   '/issue-automation': typeof ChatIssueAutomationRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
@@ -385,6 +392,7 @@ export interface FileRoutesByTo {
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
+  '/feishu-base': typeof ChatFeishuBaseRoute
   '/issue-automation': typeof ChatIssueAutomationRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
@@ -439,6 +447,7 @@ export interface FileRoutesById {
   '/guest': typeof GuestRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
+  '/_chat/feishu-base': typeof ChatFeishuBaseRoute
   '/_chat/issue-automation': typeof ChatIssueAutomationRoute
   '/_chat/issues': typeof ChatIssuesRoute
   '/_chat/new': typeof ChatNewRoute
@@ -494,6 +503,7 @@ export interface FileRouteTypes {
     | '/guest'
     | '/pair'
     | '/welcome'
+    | '/feishu-base'
     | '/issue-automation'
     | '/issues'
     | '/new'
@@ -545,6 +555,7 @@ export interface FileRouteTypes {
     | '/guest'
     | '/pair'
     | '/welcome'
+    | '/feishu-base'
     | '/issue-automation'
     | '/issues'
     | '/new'
@@ -598,6 +609,7 @@ export interface FileRouteTypes {
     | '/guest'
     | '/pair'
     | '/welcome'
+    | '/_chat/feishu-base'
     | '/_chat/issue-automation'
     | '/_chat/issues'
     | '/_chat/new'
@@ -790,6 +802,13 @@ declare module '@tanstack/react-router' {
       path: '/issue-automation'
       fullPath: '/issue-automation'
       preLoaderRoute: typeof ChatIssueAutomationRouteImport
+      parentRoute: typeof ChatRoute
+    }
+    '/_chat/feishu-base': {
+      id: '/_chat/feishu-base'
+      path: '/feishu-base'
+      fullPath: '/feishu-base'
+      preLoaderRoute: typeof ChatFeishuBaseRouteImport
       parentRoute: typeof ChatRoute
     }
     '/threads/$environmentId/$threadId': {
@@ -1086,6 +1105,7 @@ const ChatSettingsRouteWithChildren = ChatSettingsRoute._addFileChildren(
 )
 
 interface ChatRouteChildren {
+  ChatFeishuBaseRoute: typeof ChatFeishuBaseRoute
   ChatIssueAutomationRoute: typeof ChatIssueAutomationRoute
   ChatIssuesRoute: typeof ChatIssuesRoute
   ChatNewRoute: typeof ChatNewRoute
@@ -1102,6 +1122,7 @@ interface ChatRouteChildren {
 }
 
 const ChatRouteChildren: ChatRouteChildren = {
+  ChatFeishuBaseRoute: ChatFeishuBaseRoute,
   ChatIssueAutomationRoute: ChatIssueAutomationRoute,
   ChatIssuesRoute: ChatIssuesRoute,
   ChatNewRoute: ChatNewRoute,
