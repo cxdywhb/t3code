@@ -1058,7 +1058,11 @@ const make = Effect.gen(function* () {
         feedbackId,
         ...(retained ? { retained } : { inputsDirectory: directory, onWaiting }),
         maxBytes: remaining,
-      }).pipe(Effect.mapError((error) => (retained ? missing(uncertainFeedback) : error)));
+      }).pipe(
+        Effect.mapError((error) =>
+          retained && error.operation !== "feedbackBudget" ? missing(uncertainFeedback) : error,
+        ),
+      );
       remaining -= size;
       sources.push({ id: `feedback-${feedbackId}`, kind: "log", path, feedbackVerified: true });
     }

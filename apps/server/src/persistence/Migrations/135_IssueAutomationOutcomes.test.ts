@@ -9,15 +9,28 @@ import correctOutcomes from "./135_IssueAutomationOutcomes.ts";
 
 const memory = NodeSqliteClient.layer({ filename: ":memory:" });
 describe("Issue automation outcome migrations", () => {
-  it.effect.each([135, 139, 141] as const)(
-    "repairs reports on databases upgraded from original migration %s",
-    (version) =>
+  it.effect.each([
+    [135, false],
+    [139, false],
+    [141, false],
+    [135, true],
+    [139, true],
+    [141, true],
+    [142, true],
+  ] as const)(
+    "repairs original migration %s reports (later thread run %s)",
+    ([version, followup]) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* runMigrations({ toMigrationInclusive: 134 });
         const failure = "原模型失败详情";
         for (const [id, status, primary, secondary] of [
           ["child-only", "completed", "missing", "child"],
+          ["local-primary", "completed", "final_answer", "child"],
+          ["local-missing", "completed", "missing", "child"],
+          ["manual-secondary", "failed", "final_answer", "child"],
+          ["manual-completed", "completed", "final_answer", "child"],
+          ["manual-unphased", "failed", "final_answer", "child"],
           ["edited", "completed", "unphased", "child"],
           ["primary", "completed", "unphased", "child"],
           ["synced", "completed", "unphased", "child"],
@@ -45,7 +58,10 @@ describe("Issue automation outcome migrations", () => {
               VALUES(${id + ":error"},${id},${id},${root},3,'error','failed','2026-12-02',
                 json_object('failure',json_object('message',${failure})))`;
           }
-          for (const [ordinal, kind] of ["primary", secondary].entries()) {
+          const messages = id.startsWith("manual-")
+            ? [secondary, "primary"]
+            : ["primary", secondary];
+          for (const [ordinal, kind] of messages.entries()) {
             if (kind === "primary" && primary === "missing") continue;
             const node = id + ":" + kind;
             yield* sql`INSERT INTO orchestration_v2_projection_nodes
@@ -57,21 +73,45 @@ describe("Issue automation outcome migrations", () => {
             yield* sql`INSERT INTO orchestration_v2_projection_turn_items
             (turn_item_id,thread_id,run_id,node_id,ordinal,type,status,updated_at,payload_json)
             VALUES(${node},${id},${id},${node},${ordinal + 1},'assistant_message','completed','2026-12-02',
-            json_object('phase',${kind !== "primary" || primary === "final_answer" ? "final_answer" : null},
+            json_object('phase',${(kind !== "primary" ? id !== "manual-unphased" : primary === "final_answer") ? "final_answer" : null},
               'delivery',${kind === "async" ? "async" : null},'nativeItemRef',json_object('driver','muse'),'messageId',${node}))`;
           }
         }
+        yield* sql`INSERT INTO issue_automation_profiles
+          (profile_id,connector_id,name,scope_id,scope_name,repositories_json,models_json,filter_json,policy_json,updated_at)
+          VALUES ('local','tracker','Local','7','Seven','{}','{}','{}','{"autoWriteComment":false}','2026-12-01')`;
+        yield* sql`UPDATE issue_automation_tasks SET action_mode='diagnose_only',profile_id='local',
+          steps_json=json_array(json_object('message','已在原会话完成诊断')) WHERE task_id LIKE 'local-%'`;
         yield* sql`UPDATE issue_automation_tasks SET steps_json='[{"evidenceSources":[{"id":"feedback-42"}]}]' WHERE task_id='failed-unverified'`;
         yield* Migrator.make({})({
           loader: Migrator.fromRecord({ "135_IssueAutomationOutcomes": original135 }),
         });
         assert.deepEqual(
           yield* sql`SELECT DISTINCT diagnosis_report FROM issue_automation_tasks ORDER BY diagnosis_report`,
-          [{ diagnosis_report: "async" }, { diagnosis_report: "child" }],
+          [
+            { diagnosis_report: "async" },
+            { diagnosis_report: "child" },
+            { diagnosis_report: "primary" },
+          ],
         );
         yield* sql`UPDATE issue_automation_tasks SET updated_at='2026-12-03', diagnosis_report='edited by user' WHERE task_id IN ('edited','failed-edited')`;
         yield* sql`UPDATE issue_automation_tasks SET updated_at='2026-12-03' WHERE task_id='interrupted-touched'`;
         yield* sql`UPDATE issue_automation_tasks SET comment_synced_at='2026-12-03' WHERE task_id IN ('synced','cancelled-synced')`;
+        yield* sql`UPDATE issue_automation_tasks SET diagnosis_report='child' WHERE task_id LIKE 'manual-%'`;
+        if (followup) {
+          yield* sql`INSERT INTO orchestration_v2_projection_runs
+            (run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json)
+            SELECT 'later:'||task_id,task_id,2,'muse','completed','2026-12-04','2026-12-04',
+              json_object('rootNodeId','later:'||task_id) FROM issue_automation_tasks`;
+          yield* sql`INSERT INTO orchestration_v2_projection_messages
+            (message_id,thread_id,run_id,node_id,role,streaming,created_at,updated_at,payload_json)
+            SELECT 'later:'||task_id,task_id,'later:'||task_id,'later:'||task_id,'assistant',0,
+              '2026-12-04','2026-12-04',json_object('text','unrelated follow-up') FROM issue_automation_tasks`;
+          yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id,thread_id,run_id,node_id,ordinal,type,status,updated_at,payload_json)
+            SELECT 'later:'||task_id,task_id,'later:'||task_id,'later:'||task_id,1,'assistant_message','completed',
+              '2026-12-04',json_object('phase','final_answer','messageId','later:'||task_id) FROM issue_automation_tasks`;
+        }
         if (version !== 135) {
           yield* runMigrations({ toMigrationInclusive: version });
           assert.deepEqual(
@@ -99,6 +139,11 @@ describe("Issue automation outcome migrations", () => {
             ["failed-unverified", "failed", null, failure],
             ["interrupted-primary", "cancelled", "primary", null],
             ["interrupted-touched", "cancelled", "child", null],
+            ["local-missing", "needs_human", null, null],
+            ["local-primary", "completed", "primary", null],
+            ["manual-completed", "needs_human", "child", null],
+            ["manual-secondary", "failed", "child", failure],
+            ["manual-unphased", "failed", "child", failure],
             ["primary", "needs_human", "primary", null],
             ["synced", "needs_human", "child", null],
           ],

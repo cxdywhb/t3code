@@ -400,3 +400,106 @@ it.effect.each([
     }
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
+
+it.effect.each(["files", "reftable"] as const)(
+  "prepares and publishes repairs after a completed stash pop with %s refs",
+  (backend, ctx) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-repair-stash-" });
+      const target = `${dir}/target`;
+      const source = `${dir}/fix`;
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const git = (cwd: string, args: string[]) =>
+        driver
+          .execute({ operation: "repair.test.stash", cwd, args })
+          .pipe(Effect.map((r) => r.stdout.trimEnd()));
+      yield* fs.makeDirectory(target);
+      const init = ["-c", "init.defaultRefFormat=files", "init", "-b", "target"];
+      if (backend === "reftable") {
+        const help = yield* driver.execute({
+          operation: "repair.test.stash",
+          cwd: target,
+          args: ["init", "-h"],
+          allowNonZeroExit: true,
+        });
+        if (!(help.stdout + help.stderr).includes("--ref-format"))
+          return ctx.skip("Git has no reftable support");
+        init.push("--ref-format=reftable", "--object-format=sha256");
+      }
+      yield* git(target, init);
+      yield* git(target, ["config", "user.name", "Test"]);
+      yield* git(target, ["config", "user.email", "test@example.com"]);
+      yield* fs.writeFileString(`${target}/notes`, "base\n");
+      yield* fs.writeFileString(`${target}/fix`, "original\n");
+      yield* git(target, ["add", "."]);
+      yield* git(target, ["commit", "-m", "base"]);
+      yield* fs.writeFileString(`${target}/notes`, "integrated\n");
+      yield* git(target, ["stash", "push"]);
+      yield* fs.writeFileString(`${target}/notes`, "integrated\n");
+      yield* git(target, ["commit", "-am", "integrate stashed edit"]);
+      const base = yield* git(target, ["rev-parse", "HEAD"]);
+      yield* git(target, ["stash", "pop"]);
+      assert.equal(yield* git(target, ["status", "--porcelain"]), "");
+      assert.isNotEmpty(yield* git(target, ["rev-parse", "--verify", "AUTO_MERGE^{tree}"]));
+      yield* git(target, ["worktree", "add", "-b", "fix", source, base]);
+      yield* fs.writeFileString(`${source}/fix`, "repaired\n");
+      yield* git(source, ["stash", "push"]);
+      yield* git(source, ["stash", "pop"]);
+      assert.equal(yield* git(source, ["status", "--porcelain"]), " M fix");
+      assert.isNotEmpty(yield* git(source, ["rev-parse", "--verify", "AUTO_MERGE^{tree}"]));
+      assert.equal(yield* git(source, ["stash", "list"]), "");
+      let stagedNote = "integrated";
+      if (backend === "files") {
+        assert.equal(
+          yield* git(target, ["rev-parse", "AUTO_MERGE^{tree}"]),
+          yield* git(target, ["rev-parse", "HEAD^{tree}"]),
+        );
+        const orig = yield* driver.execute({
+          operation: "repair.test.stash",
+          cwd: target,
+          args: ["rev-parse", "--verify", "-q", "ORIG_HEAD"],
+          allowNonZeroExit: true,
+        });
+        assert.notEqual(orig.stdout.trim(), base);
+        stagedNote = "independent staged edit";
+        yield* fs.writeFileString(`${target}/notes`, `${stagedNote}\n`);
+        yield* git(target, ["add", "notes"]);
+      }
+      const workflow = makeRepairWorkspace(driver, fs);
+      const repair = yield* workflow.prepareWorkspaceRepair(target, source, "fix", base, "repair");
+      if (!repair) return assert.fail("expected the restored repair");
+      yield* fs.writeFileString(`${target}/notes`, "local working copy\n");
+      const result = yield* workflow.syncWorkspaceRepair(
+        target,
+        { status: "pending", base, repair, branch: "target" },
+        "publish repair",
+        true,
+        base,
+      );
+      assert.equal(result.status, "committed");
+      assert.equal(yield* git(target, ["rev-parse", "HEAD^"]), base);
+      assert.equal(yield* git(target, ["diff", "--name-only", base, "HEAD"]), "fix");
+      assert.equal(yield* git(target, ["show", ":notes"]), stagedNote);
+      assert.equal(yield* fs.readFileString(`${target}/notes`), "local working copy\n");
+      assert.equal(yield* fs.readFileString(`${target}/fix`), "repaired\n");
+      yield* fs.writeFileString(`${source}/fix`, "stashed version\n");
+      yield* git(source, ["stash", "push"]);
+      yield* fs.writeFileString(`${source}/fix`, "committed version\n");
+      yield* git(source, ["commit", "-am", "conflicting change"]);
+      const conflict = yield* driver.execute({
+        operation: "repair.test.stash",
+        cwd: source,
+        args: ["stash", "pop"],
+        allowNonZeroExit: true,
+      });
+      assert.equal(conflict.exitCode, 1);
+      const entries = yield* git(source, ["ls-files", "--unmerged"]);
+      assert.isNotEmpty(entries);
+      const rejected = yield* Effect.flip(
+        workflow.prepareWorkspaceRepair(target, source, "fix", base, "repair"),
+      );
+      assert.include(rejected.detail, "未完成的 Git 操作");
+      assert.equal(yield* git(source, ["ls-files", "--unmerged"]), entries);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+);

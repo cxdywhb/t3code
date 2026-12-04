@@ -26,10 +26,20 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
     read(cwd, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]);
   const pending = (message: string) => ({ status: "pending" as const, message });
 
+  const hasStagedChanges = Effect.fn(function* (cwd: string, head: string) {
+    const staged = yield* run(
+      cwd,
+      ["diff-index", "--quiet", "--cached", "--ignore-submodules=none", head, "--"],
+      true,
+    );
+    if (staged.exitCode === 0) return false;
+    if (staged.exitCode === 1) return true;
+    return yield* failure(cwd, "无法核实当前 Git 暂存区。");
+  });
+
   const hasUnfinishedOperation = Effect.fn(function* (cwd: string) {
     const markers = [
       "MERGE_HEAD",
-      "AUTO_MERGE",
       "CHERRY_PICK_HEAD",
       "REVERT_HEAD",
       "rebase-merge",
@@ -37,31 +47,44 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
       "sequencer",
       "BISECT_START",
     ];
-    const [refFormat, ...paths] = (yield* read(cwd, [
+    const [refFormat, autoMergePath, ...paths] = (yield* read(cwd, [
       "rev-parse",
       "--path-format=absolute",
       "--show-ref-format",
+      "--git-path",
+      "AUTO_MERGE",
       ...markers.flatMap((marker) => ["--git-path", marker]),
     ])).split("\n");
+    const exists = (path: string) =>
+      fs.exists(path).pipe(Effect.mapError(() => failure(cwd, "无法检查当前 Git 操作。")));
     for (const path of paths) {
-      if (
-        yield* fs.exists(path).pipe(Effect.mapError(() => failure(cwd, "无法检查当前 Git 操作。")))
-      )
-        return true;
+      if (yield* exists(path)) return true;
     }
-    if (
-      refFormat === "reftable" &&
-      (yield* read(cwd, [
-        "for-each-ref",
-        "--include-root-refs",
-        "--format=%(refname)",
-        "AUTO_MERGE",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-      ])) !== ""
-    )
-      return true;
-    return (yield* read(cwd, ["ls-files", "--unmerged"])) !== "";
+    const rootRefs =
+      refFormat === "reftable"
+        ? (yield* read(cwd, [
+            "for-each-ref",
+            "--include-root-refs",
+            "--format=%(refname)",
+            "AUTO_MERGE",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+          ])).split("\n")
+        : [];
+    if (rootRefs.includes("CHERRY_PICK_HEAD") || rootRefs.includes("REVERT_HEAD")) return true;
+    if ((yield* read(cwd, ["ls-files", "--unmerged"])) !== "") return true;
+    // A completed stash pop can leave AUTO_MERGE. A nonempty merge that already installed
+    // its result has both staged changes and a result tree different from HEAD.
+    const autoMerge =
+      rootRefs.includes("AUTO_MERGE") ||
+      (autoMergePath !== undefined && (yield* exists(autoMergePath)));
+    if (!autoMerge || !(yield* hasStagedChanges(cwd, "HEAD"))) return false;
+    const [headTree, mergeTree] = (yield* read(cwd, [
+      "rev-parse",
+      "HEAD^{tree}",
+      "AUTO_MERGE^{tree}",
+    ])).split("\n");
+    return headTree !== mergeTree;
   });
 
   const prepareWorkspaceRepair = Effect.fn("GitWorkflowService.prepareWorkspaceRepair")(function* (
@@ -300,13 +323,7 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
                 }
                 // A merge using the resolve strategy may have staged its tree before we arrived.
                 // Git sets ORIG_HEAD to HEAD first and leaves no other marker until after the index write.
-                const staged = yield* run(
-                  root,
-                  ["diff-index", "--quiet", "--cached", "--ignore-submodules=none", head, "--"],
-                  true,
-                );
-                if (staged.exitCode === 0) return;
-                if (staged.exitCode !== 1) return yield* failure(root, "无法核实当前 Git 暂存区。");
+                if (!(yield* hasStagedChanges(root, head))) return;
                 const orig = yield* run(root, ["rev-parse", "--verify", "-q", "ORIG_HEAD"], true);
                 if (orig.exitCode === 1) return;
                 if (orig.exitCode !== 0) return yield* failure(root, "无法核实当前 Git 操作。");

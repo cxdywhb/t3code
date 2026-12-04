@@ -672,8 +672,17 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           Effect.as({ items: [{ ...detail, status: "active" }], total: 1, page: 1, pageSize: 30 }),
         );
       },
-      getIssueDetail: ({ issueKey }) =>
-        issueKey === "2847"
+      downloadAttachment: ({ issueKey, maxBytes }) =>
+        Effect.succeed((maxBytes ?? 0) - (issueKey === "budget-short" ? 1 : 0)),
+      getIssueDetail: ({ issueKey }) => {
+        if (issueKey.startsWith("budget-"))
+          return Effect.succeed({
+            ...detail,
+            key: issueKey,
+            stepsMarkdown: "米家反馈日志，反馈 ID 4120",
+            evidenceFiles: [{ id: "1", kind: "log" as const, filename: "现场附件.log", url: null }],
+          });
+        return issueKey === "2847"
           ? Deferred.succeed(cancellableTaskStarted, undefined).pipe(Effect.andThen(Effect.never))
           : Effect.succeed(
               issueKey.startsWith("quiet-") ||
@@ -696,7 +705,8 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
                     availableBuilds: [{ id: "7", name: "v1.2.0" }],
                   }
                 : detail,
-            ),
+            );
+      },
       writeBack: ({ action }) =>
         Effect.gen(function* () {
           if (holdWriteBack) {
@@ -1928,6 +1938,11 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       });
       const addedId = IssueAutomationTaskId.make("paused-with-added-feedback");
       yield* repository.upsertTask({ ...beforeLaunch, id: addedId, issueKey: "2857" });
+      const budgetIds = ["budget-full", "budget-short"].map((key) =>
+        IssueAutomationTaskId.make(key),
+      );
+      for (const id of budgetIds)
+        yield* repository.upsertTask({ ...beforeLaunch, id, issueKey: id });
       yield* service.saveProfile({
         ...input,
         id: pauseRule.id,
@@ -1948,6 +1963,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       for (const [taskId, message] of [
         [legacyId, "旧任务的反馈日志"],
         [addedId, "当前产品尚未绑定"],
+        ...budgetIds.map((id) => [id, "下载上限"] as const),
       ] as const) {
         const task = yield* service.subscribe.pipe(
           Stream.map((snapshot) => snapshot.tasks.find((row) => row.id === taskId)),

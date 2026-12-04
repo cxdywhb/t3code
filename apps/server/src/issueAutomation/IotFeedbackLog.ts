@@ -90,8 +90,15 @@ const reply = Schema.Struct({
 });
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const readReply = Schema.decodeUnknownSync(reply);
+const isIssueAutomationError = Schema.is(IssueAutomationError);
 const pending = (detail: string) =>
   new IssueAutomationError({ operation: "iotFeedbackLog", detail });
+
+const budgetExceeded = () =>
+  new IssueAutomationError({
+    operation: "feedbackBudget",
+    detail: "待补证：本次材料超出下载上限，请减少附件或拆分日志后重试。",
+  });
 
 function exactId(value: string | number | null | undefined) {
   if (typeof value === "number") return Number.isSafeInteger(value) ? String(value) : undefined;
@@ -153,13 +160,17 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
   ) {
     if (!/^\d+$/.test(input.feedbackId)) return yield* pending("待补证：反馈编号无效。");
     if (!Number.isSafeInteger(input.maxBytes) || input.maxBytes <= 0)
-      return yield* pending("待补证：现场材料已达到本次任务的下载上限。");
+      return yield* budgetExceeded();
     const io = <T>(f: () => Promise<T>) =>
-      Effect.tryPromise({ try: f, catch: () => pending("待补证：无法读取或保存 IoT 导出记录。") });
+      Effect.tryPromise({
+        try: f,
+        catch: (cause) =>
+          isIssueAutomationError(cause) ? cause : pending("待补证：无法读取或保存 IoT 导出记录。"),
+      });
     const fileStat = async (file: string) => {
       const stat = await NodeFSP.lstat(file);
-      if (!stat.isFile() || !stat.size || stat.size > Math.min(input.maxBytes, cliMaxBytes))
-        throw new Error();
+      if (!stat.isFile() || !stat.size) throw new Error();
+      if (stat.size > Math.min(input.maxBytes, cliMaxBytes)) throw budgetExceeded();
       return stat;
     };
     const retained = input.retained;
