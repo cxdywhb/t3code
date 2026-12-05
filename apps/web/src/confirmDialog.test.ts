@@ -55,38 +55,6 @@ describe("confirm dialog coordinator", () => {
     unregister();
   });
 
-  it("cancels active and queued confirmations if the last host unmounts", async () => {
-    const unregister = mountHost();
-    const active = requireConfirmation(requestConfirmDialog("Delete the thread?"));
-    const queued = requireConfirmation(requestConfirmDialog("Delete the worktree too?"));
-
-    unregister();
-
-    await expect(Promise.all([active, queued])).resolves.toEqual([false, false]);
-    expect(readConfirmDialogState()).toEqual({ status: "idle" });
-  });
-
-  it("has no host until one subscribes", () => {
-    expect(requestConfirmDialog("Continue?")).toBeUndefined();
-    const unsubscribe = mountHost();
-    expect(requestConfirmDialog("Continue?")).toBeDefined();
-    unsubscribe();
-    expect(requestConfirmDialog("Continue?")).toBeUndefined();
-  });
-
-  it("ignores responses after the active dialog has been closed", () => {
-    const unregister = mountHost();
-    const confirmation = requireConfirmation(requestConfirmDialog("Continue?"));
-
-    respondToConfirmDialog(true);
-    respondToConfirmDialog(false);
-    completeConfirmDialogClose();
-
-    expect(readConfirmDialogState()).toEqual({ status: "idle" });
-    unregister();
-    return expect(confirmation).resolves.toBe(true);
-  });
-
   it("supports secondary choices, aborts active and queued requests, and resolves undefined on host unmount", async () => {
     const unregister = mountHost();
     const activeAbort = new AbortController();

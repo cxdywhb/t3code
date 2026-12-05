@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { render } from "../../test/render";
+import { __setClientSettingsForTests } from "../hooks/useSettings";
 
 vi.mock(import("../state/server"), async (original) => {
   const actual = await original();

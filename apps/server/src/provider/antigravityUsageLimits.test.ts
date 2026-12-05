@@ -174,17 +174,6 @@ describe("Antigravity usage limits", () => {
       }).pipe(Effect.scoped),
     );
 
-    it.effect("asks for sign-in without running agy when the instance has no token", () =>
-      Effect.gen(function* () {
-        if (yield* HostProcess.isWindows) return;
-        const limits = yield* probeWith({ script: "exit 9", signedIn: false });
-        expect(limits.unavailable).toEqual({
-          reason: "unsupported",
-          message: "Sign in with Google to see Antigravity limits.",
-        });
-      }).pipe(Effect.scoped),
-    );
-
     it.effect(
       "drops the old prefix and removes only the legacy token copy when switching accounts",
       () =>

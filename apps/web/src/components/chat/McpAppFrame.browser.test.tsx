@@ -3,16 +3,33 @@ import { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { injectMcpAppDocumentBootstrap } from "@t3tools/shared/mcpApp";
+import {
+  injectMcpAppDocumentBootstrap,
+  MCP_APP_DOCUMENT_MESSAGE,
+  MCP_APP_DOCUMENT_TIMEOUT_MS,
+} from "@t3tools/shared/mcpApp";
 
 import "~/index.css";
 import { ConfirmDialogHost } from "~/components/ConfirmDialogHost";
 import { isConfirmDialogActive, resetConfirmDialogForTests } from "~/confirmDialog";
 import { act, fakeTimers, render } from "../../../test/render";
 
+const nextInitializedFrom = () =>
+  new Promise<MessageEventSource>((resolve) => {
+    const listen = (event: MessageEvent) => {
+      if (event.source === null || event.data?.method !== "ui/notifications/initialized") return;
+      window.removeEventListener("message", listen);
+      resolve(event.source);
+    };
+    window.addEventListener("message", listen);
+  });
+
+const DOCUMENT_PROOF = "document-proof";
+
 // Asks to close twice when told to, and answers only the first teardown, so
 // the second one is left to finish on the host's timeout.
-const APP_HTML = injectMcpAppDocumentBootstrap(`<script>
+const APP_HTML = injectMcpAppDocumentBootstrap(
+  `<script>
 let answered = false;
 addEventListener("message", (event) => {
   const message = event.data;
@@ -34,7 +51,9 @@ addEventListener("message", (event) => {
   }
 });
 parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
-</script>`);
+</script>`,
+  DOCUMENT_PROOF,
+);
 
 const mockCommands = vi.hoisted(() => ({
   toolInfo: vi.fn(),
@@ -42,17 +61,18 @@ const mockCommands = vi.hoisted(() => ({
 }));
 const sizeChanged = (height: number) =>
   `parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: ${height} } }, "*");`;
-// What the app's frame shows after the app follows a link: another page in the same window.
-// Its nested frame keeps `load`, which stops the app, from firing before its message arrives.
-const REPLACEMENT_URL = `data:text/html,${encodeURIComponent(`<script>${sizeChanged(777)}</script><iframe srcdoc="x"></iframe>`)}`;
+const REPLACEMENT_URL = `data:text/html,${encodeURIComponent("<p>App documentation</p>")}`;
 // Served as the server serves an app: the document bootstrap is its first script.
-const NAVIGATING_APP_HTML = injectMcpAppDocumentBootstrap(`<script>
+const NAVIGATING_APP_HTML = injectMcpAppDocumentBootstrap(
+  `<script>
 addEventListener("message", (event) => {
   if (event.data === "leave") location.href = ${JSON.stringify(REPLACEMENT_URL)};
   else if (event.data?.id === "init") ${sizeChanged(321)}
 });
 parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params: {} }, "*");
-</script>`);
+</script>`,
+  DOCUMENT_PROOF,
+);
 
 // What an app asks its host for: a resource, a tool call and a model-context update.
 const HOST_REQUESTS = `
@@ -62,41 +82,15 @@ ask(1, "resources/read", { uri: "ui://demo/other" });
 ask(2, "tools/call", { name: "list", arguments: {} });
 ask(3, "ui/update-model-context", { content: [{ type: "text", text: "note" }] });
 ${sizeChanged(777)}`;
+
 const REQUESTING_URL = `data:text/html,${encodeURIComponent(`<script>${HOST_REQUESTS}</script><iframe srcdoc="x"></iframe>`)}`;
 
-const asset = vi.hoisted(() => ({ html: "" }));
+const asset = vi.hoisted(() => ({ html: "", proof: undefined as string | undefined }));
 const commands = vi.hoisted(() => ({ labels: [] as Array<string> }));
 
-vi.mock(import("~/assets/longLivedAssetUrls"), () => ({
-  useLongLivedAssetUrl: () => ({
-    _tag: "Success",
-    url: `data:text/html,${encodeURIComponent(asset.html)}`,
-    expiresAt: Date.now() + 60 * 60_000,
-  }),
-}));
-
-vi.mock(import("~/state/use-atom-command"), () => ({
-  useAtomCommand: ((command: { readonly label?: string }) => {
-    return async (input: unknown) => {
-      if (command.label) commands.labels.push(command.label);
-      if (command.label === "environment-command:mcp-apps:tool-info") {
-        return mockCommands.toolInfo(input);
-      }
-      if (command.label === "environment-command:mcp-apps:call-tool") {
-        return mockCommands.callTool(input);
-      }
-      return {
-        _tag: "Success",
-        value: { callable: true, readOnly: true, content: [], contents: [] },
-      };
-    };
-  }) as never,
-}));
-
-import { McpAppFrame } from "./McpAppFrame";
-
-function setup(html = APP_HTML) {
+function setup(html = APP_HTML, proof: string | null = DOCUMENT_PROOF) {
   asset.html = html;
+  asset.proof = proof ?? undefined;
   commands.labels = [];
   resetConfirmDialogForTests();
   mcpAppToolApprovals.resetAll();
@@ -117,15 +111,35 @@ function setup(html = APP_HTML) {
   });
 }
 
-const nextInitializedFrom = () =>
-  new Promise<MessageEventSource>((resolve) => {
-    const listen = (event: MessageEvent) => {
-      if (event.source === null || event.data?.method !== "ui/notifications/initialized") return;
-      window.removeEventListener("message", listen);
-      resolve(event.source);
+vi.mock(import("~/state/use-atom-command"), () => ({
+  useAtomCommand: ((command: { readonly label?: string }) => {
+    return async (input: unknown) => {
+      if (command.label) commands.labels.push(command.label);
+      if (command.label === "environment-command:mcp-apps:tool-info") {
+        return mockCommands.toolInfo(input);
+      }
+      if (command.label === "environment-command:mcp-apps:call-tool") {
+        return mockCommands.callTool(input);
+      }
+      return {
+        _tag: "Success",
+        value: { callable: true, readOnly: true, content: [], contents: [] },
+      };
     };
-    window.addEventListener("message", listen);
-  });
+  }) as never,
+}));
+
+vi.mock(import("~/assets/longLivedAssetUrls"), () => ({
+  useLongLivedAssetUrl: () => ({
+    _tag: "Success",
+    url: `data:text/html,${encodeURIComponent(asset.html)}`,
+    ...(asset.proof === undefined ? {} : { mcpAppDocumentProof: asset.proof }),
+    expiresAt: Date.now() + 60 * 60_000,
+  }),
+}));
+
+import { McpAppFrame } from "./McpAppFrame";
+import { attachMcpAppDocumentLink } from "./mcpAppDocumentLink";
 
 const nextReplyFor = (id: string | number) =>
   new Promise<{ readonly result?: unknown; readonly error?: { readonly message: string } }>(
@@ -156,6 +170,97 @@ const defaultAppProps = () => ({
 });
 
 describe("McpAppFrame", () => {
+  it("stops the bridge when the app navigates away", async () => {
+    setup(NAVIGATING_APP_HTML);
+    const element = () => (
+      <McpAppFrame
+        environmentId={EnvironmentId.make("environment")}
+        threadId={ThreadId.make("thread")}
+        conversationThreadId={ThreadId.make("thread")}
+        itemId={TurnItemId.make("item")}
+        revision="1"
+        app={{
+          attachmentId: "attachment",
+          server: "Demo",
+          tool: "show",
+          resourceUri: "ui://demo/app",
+        }}
+        onSendMessage={undefined}
+      />
+    );
+    await using screen = await render(element());
+    const frame = screen.getByTitle("Demo app").element() as HTMLIFrameElement;
+    const row = frame.parentElement!.parentElement!;
+    // The app resizes only after the host's answer reached it, so the bridge works both ways.
+    await expect.element(row).toHaveStyle({ height: "321px", borderTopWidth: "0px" });
+
+    // A tool update hands the row an equal app in a new object, which re-attaches the host.
+    await screen.rerender(element());
+    frame.contentWindow!.postMessage("leave", "*");
+    await expect
+      .element(screen.getByText("The Demo app left its page and was stopped"))
+      .toBeInTheDocument();
+    expect(row.style.height).toBe("321px");
+  });
+
+  it("reports an unsupported server before mounting the app", async () => {
+    setup("<p>Saved app</p>", null);
+    await using screen = await render(
+      <McpAppFrame
+        environmentId={EnvironmentId.make("environment")}
+        threadId={ThreadId.make("thread")}
+        conversationThreadId={ThreadId.make("thread")}
+        itemId={TurnItemId.make("item")}
+        revision="1"
+        app={{
+          attachmentId: "attachment",
+          server: "Demo",
+          tool: "show",
+          resourceUri: "ui://demo/app",
+        }}
+        onSendMessage={undefined}
+      />,
+    );
+
+    await expect
+      .element(
+        screen.getByText(
+          "The Demo app needs a newer X Code server on this environment. Update the server to use it.",
+        ),
+      )
+      .toBeInTheDocument();
+    expect(screen.getByTitle("Demo app").query()).toBeNull();
+    expect(commands.labels).toEqual([]);
+  });
+
+  it("frames an app that requests a border without shrinking its height", async () => {
+    setup(NAVIGATING_APP_HTML);
+    const renderFrame = (prefersBorder: boolean) => (
+      <McpAppFrame
+        environmentId={EnvironmentId.make("environment")}
+        threadId={ThreadId.make("thread")}
+        conversationThreadId={ThreadId.make("thread")}
+        itemId={TurnItemId.make("item")}
+        revision="1"
+        app={{
+          attachmentId: "attachment",
+          server: "Demo",
+          tool: "show",
+          resourceUri: "ui://demo/app",
+          prefersBorder,
+        }}
+        onSendMessage={undefined}
+      />
+    );
+    await using screen = await render(renderFrame(true));
+    const frame = screen.getByTitle("Demo app").element() as HTMLIFrameElement;
+    const row = frame.parentElement!.parentElement!;
+    await expect.element(row).toHaveStyle({ height: "321px", borderTopWidth: "1px" });
+    expect(frame.clientHeight).toBe(321);
+
+    await screen.rerender(renderFrame(false));
+    await expect.element(row).toHaveStyle({ height: "321px", borderTopWidth: "0px" });
+  });
   it("keeps a reopened app when the old document's second teardown finishes late", async () => {
     setup();
     const firstInitialized = nextInitializedFrom();
@@ -386,39 +491,6 @@ describe("McpAppFrame", () => {
     await expect.element(page.getByRole("button", { name: "Allow once" })).not.toBeInTheDocument();
   });
 
-  it("ignores a page the app's frame navigated to", async () => {
-    setup(NAVIGATING_APP_HTML);
-    const element = () => (
-      <McpAppFrame
-        environmentId={EnvironmentId.make("environment")}
-        threadId={ThreadId.make("thread")}
-        conversationThreadId={ThreadId.make("thread")}
-        itemId={TurnItemId.make("item")}
-        revision="1"
-        app={{
-          attachmentId: "attachment",
-          server: "Demo",
-          tool: "show",
-          resourceUri: "ui://demo/app",
-        }}
-        onSendMessage={undefined}
-      />
-    );
-    await using screen = await render(element());
-    const frame = screen.getByTitle("Demo app").element() as HTMLIFrameElement;
-    const row = frame.parentElement!.parentElement!;
-    // The app resizes only after the host's answer reached it, so the bridge works both ways.
-    await expect.element(row).toHaveStyle({ height: "321px" });
-
-    // A tool update hands the row an equal app in a new object, which re-attaches the host.
-    await screen.rerender(element());
-    frame.contentWindow!.postMessage("leave", "*");
-    await expect
-      .element(screen.getByText("The Demo app left its page and was stopped"))
-      .toBeInTheDocument();
-    expect(row.style.height).toBe("321px");
-  });
-
   // A server that predates the document bootstrap serves the app without it.
   it.each([
     ["the app's own page", `<script>${HOST_REQUESTS}</script>`],
@@ -457,7 +529,7 @@ describe("McpAppFrame", () => {
   });
 
   it("answers an app whose document carries the bootstrap", async () => {
-    setup(injectMcpAppDocumentBootstrap(`<script>${HOST_REQUESTS}</script>`));
+    setup(injectMcpAppDocumentBootstrap(`<script>${HOST_REQUESTS}</script>`, DOCUMENT_PROOF));
     mockCommands.toolInfo.mockResolvedValue({
       _tag: "Success",
       value: { callable: true, readOnly: true, content: [], contents: [] },
@@ -488,5 +560,47 @@ describe("McpAppFrame", () => {
         "environment-command:mcp-apps:update-model-context",
       ]),
     );
+  });
+});
+
+describe("McpApp document link", () => {
+  it("closes a port with the wrong document proof", () => {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const channel = new MessageChannel();
+    const close = vi.spyOn(channel.port1, "close");
+    const stop = vi.fn();
+    const deliver = vi.fn();
+    const link = attachMcpAppDocumentLink(frame, DOCUMENT_PROOF, deliver, stop);
+    try {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: { t3: MCP_APP_DOCUMENT_MESSAGE, proof: "other-document" },
+          ports: [channel.port1],
+        }),
+      );
+      expect(stop).toHaveBeenCalledExactlyOnceWith("missing");
+      expect(close).toHaveBeenCalledOnce();
+      expect(deliver).not.toHaveBeenCalled();
+    } finally {
+      link.dispose();
+      channel.port2.close();
+      frame.remove();
+    }
+  });
+
+  it("stops a loaded frame with no bootstrap", () => {
+    using _timers = fakeTimers();
+    const frame = document.createElement("iframe");
+    const stop = vi.fn();
+    const link = attachMcpAppDocumentLink(frame, DOCUMENT_PROOF, vi.fn(), stop);
+    try {
+      frame.dispatchEvent(new Event("load"));
+      vi.advanceTimersByTime(MCP_APP_DOCUMENT_TIMEOUT_MS);
+      expect(stop).toHaveBeenCalledExactlyOnceWith("missing");
+    } finally {
+      link.dispose();
+    }
   });
 });

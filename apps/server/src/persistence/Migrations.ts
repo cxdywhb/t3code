@@ -156,6 +156,10 @@ import Migration0140 from "./Migrations/140_IssueAutomationReportOwnership.ts";
 import Migration0141 from "./Migrations/141_IssueAutomationVerifiedHistory.ts";
 import Migration0142 from "./Migrations/142_IssueAutomationTerminalReports.ts";
 import Migration0143 from "./Migrations/143_IssueAutomationBoundReports.ts";
+import Migration0144 from "./Migrations/144_ScheduledRunPromptIndex.ts";
+import Migration0145 from "./Migrations/145_RunRestartContinuationIndex.ts";
+import Migration0146 from "./Migrations/146_PendingSettleScripts.ts";
+import Migration0147 from "./Migrations/147_CleanMessageSearchIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -302,6 +306,10 @@ const migrationEntries = [
   [141, "IssueAutomationVerifiedHistory", Migration0141],
   [142, "IssueAutomationTerminalReports", Migration0142],
   [143, "IssueAutomationBoundReports", Migration0143],
+  [144, "ScheduledRunPromptIndex", Migration0144],
+  [145, "RunRestartContinuationIndex", Migration0145],
+  [146, "PendingSettleScripts", Migration0146],
+  [147, "CleanMessageSearchIndex", Migration0147],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -446,6 +454,10 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
            OR (migration_id = 124 AND name = 'PullRequestThreadIndex')
            OR (migration_id = 125 AND name = 'WorkflowRunReferenceLookup')
            OR (migration_id = 126 AND name = 'ScheduledTaskPendingOutcome')
+           OR (migration_id = 127 AND name = 'ScheduledRunPromptIndex')
+           OR (migration_id = 128 AND name = 'RunRestartContinuationIndex')
+           OR (migration_id = 129 AND name = 'PendingSettleScripts')
+           OR (migration_id = 130 AND name = 'CleanMessageSearchIndex')
            OR (migration_id = 126 AND name = 'IssueAutomationWorkspaceSync')
            OR (migration_id = 127 AND name = 'IssueAutomationThreadTitles')
            OR (migration_id = 128 AND name = 'IssueAutomationOutcomes')
