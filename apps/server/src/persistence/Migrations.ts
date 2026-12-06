@@ -160,6 +160,7 @@ import Migration0144 from "./Migrations/144_ScheduledRunPromptIndex.ts";
 import Migration0145 from "./Migrations/145_RunRestartContinuationIndex.ts";
 import Migration0146 from "./Migrations/146_PendingSettleScripts.ts";
 import Migration0147 from "./Migrations/147_CleanMessageSearchIndex.ts";
+import Migration0148 from "./Migrations/148_WorkflowRunResultPreviews.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -310,6 +311,7 @@ const migrationEntries = [
   [145, "RunRestartContinuationIndex", Migration0145],
   [146, "PendingSettleScripts", Migration0146],
   [147, "CleanMessageSearchIndex", Migration0147],
+  [148, "WorkflowRunResultPreviews", Migration0148],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -458,6 +460,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
            OR (migration_id = 128 AND name = 'RunRestartContinuationIndex')
            OR (migration_id = 129 AND name = 'PendingSettleScripts')
            OR (migration_id = 130 AND name = 'CleanMessageSearchIndex')
+           OR (migration_id = 131 AND name = 'WorkflowRunResultPreviews')
            OR (migration_id = 126 AND name = 'IssueAutomationWorkspaceSync')
            OR (migration_id = 127 AND name = 'IssueAutomationThreadTitles')
            OR (migration_id = 128 AND name = 'IssueAutomationOutcomes')
