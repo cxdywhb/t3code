@@ -11,6 +11,8 @@ import { connectionAtomRuntime } from "~/connection/runtime";
 import { isElectron } from "~/env";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useEnvironment, usePrimaryEnvironmentId } from "~/state/environments";
+import { useEnvironmentQueryRefresh } from "~/state/query";
+import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { WorkspacePageHeader, WorkspacePageTitle } from "../WorkspacePageHeader";
 import { ScheduledTasksSettings } from "../settings/ScheduledTasksSettings";
@@ -31,6 +33,11 @@ export function FeishuBasePage() {
   const environmentId = usePrimaryEnvironmentId();
   const environment = useEnvironment(environmentId);
   const canConnect = useAtomValue(updateConnection.permissionAtom(environmentId));
+  const refreshTasks = useEnvironmentQueryRefresh(
+    environmentId === null
+      ? null
+      : serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
+  ).refresh;
   const run = useAtomCommand(updateConnection, { reportFailure: false });
   const [state, setState] = useState<FeishuBaseConnectionState | null>(null);
   const [busy, setBusy] = useState<Action | null>(null);
@@ -51,6 +58,8 @@ export function FeishuBasePage() {
       return;
     }
     setState(result.value);
+    // 从共享设置返回时，现有订阅可能仍缓存启用或关闭 T3 Connect 之前的地址。
+    if (action === "status" && result.value.status === "ready") refreshTasks();
     setBusy(null);
   });
 

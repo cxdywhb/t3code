@@ -96,7 +96,9 @@ it("focuses the masked webhook field when saving a rule with an invalid Feishu a
   await webhook.fill("https://example.com/other-webhook");
   await page.getByRole("button", { name: "Save rule" }).click();
   await expect.element(webhook).toHaveFocus();
-  await expect.element(webhook).toHaveAttribute("type", "password");
+  expect(getComputedStyle(webhook.element()).getPropertyValue("-webkit-text-security")).toBe(
+    "disc",
+  );
   await expect
     .element(page.getByRole("alert"))
     .toHaveTextContent("Enter a valid Feishu group bot webhook.");

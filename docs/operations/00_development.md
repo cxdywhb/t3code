@@ -62,7 +62,7 @@ Restart `vp run dev --share` and open its printed pairing URL once per browser p
 
 ## Checks
 
-- `vp run check:changed` — CI's fast checks for your branch (format, lint, knip, affected typechecks, nearby tests, and React Compiler coverage).
+- `vp run check:changed` — CI's fast checks for your branch (format, lint, knip, i18n catalogs, affected typechecks, nearby tests, and React Compiler coverage).
 - Focused iteration: `vp test run <files>`, `vp lint <files>`, `vp run --filter <pkg> typecheck`, `vp run knip:check`, `vp run lint:mobile`.
 - `apps/web` uses real Chromium (`*.browser.test.{ts,tsx}`) for DOM/React tests (no jsdom) and Node for `*.test.ts`.
 - Typechecking uses `effect-tsgo tsrs --noEmit` (`@effect/tsgo`), not `typescript` (except `apps/marketing` for Astro). On Windows, open the workspace through WSL for VS Code's `.vscode/tsdk/tsgo`.
@@ -112,3 +112,29 @@ rustup target add x86_64-pc-windows-msvc   # or aarch64-pc-windows-msvc
 ```
 
 WSL support also requires passing the Linux CLI archive via `--wsl-runtime`; see [release runbook](./03_release.md#windows-payload-topology-and-update-validation). For signing and macOS passkeys, see [release](./03_release.md) and [Connect setup](./02_connect-setup.md#desktop-passkeys).
+
+### Issue automation evidence pilot
+
+在工作区所在的服务端，将 `T3_ISSUE_IOT_CLI` 指向配套技能的 `scripts/iot-platform`（默认从 PATH 查找 `iot-platform`）。在 `T3_ISSUE_IOT_BINDINGS` 中把连接器、实例和禅道产品映射到本机 IoT 账号、Region 和设备 Model。实例键可从连接器快照取得。
+
+```json
+{
+  "<connectorId>/<instanceKey>/5": {
+    "profile": "mainland-xiaomi",
+    "region": "cn",
+    "model": "xiaomi.scales.ms110"
+  }
+}
+```
+
+服务端按最近 30 天内最多 100 条所选型号的反馈核对平台返回的编号、型号和 Region，再导出日志。对于更早的反馈、缺少型号的旧绑定或无法核实的记录，产品管理员可在 IoT 平台核实归属后，将单条编号作为字符串加入该产品绑定的 `confirmedFeedbackIds`，重启服务并重试。凭据保留在配套 CLI 中。
+
+每台服务同时处理最多两个反馈日志，单次收集限时 10 分钟。重试会接续原导出。配套 CLI 的等待和下载命令只查筛选结果的第一页，每页最多 200 条。服务端可按导出 ID 翻页定位，再用文件名缩小下载范围，下载时仍校验同一 ID。单次收集最多额外读取 50 页导出列表。
+
+**恢复缺少导出 ID 的回执。** 提交中断、仅返回名称或旧版空回执时，由管理员在绑定的账号和 Region 核对原反馈与导出任务的关联。同名文件和提交时间不足以核实归属。停止对应工作进程，在任务消息指向的 `issue-automation-assets/feedback/<key>/export.json` 中将已核实的导出编号以字符串写入 `taskId`，移除旧的 `name`、`file` 和 `downloadDirectory`，再重启并重试。只有平台确认没有创建导出时才移除整个回执。
+
+**导入已核实的原文件。** 若目标排在同名筛选结果的前 200 条之外、超出列表查询上限，或同步导出只返回已脱敏的签名地址，管理员可在绑定账号的 IoT 平台从已核实的任务或原反馈下载文件。停止对应工作进程，把完整的普通文件放入该回执所在的私有目录，清除旧的 `name` 和 `downloadDirectory`，将 `file` 设为文件本名（例如 `verified.zip`）。有导出 ID 时保留 `taskId`。重启并重试后，服务按单文件上限和任务剩余预算校验、复制该文件。平台上仍无法确认归属时，保留回执等待补证。
+
+禅道附件与 IoT 日志共用每次任务的 256 MiB 输入预算。在 Windows 上，新下载的反馈日志按配套 CLI 的单文件上限预留 200 MiB，再按实际大小扣减。已经缓存的文件按实际大小判断。收集失败时丢弃当次输入。服务每日清理七天前已结束任务的材料和完成的缓存，保留活动和暂停任务引用的证据。
+
+Scores appear in the task's existing step history. First compare scores against human decisions on completed issues, including defects that were reopened. To enforce the threshold on one rule, set `T3_ISSUE_EVIDENCE_PILOT_PROFILE` to its profile ID on the execution server and restart it. Unset it to return the rule to score-only operation. The pilot checks the recorded commands and the actual target branch commit before confirming a repair. Missing required evidence goes to human follow-up in both modes.

@@ -1,3 +1,8 @@
+import {
+  ISSUE_AUTOMATION_HISTORY_PAGE_SIZE,
+  IssueAutomationStage,
+  issueAutomationRepairTargetHead,
+} from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -8,6 +13,7 @@ import type {
   IssueAutomationBrowseFilter,
   IssueAutomationConnector,
   IssueAutomationListRemoteIssuesResult,
+  IssueAutomationHistoryInput,
   IssueAutomationProfile,
   IssueAutomationScanProfileIssuesResult,
   IssueAutomationTask,
@@ -17,7 +23,7 @@ import type {
 } from "@t3tools/contracts";
 import { issueAutomationWorkbenchTitleZh } from "@t3tools/shared/issueAutomationTitle";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT, useLocale } from "gt-react";
+import { T, part, plural, useGT, useLocale } from "gt-react";
 import {
   ActivityIcon,
   BarChart3Icon,
@@ -31,7 +37,6 @@ import {
   ClockIcon,
   FolderGit2Icon,
   GitBranchIcon,
-  HistoryIcon,
   LayersIcon,
   MessageSquareIcon,
   PanelRightIcon,
@@ -70,11 +75,11 @@ import {
   WORKSPACE_TAB_PANEL_CLASS,
   WorkspacePageHeader,
   WorkspacePageTitle,
-  WorkspacePageToolbar,
 } from "~/components/WorkspacePageHeader";
 import { isElectron } from "~/env";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
+import { useNowMinute } from "~/hooks/useNowMinute";
 import { useNowSecond } from "~/hooks/useNowSecond";
 import { cn } from "~/lib/utils";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -113,12 +118,14 @@ import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
+  analyticsCutoff,
   computeIssueAutomationAnalytics,
   DEFAULT_WORKBENCH_PREFS,
   formatCompactDuration,
   groupIssueAutomationTasks,
   isStageRunning,
   IssueAutomationWorkbenchPrefsSchema,
+  issueTaskKey,
   makeScopePrefKey,
   resolvePersistedModelSelection,
   resolvePersistedTarget,
@@ -223,7 +230,6 @@ export function IssueAutomationPage() {
     issueAutomationEnvironment.writeBack.permissionAtom(environmentId),
   );
   const { snapshot } = useIssueAutomationLiveState(environmentId);
-  const taskGroups = groupIssueAutomationTasks(snapshot.tasks);
 
   const storageKey = `t3code:issue-automation:prefs:v1:${environmentId ?? "default"}`;
   const [prefs, setPrefs] = useLocalStorage(
@@ -243,8 +249,12 @@ export function IssueAutomationPage() {
 
   const projectTitleById = new Map(envProjects.map((p) => [p.id as string, p.title]));
 
+  const [historyPage, setHistoryPage] = useState(0);
+  const [fromAnalytics, setFromAnalytics] = useState(false);
   const activeTab = prefs.activeTab;
   const setActiveTab = (next: WorkbenchTab) => {
+    setFromAnalytics(false);
+    setHistoryPage(0);
     setPrefs((prev) => ({ ...prev, activeTab: next }));
   };
 
@@ -279,6 +289,160 @@ export function IssueAutomationPage() {
   const [keyword, setKeyword] = useState("");
   const [page, setPage] = useState(1);
   const [runQuery, setRunQuery] = useState("");
+  const [runProject, setRunProject] = useState<IssueAutomationHistoryInput["project"]>(undefined);
+  const showAnalytics = activeTab === "analytics" || (activeTab === "runs" && fromAnalytics);
+  const nowMs = Date.parse(`${useNowMinute()}:00Z`);
+  const cutoff = analyticsCutoff(analyticsRange, nowMs);
+  const analyticsScope = {
+    ...(cutoff === null ? {} : { since: new Date(cutoff).toISOString() }),
+    ...(analyticsScopeMode === "current" && activeConnector && effectiveScopeId
+      ? {
+          connectorId: activeConnector.id,
+          scopeId: effectiveScopeId,
+          ...(activeConnector.instanceKey ? { instanceKey: activeConnector.instanceKey } : {}),
+        }
+      : {}),
+  };
+  const revision = snapshot.tasks[0]?.updatedAt ?? "";
+  const largeHistory = snapshot.tasks.length >= 1000;
+  const drillDown = fromAnalytics && activeTab === "runs" && largeHistory;
+  const pageFilter = {
+    index: historyPage,
+    stages:
+      runFilter === "all"
+        ? []
+        : runFilter === "active"
+          ? IssueAutomationStage.literals.filter(isStageActive)
+          : [runFilter],
+  };
+  const serverHistory = activeTab === "runs" && snapshot.supportsHistoryQuery;
+  const historyScope = showAnalytics ? analyticsScope : {};
+  const firstPass = useEnvironmentQuery(
+    (showAnalytics || serverHistory) && environmentId && snapshot.supportsFirstPassQuery
+      ? issueAutomationEnvironment.firstPass({
+          environmentId,
+          input: {
+            revision,
+            filter: {
+              ...historyScope,
+              ...((serverHistory || largeHistory) && snapshot.supportsHistoryQuery
+                ? { includeHistoryProjects: true }
+                : {}),
+              ...(drillDown && !snapshot.supportsHistoryQuery ? { historyPage: pageFilter } : {}),
+            },
+          },
+        })
+      : null,
+  );
+  const historyFilter = {
+    ...historyScope,
+    ...(runQuery.trim() ? { keyword: runQuery.trim() } : {}),
+    ...(runProject ? { project: runProject } : {}),
+  };
+  const history = useEnvironmentQuery(
+    serverHistory && environmentId
+      ? issueAutomationEnvironment.history({
+          environmentId,
+          input: { filter: { ...historyFilter, page: pageFilter }, revision },
+        })
+      : null,
+  );
+  const needsFilteredCounts = !!(runQuery.trim() || runProject) || !snapshot.supportsFirstPassQuery;
+  const filteredCounts = useEnvironmentQuery(
+    serverHistory && environmentId && needsFilteredCounts
+      ? issueAutomationEnvironment.history({
+          environmentId,
+          input: { filter: historyFilter, revision },
+        })
+      : null,
+  );
+  const analyticsSummary = showAnalytics
+    ? computeIssueAutomationAnalytics({
+        tasks: snapshot.tasks,
+        firstPass: snapshot.supportsFirstPassQuery ? (firstPass.data ?? undefined) : undefined,
+        nowMs,
+        range: analyticsRange,
+        scopeMode: analyticsScopeMode,
+        currentInstanceKey: activeConnector?.instanceKey,
+        currentConnectorId: activeConnector?.id ?? null,
+        currentScopeId: effectiveScopeId,
+        projectTitleById,
+      })
+    : undefined;
+
+  const runTasks = serverHistory
+    ? (history.data?.tasks ?? [])
+    : fromAnalytics && analyticsSummary
+      ? (firstPass.data?.history ?? analyticsSummary.filteredTasks)
+      : snapshot.tasks;
+  const taskGroups = groupIssueAutomationTasks(runTasks);
+  const runProjects = new Map<
+    string,
+    {
+      key: string;
+      name: string;
+      updatedAt: string;
+      groups: typeof taskGroups;
+      filter: NonNullable<IssueAutomationHistoryInput["project"]>;
+    }
+  >();
+  function projectGroup(
+    filter: NonNullable<IssueAutomationHistoryInput["project"]>,
+    scopeName: string,
+    issueUrl: string,
+  ) {
+    const { connectorId, scopeId, instanceKey } = filter;
+    const key = JSON.stringify([connectorId, instanceKey, scopeId]);
+    const found = runProjects.get(key);
+    if (found) return found;
+    const connector = snapshot.connectors.find((item) => item.id === connectorId);
+    let label = scopeName || scopeId;
+    if (instanceKey && connector?.instanceKey && connector.instanceKey !== instanceKey) {
+      label += ` · ${URL.parse(issueUrl)?.host ?? connectorId} (${instanceKey.slice(0, 8)})`;
+    } else if (!instanceKey && snapshot.supportsHistoryQuery) {
+      label += ` · ${gt`Unknown instance`}`;
+    }
+    const project = {
+      key,
+      filter,
+      name:
+        snapshot.connectors.length > 1
+          ? `${label} · ${connector?.name ?? connectorId} #${scopeId}`
+          : label,
+      updatedAt: "",
+      groups: [] as typeof taskGroups,
+    };
+    runProjects.set(key, project);
+    return project;
+  }
+  if (serverHistory) {
+    for (const { connectorId, scopeId, instanceKey, scopeName, issueUrl } of firstPass.data
+      ?.projects ?? []) {
+      projectGroup({ connectorId, scopeId, instanceKey }, scopeName, issueUrl);
+    }
+  }
+  for (const group of taskGroups) {
+    const { latest } = group;
+    const project = projectGroup(
+      {
+        connectorId: latest.connectorId,
+        scopeId: latest.scopeId,
+        instanceKey: latest.execution?.instanceKey ?? latest.historicalInstanceKey ?? null,
+      },
+      latest.scopeName,
+      latest.issueUrl,
+    );
+    project.groups.push(group);
+    for (const attempt of group.attempts) {
+      if (attempt.updatedAt > project.updatedAt) project.updatedAt = attempt.updatedAt;
+    }
+  }
+  const selectedProject = runProject
+    ? runProjects.get(
+        JSON.stringify([runProject.connectorId, runProject.instanceKey, runProject.scopeId]),
+      )
+    : undefined;
+  const selectedRunProject = selectedProject?.key ?? "all";
   const [scanningProfileId, setScanningProfileId] = useState<IssueAutomationProfile["id"] | null>(
     null,
   );
@@ -302,10 +466,14 @@ export function IssueAutomationPage() {
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [editingProfile, setEditingProfile] = useState<IssueAutomationProfile | null>(null);
 
-  const scopePrefKey = makeScopePrefKey(activeConnector?.id, effectiveScopeId);
+  const scopePrefKey =
+    (activeConnector?.bindingVersion ?? 0) > 0
+      ? JSON.stringify([activeConnector?.id, activeConnector?.instanceKey, effectiveScopeId])
+      : makeScopePrefKey(activeConnector?.id, effectiveScopeId);
   const issueSelectionScope = JSON.stringify([
     environmentId,
     activeConnector?.id,
+    activeConnector?.instanceKey,
     effectiveScopeId,
   ]);
   const checkedIssueKeys = checkedIssues?.scope === issueSelectionScope ? checkedIssues.keys : [];
@@ -366,6 +534,7 @@ export function IssueAutomationPage() {
 
   const clearIssueSelection = () => {
     setSelectedIssueKey(null);
+    setSelectedTaskId(null);
     setCheckedIssueKeys([]);
     setPage(1);
   };
@@ -452,7 +621,13 @@ export function IssueAutomationPage() {
     }));
   };
 
+  const handleRunSearch = (value: string) => {
+    setRunQuery(value);
+    setHistoryPage(0);
+  };
+
   const handleSelectRunFilter = (nextFilter: RunStatusFilter) => {
+    setHistoryPage(0);
     setPrefs((prev) => ({ ...prev, runFilter: nextFilter }));
   };
 
@@ -483,6 +658,7 @@ export function IssueAutomationPage() {
             environmentId,
             input: {
               connectorId: activeConnector.id,
+              ...(activeConnector.instanceKey ? { instanceKey: activeConnector.instanceKey } : {}),
               scopeId: effectiveScopeId,
               browseType,
               ...(keyword.trim() ? { keyword: keyword.trim() } : {}),
@@ -493,18 +669,17 @@ export function IssueAutomationPage() {
       : null,
   );
 
+  const selectedIssueSummary =
+    remoteIssuesQuery.data?.issues.find((issue) => issue.key === selectedIssueKey) ?? null;
   const activeTask: IssueAutomationTask | null =
     selectedTaskId !== null
-      ? (snapshot.tasks.find((t) => t.id === selectedTaskId) ?? null)
-      : selectedIssueKey !== null
-        ? (taskGroups.find(
-            ({ latest }) =>
-              latest.issueKey === selectedIssueKey && latest.connectorId === activeConnector?.id,
-          )?.latest ?? null)
-        : null;
-  const inspectingRun = inspectorTab === "trace" && activeTask !== null;
-  const detailConnectorId = inspectingRun ? activeTask.connectorId : activeConnector?.id;
-  const detailScopeId = inspectingRun ? activeTask.scopeId : effectiveScopeId;
+      ? (runTasks.find((t) => t.id === selectedTaskId) ??
+        snapshot.tasks.find((t) => t.id === selectedTaskId) ??
+        null)
+      : (snapshot.tasks.find((task) => task.id === selectedIssueSummary?.latestTaskId) ?? null);
+  const inspectingRun = selectedTaskId !== null;
+  const detailConnectorId = inspectingRun ? activeTask?.connectorId : activeConnector?.id;
+  const detailScopeId = inspectingRun ? (activeTask?.scopeId ?? "") : effectiveScopeId;
   const remoteDetailQuery = useEnvironmentQuery(
     environmentId !== null &&
       detailConnectorId !== undefined &&
@@ -514,6 +689,10 @@ export function IssueAutomationPage() {
       ? issueAutomationEnvironment.remoteIssueDetail({
           environmentId,
           input: {
+            ...(inspectingRun && activeTask ? { taskId: activeTask.id } : {}),
+            ...(!inspectingRun && activeConnector?.instanceKey
+              ? { instanceKey: activeConnector.instanceKey }
+              : {}),
             connectorId: detailConnectorId,
             scopeId: detailScopeId,
             issueKey: selectedIssueKey,
@@ -566,16 +745,12 @@ export function IssueAutomationPage() {
     }
     setPage(next);
   };
-  const selectedIssueSummary =
-    selectedIssueKey !== null ? (issues.find((i) => i.key === selectedIssueKey) ?? null) : null;
+
   const selectedDetail = remoteDetailQuery.data;
 
   const latestTask =
     activeTask &&
-    taskGroups.find(
-      ({ latest }) =>
-        latest.connectorId === activeTask.connectorId && latest.issueKey === activeTask.issueKey,
-    )?.latest;
+    taskGroups.find(({ latest }) => issueTaskKey(latest) === issueTaskKey(activeTask))?.latest;
   const canRetryRepair =
     activeTask?.repairOfTaskId !== undefined &&
     (activeTask.stage === "cancelled" || activeTask.stage === "failed");
@@ -603,9 +778,9 @@ export function IssueAutomationPage() {
     });
   };
 
-  const selectIssue = (issueKey: string, linkedTaskId: IssueAutomationTask["id"] | null) => {
+  const selectIssue = (issueKey: string) => {
     setSelectedIssueKey(issueKey);
-    setSelectedTaskId(linkedTaskId ?? null);
+    setSelectedTaskId(null);
     setInspectorTab("detail");
     setInspectorOpen(true);
   };
@@ -715,6 +890,7 @@ export function IssueAutomationPage() {
       environmentId,
       input: {
         connectorId: activeConnector.id,
+        ...(activeConnector.instanceKey ? { instanceKey: activeConnector.instanceKey } : {}),
         scopeId: effectiveScopeId,
         scopeName: effectiveScopeName,
         issueKeys: [...keysToRun],
@@ -773,6 +949,7 @@ export function IssueAutomationPage() {
       environmentId,
       input: {
         connectorId: task.connectorId,
+        ...(task.execution ? { instanceKey: task.execution.instanceKey } : {}),
         scopeId: task.scopeId,
         scopeName: task.scopeName,
         issueKeys: [task.issueKey],
@@ -794,10 +971,22 @@ export function IssueAutomationPage() {
     if (attempt) selectRun(attempt);
   };
 
-  const handleConfirmRepair = async (taskId: IssueAutomationTask["id"]) => {
+  const handleConfirmRepair = async (task: IssueAutomationTask) => {
     if (!environmentId || dispatching || !canConfirmRepair) return;
     setDispatching(true);
-    const result = await confirmRepairCmd({ environmentId, input: { taskId } });
+    const result = await confirmRepairCmd({
+      environmentId,
+      input: {
+        taskId: task.id,
+        ...(task.workspaceSync
+          ? {
+              workspaceBranch: task.workspaceSync.branch,
+              repairCommit: task.workspaceSync.repair,
+              targetHead: issueAutomationRepairTargetHead(task.workspaceSync),
+            }
+          : {}),
+      },
+    });
     setDispatching(false);
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);
@@ -829,7 +1018,10 @@ export function IssueAutomationPage() {
       environmentId,
       input: {
         connectorId: detailConnectorId,
-        action,
+        ...(!inspectingRun && activeConnector?.instanceKey
+          ? { instanceKey: activeConnector.instanceKey }
+          : {}),
+        action: inspectingRun && activeTask ? { ...action, taskId: activeTask.id } : action,
       },
     });
     setWritingBack(false);
@@ -867,36 +1059,63 @@ export function IssueAutomationPage() {
   };
 
   const groupCounts = {
-    all: taskGroups.length,
+    all: 0,
+    cancelled: 0,
     active: 0,
     paused: 0,
     needs_human: 0,
     completed: 0,
     failed: 0,
   };
+  const pagedHistory = serverHistory || (fromAnalytics && firstPass.data?.history !== undefined);
+  if (serverHistory) {
+    const counts = needsFilteredCounts
+      ? filteredCounts.data?.stageCounts
+      : firstPass.data?.stageCounts;
+    for (const { stage, count } of counts ?? []) {
+      groupCounts.all += count;
+      groupCounts[isStageActive(stage) ? "active" : stage] += count;
+    }
+  } else if (pagedHistory && analyticsSummary)
+    Object.assign(groupCounts, {
+      all: analyticsSummary.totalRunsCount,
+      completed: analyticsSummary.completedCount,
+      active: analyticsSummary.activeCount,
+      cancelled: analyticsSummary.cancelledCount,
+      paused: analyticsSummary.pausedCount,
+      needs_human: analyticsSummary.needsHumanCount,
+      failed: analyticsSummary.failedCount,
+    });
+
   const query = runQuery.trim().toLowerCase();
-  const filteredGroups = taskGroups.filter(({ latest, attempts }) => {
-    const stage = latest.stage;
-    const filter =
-      stage === "cancelled"
-        ? "all"
-        : isStageActive(stage)
-          ? "active"
-          : stage === "needs_human" || stage === "completed" || stage === "paused"
-            ? stage
-            : "failed";
-    if (filter !== "all") groupCounts[filter] += 1;
-    return (
-      (runFilter === "all" || runFilter === filter) &&
-      (!query ||
-        attempts.some(
-          (task) =>
-            task.displayKey.toLowerCase().includes(query) ||
-            task.issueTitle.toLowerCase().includes(query) ||
-            task.assignedModelLabel.toLowerCase().includes(query),
-        ))
-    );
-  });
+  const visibleProjects = selectedProject
+    ? [selectedProject]
+    : [...runProjects.values()].toSorted(
+        (a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.name.localeCompare(b.name),
+      );
+  const sections = visibleProjects
+    .map((project) => ({
+      ...project,
+      groups: project.groups.flatMap(({ key, attempts }) => {
+        const matching = attempts.filter((task) => {
+          const filter = isStageActive(task.stage) ? "active" : task.stage;
+          if (!pagedHistory) {
+            groupCounts.all += 1;
+            groupCounts[filter] += 1;
+          }
+          return (
+            (runFilter === "all" || runFilter === filter) &&
+            (serverHistory ||
+              !query ||
+              [task.displayKey, task.issueTitle, task.assignedModelLabel].some((value) =>
+                value.toLowerCase().includes(query),
+              ))
+          );
+        });
+        return matching[0] ? [{ key, latest: matching[0], attempts: matching }] : [];
+      }),
+    }))
+    .filter((project) => project.groups.length > 0);
 
   const checkedKeys = new Set(checkedIssueKeys);
   const visibleCheckedCount = issues.filter((issue) => checkedKeys.has(issue.key)).length;
@@ -907,14 +1126,17 @@ export function IssueAutomationPage() {
       <IssueAutomationInspectorContent
         environmentId={environmentId}
         connector={activeConnector}
-        issueSummary={selectedIssueSummary}
+        issueSummary={inspectingRun ? null : selectedIssueSummary}
         issueDetail={selectedDetail}
         detailLoading={remoteDetailQuery.isPending}
         detailError={remoteDetailQuery.error}
         onRefreshDetail={remoteDetailQuery.refresh}
         activeTask={activeTask}
         inspectorTab={inspectorTab}
-        onInspectorTabChange={setInspectorTab}
+        onInspectorTabChange={(tab) => {
+          if (tab === "trace" && activeTask) setSelectedTaskId(activeTask.id);
+          setInspectorTab(tab);
+        }}
         projects={envProjects}
         matchedProfile={matchedScopeProfile}
         adhocProjectId={resolvedProjectId}
@@ -935,8 +1157,9 @@ export function IssueAutomationPage() {
             ? () => void handleRunFromTask(repairSource, "repair")
             : undefined
         }
-        onConfirmRepair={canConfirmRepair ? (id) => void handleConfirmRepair(id) : undefined}
+        onConfirmRepair={canConfirmRepair ? handleConfirmRepair : undefined}
         canWriteBack={canWriteBack}
+        resolveAfterCommit={capabilities?.issueAutomationResolveAfterCommit === true}
         writingBack={writingBack}
         onManualWriteBack={handleManualWriteBack}
         onCancelTask={(taskId) => void handleCancelTask(taskId)}
@@ -1036,11 +1259,11 @@ export function IssueAutomationPage() {
           </WorkspacePageHeader>
 
           {snapshot.connectors.length > 0 ? (
-            <WorkspacePageToolbar>
+            <div className="shrink-0 border-b border-border/60 bg-background px-5 py-2 sm:px-7">
               <ToggleGroup
-                className="max-w-full flex-wrap"
-                variant="default"
+                variant="segmented"
                 size="segmented"
+                className="max-w-full flex-wrap"
                 aria-label={pageTitle}
                 value={[activeTab]}
                 onValueChange={(next) => {
@@ -1053,11 +1276,18 @@ export function IssueAutomationPage() {
                   <T>Issue list</T>
                 </Toggle>
                 <Toggle value="runs">
-                  <WorkflowIcon className="size-3.5" />
-                  <T>Runs</T>
                   {snapshot.activeRunCount > 0 ? (
-                    <span className="text-info tabular-nums">{snapshot.activeRunCount}</span>
-                  ) : null}
+                    <Spinner size="xs" />
+                  ) : (
+                    <WorkflowIcon className="size-3.5" />
+                  )}
+                  <T>Runs</T> (
+                  {serverHistory && firstPass.data?.stageCounts
+                    ? firstPass.data.stageCounts.reduce((total, row) => total + row.count, 0)
+                    : fromAnalytics && analyticsSummary
+                      ? analyticsSummary.totalRunsCount
+                      : snapshot.tasks.length}
+                  )
                 </Toggle>
                 <Toggle value="analytics">
                   <BarChart3Icon className="size-3.5" />
@@ -1068,7 +1298,7 @@ export function IssueAutomationPage() {
                   <T>Automation</T>
                 </Toggle>
               </ToggleGroup>
-            </WorkspacePageToolbar>
+            </div>
           ) : null}
 
           {snapshot.connectors.length === 0 ? (
@@ -1412,7 +1642,7 @@ export function IssueAutomationPage() {
                           <button
                             type="button"
                             aria-current={selected ? "true" : undefined}
-                            onClick={() => selectIssue(issue.key, issue.latestTaskId)}
+                            onClick={() => selectIssue(issue.key)}
                             className={cn(PULL_REQUEST_ROW_CLASS, "min-w-0 flex-1 py-1.5")}
                           >
                             <RemoteIssueStatusGlyph
@@ -1633,6 +1863,11 @@ export function IssueAutomationPage() {
                         </span>
                       </span>
                     </Toggle>
+                    {groupCounts.cancelled > 0 || runFilter === "cancelled" ? (
+                      <Toggle value="cancelled">
+                        <T>Stopped</T> {groupCounts.cancelled}
+                      </Toggle>
+                    ) : null}
                     <Toggle value="failed">
                       <span className="inline-flex items-center gap-1.5">
                         <XCircleIcon />
@@ -1646,219 +1881,321 @@ export function IssueAutomationPage() {
                     </Toggle>
                   </ToggleGroup>
 
-                  <div className="min-w-36 flex-1 sm:max-w-sm">
-                    <PullRequestSearchInput
-                      value={runQuery}
-                      label={gt`Search automation runs`}
-                      placeholder={gt`Filter runs by bug, title, or model…`}
-                      onChange={setRunQuery}
-                      onSubmit={setRunQuery}
-                    />
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+                    {pagedHistory &&
+                      (historyPage > 0 ||
+                        groupCounts[runFilter] > ISSUE_AUTOMATION_HISTORY_PAGE_SIZE) && (
+                        <>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={gt`Previous page`}
+                            disabled={historyPage === 0}
+                            onClick={() => setHistoryPage(historyPage - 1)}
+                          >
+                            <ChevronLeftIcon />
+                          </Button>
+                          <span>
+                            <T>Page</T> {historyPage + 1}
+                          </span>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={gt`Next page`}
+                            disabled={
+                              (historyPage + 1) * ISSUE_AUTOMATION_HISTORY_PAGE_SIZE >=
+                              groupCounts[runFilter]
+                            }
+                            onClick={() => setHistoryPage(historyPage + 1)}
+                          >
+                            <ChevronRightIcon />
+                          </Button>
+                        </>
+                      )}
+                    {fromAnalytics && (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          setFromAnalytics(false);
+                          setHistoryPage(0);
+                        }}
+                      >
+                        <T>Clear analytics scope</T>
+                      </Button>
+                    )}
+                    <Select
+                      value={selectedRunProject}
+                      onValueChange={(next) => {
+                        if (next) {
+                          setRunProject(runProjects.get(next)?.filter);
+                          setHistoryPage(0);
+                          setInspectorOpen(false);
+                        }
+                      }}
+                    >
+                      <SelectTrigger size="sm" className="max-w-48" aria-label={gt`Project scope`}>
+                        <SelectValue>{selectedProject?.name ?? gt`All projects`}</SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup>
+                        <SelectItem value="all">{gt`All projects`}</SelectItem>
+                        {[...runProjects.values()]
+                          .toSorted((a, b) => a.name.localeCompare(b.name))
+                          .map(({ key, name }) => (
+                            <SelectItem key={key} value={key}>
+                              {name}
+                            </SelectItem>
+                          ))}
+                      </SelectPopup>
+                    </Select>
+                    <div className="min-w-48 flex-1 sm:max-w-sm">
+                      <PullRequestSearchInput
+                        value={runQuery}
+                        label={gt`Search automation runs`}
+                        placeholder={gt`Filter runs by bug, title, or model…`}
+                        onChange={handleRunSearch}
+                        onSubmit={handleRunSearch}
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
 
-              <div className="@container/run-list topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-4 py-2 sm:px-6">
-                {filteredGroups.length === 0 ? (
+              {/* Independent Scrollable Run Rows */}
+              <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-16 sm:px-7">
+                {serverHistory && history.isPending && !history.data ? (
+                  <Spinner className="mx-auto my-12" />
+                ) : serverHistory && (history.error || filteredCounts.error || firstPass.error) ? (
+                  <Alert variant="error">
+                    <AlertDescription>
+                      {history.error ?? filteredCounts.error ?? firstPass.error}
+                    </AlertDescription>
+                  </Alert>
+                ) : sections.length === 0 ? (
                   <Empty size="compact" className="my-12">
                     <EmptyHeader>
                       <EmptyMedia variant="icon">
                         <BotIcon />
                       </EmptyMedia>
                       <EmptyTitle>
-                        <T>No automation runs</T>
-                      </EmptyTitle>
-                      <EmptyDescription>
-                        {taskGroups.length > 0 ? (
-                          <T>Try changing the search or filters.</T>
+                        {taskGroups.length || runQuery.trim() || runProject ? (
+                          gt`No results found.`
                         ) : (
-                          <T>Start a diagnosis from the issue list.</T>
+                          <T>No automation runs</T>
                         )}
-                      </EmptyDescription>
+                      </EmptyTitle>
+                      {taskGroups.length === 0 && !runQuery.trim() && !runProject && (
+                        <EmptyDescription>
+                          <T>
+                            Select any issue in the Issues view to start diagnosis, or enable an
+                            unattended polling rule.
+                          </T>
+                        </EmptyDescription>
+                      )}
                     </EmptyHeader>
                   </Empty>
                 ) : (
-                  <div className="flex flex-col gap-0.5">
-                    {filteredGroups.map(({ key, latest: task, attempts }) => {
-                      const selected = inspectorActive && activeTask?.id === task.id;
-                      const repoTitle =
-                        envProjects.find((p) => p.id === task.targetProjectId)?.title ?? null;
-                      const hasHistory = attempts.length > 1;
-                      const historyLabel = hasHistory
-                        ? gt`Execution history · ${{ count: attempts.length }} runs`
-                        : undefined;
-                      const canCancel = isTaskCancellable(task);
-                      return (
-                        <Collapsible key={key}>
-                          <div
-                            className={cn(
-                              "grid grid-cols-[minmax(0,1fr)] items-center gap-x-2.5 rounded-lg border border-transparent px-3 py-1.5 transition-all duration-150 @min-[48rem]/run-list:grid-cols-[minmax(0,1fr)_auto]",
-                              selected
-                                ? "border-border/60 bg-accent text-accent-foreground shadow-xs"
-                                : "hover:border-border/40 hover:bg-accent/50",
-                            )}
-                          >
-                            <button
-                              type="button"
-                              aria-current={selected ? "true" : undefined}
-                              onClick={() => selectRun(task)}
-                              className={cn(PULL_REQUEST_ROW_CLASS, "min-w-0 flex-1 py-1.5")}
-                            >
-                              <TaskStageGlyph stage={task.stage} />
-                              <PullRequestRowLines
-                                number={
-                                  <span className={PULL_REQUEST_ROW_NUMBER_CLASS}>
-                                    {formatIssueNumber(task.displayKey, task.issueKey)}
-                                  </span>
-                                }
-                                title={cleanIssueText(task.issueTitle)}
-                                signals={
-                                  <>
-                                    <SeverityIndicator severity={task.severity} />
-                                    <StageBadge stage={task.stage} task={task} />
-                                    {task.commentSyncedAt ? (
-                                      <Badge variant="outline" size="sm">
-                                        <T>Synced</T>
-                                      </Badge>
-                                    ) : null}
-                                  </>
-                                }
-                                meta={
-                                  <PullRequestMetaLine className="min-w-0 truncate">
-                                    <span className="truncate">{task.scopeName}</span>
-                                    {repoTitle ? (
-                                      <span className="inline-flex shrink-0 items-center gap-1">
-                                        <FolderGit2Icon className="size-3" />
-                                        {repoTitle}
-                                      </span>
-                                    ) : null}
-                                    <span className="truncate font-mono">
-                                      {task.assignedModelLabel}
-                                    </span>
-                                    {task.worktreeBranch ? (
-                                      <span className="inline-flex shrink-0 items-center gap-1 font-mono">
-                                        <GitBranchIcon className="size-3" />
-                                        {task.worktreeBranch}
-                                      </span>
-                                    ) : null}
-                                  </PullRequestMetaLine>
-                                }
-                              />
-                            </button>
-
-                            <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
-                              {hasHistory ? (
-                                <CollapsibleTrigger
-                                  aria-label={historyLabel}
-                                  title={historyLabel}
-                                  render={<Button variant="ghost-muted" size="xs" />}
-                                >
-                                  <HistoryIcon className="size-3.5" />
-                                  <span className="tabular-nums">{attempts.length}</span>
-                                </CollapsibleTrigger>
-                              ) : null}
-                              <TaskDurationBadge task={task} environmentId={environmentId} />
-                              <span className="hidden w-16 shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground tabular-nums sm:inline-block">
-                                <RelativeTime timestamp={task.updatedAt} />
-                              </span>
-                              <div className="flex shrink-0 items-center justify-end">
-                                {task.repairOfTaskId !== undefined ? (
-                                  <Button
-                                    size="xs"
-                                    variant="outline"
-                                    onClick={() => selectRun(task)}
-                                  >
-                                    {task.stage === "needs_human" ? (
-                                      <T>Review repair</T>
-                                    ) : isStageActive(task.stage) ? (
-                                      <T>View progress</T>
-                                    ) : (
-                                      <T>View repair</T>
-                                    )}
-                                  </Button>
-                                ) : canCancel && environmentId ? (
-                                  <Button
-                                    size="xs"
-                                    variant="ghost-destructive"
-                                    className="shrink-0"
-                                    onClick={() => void handleCancelTask(task.id)}
-                                  >
-                                    <XIcon className="size-3.5" />
-                                    {task.stage === "cancelling" ? (
-                                      <T>Retry cancellation</T>
-                                    ) : (
-                                      <T>Cancel</T>
-                                    )}
-                                  </Button>
-                                ) : supportsRetry &&
-                                  task.stage === "cancelled" &&
-                                  task.actionMode === "diagnose_only" ? (
-                                  <Button
-                                    size="xs"
-                                    variant="outline"
-                                    className="shrink-0"
-                                    disabled={dispatching}
-                                    onClick={() => void handleRunFromTask(task, "retry")}
-                                  >
-                                    <PlayIcon className="size-3.5" />
-                                    <T>Run diagnosis again</T>
-                                  </Button>
-                                ) : task.stage === "completed" &&
-                                  task.actionMode === "diagnose_only" &&
-                                  task.diagnosisReport ? (
-                                  <Button
-                                    size="xs"
-                                    variant="outline"
-                                    onClick={() => selectRun(task)}
-                                  >
-                                    <T>View diagnosis</T>
-                                  </Button>
-                                ) : task.primaryThreadId ? (
-                                  <Button
-                                    size="xs"
-                                    variant="outline"
-                                    className="shrink-0"
-                                    onClick={() => openThread(task.primaryThreadId!)}
-                                  >
-                                    <MessageSquareIcon className="size-3.5" />
-                                    <T>Open Thread</T>
-                                  </Button>
-                                ) : null}
-                              </div>
-                            </div>
-                          </div>
-                          {hasHistory ? (
-                            <CollapsiblePanel animate={false}>
-                              <div className="my-1 ms-5 flex flex-col gap-1 border-s border-border/60 ps-3">
-                                {attempts.map((attempt, index) => (
+                  <div className="flex flex-col gap-2">
+                    {sections.map((section) => (
+                      <Collapsible key={section.key} defaultOpen>
+                        <h2>
+                          <CollapsibleTrigger className="flex w-full items-center gap-2 border-b border-border/50 px-1 py-2 text-left text-sm font-medium hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-panel-open:[&_svg]:rotate-90">
+                            <ChevronRightIcon
+                              aria-hidden
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                            />
+                            <span className="truncate">{section.name}</span>
+                            <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
+                              {gt`${plural({ count: section.groups.length }, { one: part`${{ count: section.groups.length }} item`, other: part`${{ count: section.groups.length }} items` })}`}
+                            </span>
+                          </CollapsibleTrigger>
+                        </h2>
+                        <CollapsiblePanel animate={false}>
+                          <div className="flex flex-col gap-0.5">
+                            {section.groups.map(({ key, latest: task, attempts }) => {
+                              const selected = inspectorActive && activeTask?.id === task.id;
+                              const repoTitle =
+                                envProjects.find((p) => p.id === task.targetProjectId)?.title ??
+                                null;
+                              const hasHistory = attempts.length > 1;
+                              const canCancel = isTaskCancellable(task);
+                              return (
+                                <Collapsible key={key}>
                                   <div
-                                    key={attempt.id}
-                                    className="flex flex-wrap items-center gap-2 py-1 pe-3 text-xs"
+                                    className={cn(
+                                      "flex flex-col items-stretch gap-1 rounded-md px-3 py-1 transition-colors sm:flex-row sm:items-center sm:gap-2",
+                                      selected
+                                        ? "bg-accent text-accent-foreground"
+                                        : "hover:bg-accent/60",
+                                    )}
                                   >
-                                    <span className="text-muted-foreground">
-                                      {gt`Run ${{ number: attempts.length - index }}`}
-                                    </span>
-                                    <StageBadge stage={attempt.stage} task={attempt} />
-                                    <RelativeTime timestamp={attempt.createdAt} />
-                                    <Button
-                                      size="xs"
-                                      variant="ghost-muted"
-                                      onClick={() => selectRun(attempt)}
+                                    <button
+                                      type="button"
+                                      aria-current={selected ? "true" : undefined}
+                                      onClick={() => selectRun(task)}
+                                      className={cn(PULL_REQUEST_ROW_CLASS, "min-w-0 flex-1 py-2")}
                                     >
-                                      {attempt.diagnosisReport !== null ? (
-                                        <T>View result</T>
-                                      ) : (
-                                        <T>View logs</T>
-                                      )}
-                                    </Button>
+                                      <TaskStageGlyph stage={task.stage} />
+                                      <PullRequestRowLines
+                                        number={
+                                          <span className={PULL_REQUEST_ROW_NUMBER_CLASS}>
+                                            {formatIssueNumber(task.displayKey, task.issueKey)}
+                                          </span>
+                                        }
+                                        title={cleanIssueText(task.issueTitle)}
+                                        signals={
+                                          <>
+                                            <SeverityIndicator severity={task.severity} />
+                                            <StageBadge stage={task.stage} task={task} />
+                                            {task.commentSyncedAt ? (
+                                              <Badge variant="outline" size="sm">
+                                                <T>Synced</T>
+                                              </Badge>
+                                            ) : null}
+                                          </>
+                                        }
+                                        meta={
+                                          <PullRequestMetaLine className="min-w-0 truncate">
+                                            {repoTitle ? (
+                                              <span className="inline-flex shrink-0 items-center gap-1">
+                                                <FolderGit2Icon className="size-3" />
+                                                {repoTitle}
+                                              </span>
+                                            ) : null}
+                                            <span className="truncate font-mono">
+                                              {task.assignedModelLabel}
+                                            </span>
+                                            {task.worktreeBranch ? (
+                                              <span className="inline-flex shrink-0 items-center gap-1 font-mono">
+                                                <GitBranchIcon className="size-3" />
+                                                {task.worktreeBranch}
+                                              </span>
+                                            ) : null}
+                                          </PullRequestMetaLine>
+                                        }
+                                      />
+                                    </button>
+
+                                    <div className="flex flex-wrap items-center justify-end gap-2 sm:shrink-0 sm:gap-3 sm:pl-2">
+                                      {hasHistory ? (
+                                        <CollapsibleTrigger
+                                          render={<Button variant="ghost-muted" size="xs" />}
+                                        >
+                                          <ChevronDownIcon className="size-3.5" />
+                                          {gt`Execution history · ${{ count: attempts.length }} runs`}
+                                        </CollapsibleTrigger>
+                                      ) : null}
+                                      <div className="flex min-w-16 items-center justify-end">
+                                        <TaskDurationBadge
+                                          task={task}
+                                          environmentId={environmentId}
+                                        />
+                                      </div>
+                                      <span className="hidden w-16 shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground tabular-nums sm:inline-block">
+                                        <RelativeTime timestamp={task.updatedAt} />
+                                      </span>
+                                      <div className="flex w-22 shrink-0 items-center justify-end">
+                                        {task.repairOfTaskId !== undefined ? (
+                                          <Button
+                                            size="xs"
+                                            variant="outline"
+                                            onClick={() => selectRun(task)}
+                                          >
+                                            {task.stage === "needs_human" ? (
+                                              <T>Review repair</T>
+                                            ) : isStageActive(task.stage) ? (
+                                              <T>View progress</T>
+                                            ) : (
+                                              <T>View repair</T>
+                                            )}
+                                          </Button>
+                                        ) : canCancel && environmentId ? (
+                                          <Button
+                                            size="xs"
+                                            variant="ghost-destructive"
+                                            className="shrink-0"
+                                            onClick={() => void handleCancelTask(task.id)}
+                                          >
+                                            <XIcon className="size-3.5" />
+                                            {task.stage === "cancelling" ? (
+                                              <T>Retry cancellation</T>
+                                            ) : (
+                                              <T>Cancel</T>
+                                            )}
+                                          </Button>
+                                        ) : supportsRetry &&
+                                          task.stage === "cancelled" &&
+                                          task.actionMode === "diagnose_only" ? (
+                                          <Button
+                                            size="xs"
+                                            variant="outline"
+                                            className="shrink-0"
+                                            disabled={dispatching}
+                                            onClick={() => void handleRunFromTask(task, "retry")}
+                                          >
+                                            <PlayIcon className="size-3.5" />
+                                            <T>Run diagnosis again</T>
+                                          </Button>
+                                        ) : task.stage === "completed" &&
+                                          task.actionMode === "diagnose_only" &&
+                                          task.diagnosisReport ? (
+                                          <Button
+                                            size="xs"
+                                            variant="outline"
+                                            onClick={() => selectRun(task)}
+                                          >
+                                            <T>View diagnosis</T>
+                                          </Button>
+                                        ) : task.primaryThreadId ? (
+                                          <Button
+                                            size="xs"
+                                            variant="outline"
+                                            className="shrink-0"
+                                            onClick={() => openThread(task.primaryThreadId!)}
+                                          >
+                                            <MessageSquareIcon className="size-3.5" />
+                                            <T>Open Thread</T>
+                                          </Button>
+                                        ) : null}
+                                      </div>
+                                    </div>
                                   </div>
-                                ))}
-                              </div>
-                            </CollapsiblePanel>
-                          ) : null}
-                        </Collapsible>
-                      );
-                    })}
+                                  {hasHistory ? (
+                                    <CollapsiblePanel animate={false}>
+                                      <div className="my-1 ms-5 flex flex-col gap-1 border-s border-border/60 ps-3">
+                                        {attempts.map((attempt, index) => (
+                                          <div
+                                            key={attempt.id}
+                                            className="flex flex-wrap items-center gap-2 py-1 pe-3 text-xs"
+                                          >
+                                            <span className="text-muted-foreground">
+                                              {gt`Run ${{ number: attempts.length - index }}`}
+                                            </span>
+                                            <StageBadge stage={attempt.stage} task={attempt} />
+                                            <RelativeTime timestamp={attempt.createdAt} />
+                                            <Button
+                                              size="xs"
+                                              variant="ghost-muted"
+                                              onClick={() => selectRun(attempt)}
+                                            >
+                                              {attempt.diagnosisReport !== null ? (
+                                                <T>View result</T>
+                                              ) : (
+                                                <T>View logs</T>
+                                              )}
+                                            </Button>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </CollapsiblePanel>
+                                  ) : null}
+                                </Collapsible>
+                              );
+                            })}
+                          </div>
+                        </CollapsiblePanel>
+                      </Collapsible>
+                    ))}
                   </div>
                 )}
               </div>
@@ -1925,23 +2262,23 @@ export function IssueAutomationPage() {
               </div>
 
               <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-4 pt-4 sm:px-6">
-                <IssueAutomationAnalyticsView
-                  summary={computeIssueAutomationAnalytics({
-                    tasks: snapshot.tasks,
-                    range: analyticsRange,
-                    scopeMode: analyticsScopeMode,
-                    currentConnectorId: activeConnector?.id ?? null,
-                    currentScopeId: effectiveScopeId,
-                    projectTitleById,
-                  })}
-                  onJumpToRuns={(targetFilter) => {
-                    setPrefs((prev) => ({
-                      ...prev,
-                      activeTab: "runs",
-                      runFilter: targetFilter,
-                    }));
-                  }}
-                />
+                {analyticsSummary && (
+                  <IssueAutomationAnalyticsView
+                    summary={analyticsSummary}
+                    onJumpToRuns={(targetFilter) => {
+                      setHistoryPage(0);
+                      setFromAnalytics(true);
+                      setRunProject(undefined);
+                      setRunQuery("");
+                      setInspectorOpen(false);
+                      setPrefs((prev) => ({
+                        ...prev,
+                        activeTab: "runs",
+                        runFilter: targetFilter,
+                      }));
+                    }}
+                  />
+                )}
               </div>
             </div>
           ) : (
@@ -2035,7 +2372,15 @@ export function IssueAutomationPage() {
           environmentId={environmentId}
           platforms={snapshot.platforms}
           initial={editingConnector}
-          onSaved={(saved) => {
+          onSaved={(saved, pausedRuleCount) => {
+            if (pausedRuleCount > 0) {
+              toastManager.add({
+                type: "warning",
+                title: gt`Connected to ZenTao`,
+                description: gt`Rules paused because their products are inaccessible: ${{ count: pausedRuleCount }}.`,
+                actionProps: { children: gt`View rules`, onClick: () => setActiveTab("rules") },
+              });
+            }
             if (!editingConnector) {
               handleSelectConnector(saved.id);
             } else if (saved.id === activeConnector?.id) {

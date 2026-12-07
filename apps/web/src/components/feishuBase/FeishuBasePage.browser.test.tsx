@@ -1,12 +1,18 @@
-import type { FeishuBaseConnectionState } from "@t3tools/contracts";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { EnvironmentId, type FeishuBaseConnectionState } from "@t3tools/contracts";
+import { AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
+import { serverEnvironment } from "~/state/server";
 import { act, render } from "../../../test/render";
 import { FeishuBasePage } from "./FeishuBasePage";
 
-const { hasCloudPublicConfig, run } = vi.hoisted(() => ({
+const { hasCloudPublicConfig, readCachedTask, run } = vi.hoisted(() => ({
   hasCloudPublicConfig: vi.fn(),
+  readCachedTask: vi.fn<() => { tasks: Array<{ webhook: { url: string | null } }> }>(() => ({
+    tasks: [],
+  })),
   run: vi.fn(),
 }));
 
@@ -30,6 +36,15 @@ vi.mock("~/state/environments", async (original) => ({
   useEnvironment: () => ({ connection: { phase: "connected" } }),
 }));
 vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: () => run }));
+vi.mock("~/state/server", async (original) => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const module = await original<typeof import("~/state/server")>();
+  const taskList = Atom.make(() => AsyncResult.success(readCachedTask()));
+  return {
+    ...module,
+    serverEnvironment: { ...module.serverEnvironment, scheduledTasksLive: () => taskList },
+  };
+});
 vi.mock("../settings/ScheduledTasksSettings", () => ({ ScheduledTasksSettings: () => null }));
 
 const ready: FeishuBaseConnectionState = {
@@ -40,6 +55,20 @@ const ready: FeishuBaseConnectionState = {
   error: null,
 };
 
+function CachedTaskUrl() {
+  const cached = useAtomValue(
+    serverEnvironment.scheduledTasksLive({
+      environmentId: EnvironmentId.make("laptop"),
+      input: {},
+    }),
+  );
+  return (
+    <span data-testid="cached-task-url">
+      {cached._tag === "Success" ? cached.value.tasks[0]?.webhook?.url : null}
+    </span>
+  );
+}
+
 it("offers stable webhook setup on the selected environment without starting a temporary tunnel", async () => {
   hasCloudPublicConfig.mockReturnValue(true);
   run.mockReset().mockResolvedValue({ _tag: "Success", value: ready });
@@ -49,6 +78,27 @@ it("offers stable webhook setup on the selected environment without starting a t
     .element(screen.getByRole("link", { name: "Set up T3 Connect" }))
     .toHaveAttribute("href", "/settings/access?machine=laptop");
   expect(run.mock.calls.map(([request]) => request.input.action)).toEqual(["status"]);
+});
+
+it("refreshes the existing task list when returning after enabling T3 Connect", async () => {
+  hasCloudPublicConfig.mockReturnValue(true);
+  readCachedTask.mockReset().mockReturnValue({ tasks: [{ webhook: { url: null } }] });
+  const status = Promise.withResolvers<{ _tag: "Success"; value: FeishuBaseConnectionState }>();
+  run.mockReset().mockReturnValue(status.promise);
+
+  await using screen = await render(
+    <RegistryContext.Provider value={AtomRegistry.make()}>
+      <CachedTaskUrl />
+      <FeishuBasePage />
+    </RegistryContext.Provider>,
+  );
+  const url = "https://relay.example.test/v1/hooks/environment/task/token";
+  await expect.element(screen.getByTestId("cached-task-url")).toHaveTextContent("");
+  readCachedTask.mockReturnValue({ tasks: [{ webhook: { url } }] });
+  await act(async () =>
+    status.resolve({ _tag: "Success", value: { ...ready, ingress: "managed" } }),
+  );
+  await expect.element(screen.getByTestId("cached-task-url")).toHaveTextContent(url);
 });
 
 it("shows progress and a visible error when the temporary connection is rate limited", async () => {

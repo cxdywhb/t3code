@@ -1,4 +1,5 @@
 import { DEFAULT_SERVER_SETTINGS, PositiveInt } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -85,7 +86,10 @@ function makeHttpPrHarness(input: {
       ),
   });
 
-  const credentialsLayer = GitLabCredentials.layer.pipe(Layer.provide(hostLayer));
+  const credentialsLayer = GitLabCredentials.layer.pipe(
+    Layer.provide(hostLayer),
+    Layer.provide(Layer.succeed(HostProcess.Environment, {})),
+  );
   const prCliLayer = GitLabPullRequestCli.layer.pipe(
     Layer.provide(cliSubprocessLayer),
     Layer.provide(httpLayer),

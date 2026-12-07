@@ -15,6 +15,7 @@ import {
   type VcsListRefsInput,
   type VcsListRefsResult,
   type GitManagerServiceError,
+  type VcsError,
   type GitPreparePullRequestThreadInput,
   type GitPreparePullRequestThreadResult,
   type GitPullRequestRefInput,
@@ -30,6 +31,7 @@ import {
 } from "@t3tools/contracts";
 
 import { trimAsciiWhitespace } from "@t3tools/contracts";
+import { makeRepairWorkspace } from "./repairWorkspace.ts";
 import * as GitManager from "./GitManager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
@@ -37,7 +39,7 @@ import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
 export class GitWorkflowService extends Context.Service<
   GitWorkflowService,
-  {
+  ReturnType<typeof makeRepairWorkspace> & {
     readonly repositoryRoot: (cwd: string) => Effect.Effect<string | null, GitManagerServiceError>;
     readonly hasCommit: (input: {
       readonly cwd: string;
@@ -199,6 +201,9 @@ function nonRepositoryListRefs(): VcsListRefsResult {
   };
 }
 
+const detectionDetail = (cause: VcsError, fallback: string) =>
+  cause._tag === "VcsRepositoryDetectionError" ? cause.detail : fallback;
+
 /** @public */
 export const make = Effect.gen(function* () {
   const registry = yield* VcsDriverRegistry.VcsDriverRegistry;
@@ -223,7 +228,10 @@ export const make = Effect.gen(function* () {
           new GitManagerError({
             operation,
             cwd,
-            detail: "Failed to resolve the VCS driver for this Git workflow.",
+            detail: detectionDetail(
+              cause,
+              "Failed to resolve the VCS driver for this Git workflow.",
+            ),
             cause,
           }),
       ),
@@ -242,7 +250,10 @@ export const make = Effect.gen(function* () {
             operation,
             command: "vcs-route",
             cwd,
-            detail: "Failed to resolve the VCS driver for this Git command.",
+            detail: detectionDetail(
+              cause,
+              "Failed to resolve the VCS driver for this Git command.",
+            ),
             cause,
           }),
       ),
@@ -300,6 +311,7 @@ export const make = Effect.gen(function* () {
       ensureGit(operation, input.cwd).pipe(Effect.andThen(run(input)));
 
   return GitWorkflowService.of({
+    ...makeRepairWorkspace(git, fileSystem),
     repositoryRoot: Effect.fn("GitWorkflowService.repositoryRoot")(function (cwd) {
       return registry.detect({ cwd }).pipe(
         Effect.map((handle) => (handle?.kind === "git" ? handle.repository.rootPath : null)),

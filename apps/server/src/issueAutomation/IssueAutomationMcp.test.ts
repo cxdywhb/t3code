@@ -1,4 +1,7 @@
 import { assert, expect, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as FileSystem from "effect/FileSystem";
+import type { PlatformCredentials } from "./plugin/IssuePlatformPlugin.ts";
 import * as Effect from "effect/Effect";
 import { vi } from "vite-plus/test";
 
@@ -52,6 +55,9 @@ it.effect(
               code_challenge_methods_supported: ["S256"],
               token_endpoint_auth_methods_supported: ["none"],
             });
+          case "/signed-asset":
+            assert.equal(new Headers(init?.headers).has("authorization"), false);
+            return new Response("record missing");
           case "/register":
             return Response.json({
               ...JSON.parse(String(init?.body)),
@@ -116,13 +122,29 @@ it.effect(
                         products: args.page === 1 ? { 5: "App" } : { 60: "Newer product" },
                         pager: { pageTotal: 2 },
                       }
-                    : {
-                        bugs: [
-                          { id: "9", product: "5", title: "Something broke", status: "active" },
-                        ],
-                        productName: "App",
-                        pager: { recTotal: 1 },
-                      };
+                    : name === "get_bug"
+                      ? {
+                          bug: {
+                            id: "9",
+                            product: "5",
+                            steps: "Refresh",
+                            files: { "7": { title: "session.log" }, "8": { title: "clip.mp4" } },
+                          },
+                          imageDownloads: {
+                            steps: [
+                              { fileId: "9", downloadUrl: endpoint.origin + "/signed-asset" },
+                            ],
+                          },
+                        }
+                      : name === "bug_file_download"
+                        ? { downloadUrl: endpoint.origin + "/signed-asset" }
+                        : {
+                            bugs: [
+                              { id: "9", product: "5", title: "Something broke", status: "active" },
+                            ],
+                            productName: "App",
+                            pager: { recTotal: 1 },
+                          };
                 result = {
                   content: [{ type: "text", text: JSON.stringify({ source: "fixture", data }) }],
                 };
@@ -183,25 +205,57 @@ it.effect(
       assert.equal(stored?.redirectUri, redirectUri.href);
       grant = "renewed-token";
       const renewedSession = new McpAuthorization(endpoint, "new-state", stored);
+      const credentials: PlatformCredentials = {
+        mcpUrl: endpoint.href,
+        baseUrl,
+        withClient: (operation, run) =>
+          Effect.tryPromise({
+            try: (signal) => renewedSession.withClient(signal, run),
+            catch: (cause) => new IssueAutomationError({ operation, detail: String(cause) }),
+          }),
+      };
       const page = yield* adapter.listIssues({
         scopeId: "5",
         browseType: "all",
         page: 1,
         pageSize: 25,
-        credentials: {
-          baseUrl,
-          withClient: (operation, run) =>
-            Effect.tryPromise({
-              try: (signal) => renewedSession.withClient(signal, run),
-              catch: (cause) => new IssueAutomationError({ operation, detail: String(cause) }),
-            }),
-        },
+        credentials,
       });
       assert.equal(page.items[0]?.url, `${baseUrl}/bug-view-9.html`);
       assert.deepEqual(grants, ["authorization_code", "refresh_token"]);
       assert.deepEqual(toolsCalled, ["list_products", "list_products", "search_bugs"]);
+      const detail = yield* adapter.getIssueDetail({ credentials, issueKey: "9", scopeId: "5" });
+      expect(detail.evidenceFiles?.map((f) => [f.id, f.kind])).toEqual([
+        ["7", "log"],
+        ["8", "video"],
+        ["9", "image"],
+      ]);
+      const fs = yield* FileSystem.FileSystem;
+      const destination = (yield* fs.makeTempDirectoryScoped()) + "/fixture.log";
+      yield* adapter.downloadAttachment!({
+        credentials,
+        issueKey: "9",
+        file: detail.evidenceFiles![0]!,
+        destination,
+      });
+      expect(yield* fs.readFileString(destination)).toBe("record missing");
+      const capped = destination + ".limited";
+      expect(
+        (yield* Effect.result(
+          adapter.downloadAttachment!({
+            credentials,
+            issueKey: "9",
+            file: detail.evidenceFiles![0]!,
+            destination: capped,
+            maxBytes: 4,
+          }),
+        ))._tag,
+      ).toBe("Failure");
+      expect(yield* fs.exists(capped)).toBe(false);
+      expect(yield* fs.exists(capped + ".part")).toBe(false);
+      expect(toolsCalled.at(-1)).toBe("bug_file_download");
       assert.equal(renewedSession.credentials?.tokens.access_token, "renewed-token");
-    }),
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it("accepts a full HTTPS endpoint without exposing credentials in its URL", () => {

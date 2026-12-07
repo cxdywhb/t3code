@@ -132,6 +132,7 @@ export async function reopenClosedView(
           ref,
           surface.relativePath,
           surface.revealLine ?? undefined,
+          surface.tabMode,
           surface.preferMarkdownPreview,
         );
         if (typeof surface.folderTrail === "string") {

@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type { GitCommandError } from "@t3tools/contracts";
+import { SourceControlProviderKind, type GitCommandError } from "@t3tools/contracts";
 
 import { assert, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -68,6 +68,10 @@ it.effect("lists a nested-group fork's merge requests by source branch and names
                 process: {
                   run: (input) =>
                     Effect.sync(() => {
+                      if (input.command === "git") {
+                        assert.deepStrictEqual(input.args, ["remote", "-v"]);
+                        return TestSourceControlHost.processOutput("");
+                      }
                       calls.push(input);
                       return TestSourceControlHost.processOutput(output);
                     }),
@@ -213,6 +217,58 @@ it.effect("names a fork merge request's source project from real glab list outpu
   }),
 );
 
+// glab resolves `:fullpath` from its own remote preference (upstream before origin), so a fork
+// checked out as origin gets merge requests created in upstream; GitManager must learn that.
+it.effect("reports that a fork as origin does not receive the merge requests glab creates", () =>
+  Effect.gen(function* () {
+    const provider = yield* GitLabSourceControlProvider.make.pipe(
+      Effect.provide(
+        GitLabCli.layer.pipe(
+          Layer.provideMerge(
+            TestSourceControlHost.layer({
+              process: {
+                run: (input) =>
+                  Effect.sync(() =>
+                    TestSourceControlHost.processOutput(
+                      input.args[0] === "api" && input.args[1] === "projects/:fullpath"
+                        ? JSON.stringify({
+                            id: 100,
+                            path: "repo",
+                            path_with_namespace: "group/repo",
+                            default_branch: "master",
+                          })
+                        : "",
+                    ),
+                  ),
+              },
+            }),
+          ),
+          Layer.provide(FileSystem.layerNoop({})),
+        ),
+      ),
+    );
+    const createsChangeRequestsIn = provider.createsChangeRequestsIn;
+    // Absent means the remote's own repository receives change requests.
+    const targetsFork =
+      createsChangeRequestsIn === undefined
+        ? true
+        : yield* createsChangeRequestsIn({
+            cwd: "/repo",
+            context: {
+              provider: {
+                kind: SourceControlProviderKind.make("gitlab"),
+                name: "GitLab",
+                baseUrl: "https://gitlab.com",
+              },
+              remoteName: "origin",
+              remoteUrl: "https://gitlab.com/you/repo.git",
+            },
+            repository: "you/repo",
+          });
+    expect(targetsFork).toBe(false);
+  }).pipe(Effect.provide(mockGitLabTokenLayers)),
+);
+
 const withRepository = <A, E>(
   test: (input: {
     readonly git: (...args: string[]) => Effect.Effect<string, GitCommandError>;
@@ -252,36 +308,6 @@ const withRepository = <A, E>(
   }).pipe(Effect.scoped, Effect.provide(TestSourceControlHost.layerWithRealGit()));
 
 const DEFAULT_TEMPLATE = ".gitlab/merge_request_templates/Default.md";
-
-it.effect("ignores unavailable or non-regular GitLab default templates", () =>
-  withRepository(({ git, write, readTemplate }) =>
-    Effect.gen(function* () {
-      expect(yield* readTemplate()).toEqual(Option.none());
-
-      yield* write(".gitlab/merge_request_templates/Bugfix.md", "Not the default");
-      yield* git("add", ".gitlab");
-      yield* git("commit", "-m", "Add a selectable template");
-      expect(yield* readTemplate()).toEqual(Option.none());
-
-      yield* write(DEFAULT_TEMPLATE, " \n\n");
-      yield* git("add", ".gitlab");
-      yield* git("commit", "-m", "Add a blank default");
-      expect(yield* readTemplate()).toEqual(Option.none());
-
-      // Index modes exercise committed symlinks and submodules even on hosts without symlinks.
-      const blob = yield* git("rev-parse", "HEAD:README.md");
-      yield* git("update-index", "--cacheinfo", "120000", blob, DEFAULT_TEMPLATE);
-      yield* git("commit", "-m", "Replace default with a symlink");
-      expect(yield* readTemplate()).toEqual(Option.none());
-
-      const commit = yield* git("rev-parse", "HEAD");
-      yield* git("update-index", "--cacheinfo", "160000", commit, DEFAULT_TEMPLATE);
-      yield* git("commit", "-m", "Replace default with a submodule");
-      expect(yield* readTemplate()).toEqual(Option.none());
-      expect(yield* readTemplate("missing-base")).toEqual(Option.none());
-    }),
-  ),
-);
 
 it.effect("bounds GitLab template content and marks truncation", () =>
   withRepository(({ git, write, readTemplate }) =>

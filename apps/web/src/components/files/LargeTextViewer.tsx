@@ -11,6 +11,7 @@ import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments"
 import { useClientSettings } from "~/hooks/useSettings";
 import { FileSurfaceFailure, FileSurfaceLoading, FileSurfaceNotice } from "./fileSurfaceChrome";
 import {
+  LARGE_TEXT_MAX_BYTES,
   LARGE_TEXT_MAX_COLUMNS,
   PREVIEW_PAGE_ROWS,
   type TextPreviewResult,
@@ -28,6 +29,7 @@ import {
 import { readLocalApi } from "~/localApi";
 
 const FIRST_SCREEN_BYTES = 16 * 1024;
+const PREFIX_WAIT_MS = 1_000;
 
 function firstScreen(text: string, delimiter: "," | "\t" | null, complete: boolean) {
   if (!text || text.includes("\0")) return [];
@@ -86,6 +88,7 @@ export default function LargeTextViewer(props: {
   readonly text?: string;
   readonly truncated?: boolean;
   readonly sizeBytes?: number;
+  readonly isLocalFile?: boolean;
   readonly onRetry?: () => void;
   readonly copyContents?: RefObject<(() => Promise<string>) | null>;
   readonly delimiter: "," | "\t" | null;
@@ -109,7 +112,8 @@ export default function LargeTextViewer(props: {
     | undefined;
 }) {
   const gt = useGT();
-  const countFormat = new Intl.NumberFormat(useFormattingLocale());
+  const locale = useFormattingLocale();
+  const countFormat = new Intl.NumberFormat(locale);
   const messages = useMessages();
   const [initial] = useState(() => {
     const cached = props.src === undefined ? undefined : recentFirstScreens.get(props.src);
@@ -117,7 +121,9 @@ export default function LargeTextViewer(props: {
   });
   const [meta, setMeta] = useState<Meta | null>(initial?.meta ?? null);
   const [pages, setPages] = useState(initial?.pages ?? new Map<number, string[][]>());
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Extract<TextPreviewResult, { type: "error" }> | null>(null);
+  const [loadAnyway, setLoadAnyway] = useState(false);
+  const allowLargeFile = props.isLocalFile === true || loadAnyway;
   const worker = useRef<Worker | null>(null);
   const workerReady = useRef(false);
   const clipboardSession = useRef<{ writing: boolean; staged?: string }>({ writing: false });
@@ -154,8 +160,12 @@ export default function LargeTextViewer(props: {
       setPages(screen.pages);
       setMeta(screen.meta);
     };
+    let workerStarted = false;
+    let prefixTimer: ReturnType<typeof setTimeout> | undefined;
     const startWorker = () => {
-      if (controller.signal.aborted) return;
+      clearTimeout(prefixTimer);
+      if (workerStarted || controller.signal.aborted) return;
+      workerStarted = true;
       const engine = new Worker(new URL("./largeText.worker.ts", import.meta.url), {
         type: "module",
       });
@@ -169,7 +179,7 @@ export default function LargeTextViewer(props: {
         } else if (result.type === "error") {
           copyPending.current?.reject(new Error(previewFailureText(result)));
           copyPending.current = null;
-          if (result.operation !== "copy") setError(previewFailureText(result));
+          if (result.operation !== "copy") setError(result);
         } else if (result.type === "meta") {
           indexed = true;
           if (result.complete && !workerReady.current) {
@@ -213,7 +223,11 @@ export default function LargeTextViewer(props: {
         if (controller.signal.aborted) return;
         copyPending.current?.reject(new Error(m(msg("The text viewer stopped."))));
         copyPending.current = null;
-        setError(m(msg("Could not load the text viewer. Close the file and try again.")));
+        setError({
+          type: "error",
+          operation: "open",
+          message: m(msg("Could not load the text viewer. Close the file and try again.")),
+        });
       });
       engine.postMessage(
         {
@@ -222,6 +236,7 @@ export default function LargeTextViewer(props: {
           text: props.text,
           truncated: props.truncated,
           sizeBytes: props.sizeBytes,
+          allowLargeFile,
           delimiter: props.delimiter,
         },
         [],
@@ -234,7 +249,11 @@ export default function LargeTextViewer(props: {
     // Only this bounded prefix is parsed on the main thread. Indexing the full
     // file and fetching later pages remain in the worker.
     const cached = props.src === undefined ? undefined : recentFirstScreens.get(props.src);
-    if (editable || props.sizeBytes === 0) {
+    if (
+      editable ||
+      props.sizeBytes === 0 ||
+      (!allowLargeFile && (props.sizeBytes ?? 0) > LARGE_TEXT_MAX_BYTES)
+    ) {
       startWorker();
     } else if (cached) {
       paintFirstScreen(cached.text, cached.complete);
@@ -247,10 +266,17 @@ export default function LargeTextViewer(props: {
       scheduleWorker();
     } else if (props.src) {
       const src = props.src;
+      // A stalled prefix must neither hold back the worker nor keep its connection busy.
+      const prefix = new AbortController();
+      controller.signal.addEventListener("abort", () => prefix.abort(), { once: true });
+      prefixTimer = setTimeout(() => {
+        prefix.abort();
+        startWorker();
+      }, PREFIX_WAIT_MS);
       void fetch(src, {
         headers: { Range: `bytes=0-${FIRST_SCREEN_BYTES - 1}` },
         cache: "no-store",
-        signal: controller.signal,
+        signal: prefix.signal,
       })
         .then(async (response) => {
           if (
@@ -273,6 +299,7 @@ export default function LargeTextViewer(props: {
     } else startWorker();
     return () => {
       controller.abort();
+      clearTimeout(prefixTimer);
       copyPending.current?.reject(new Error(m(msg("Preview closed."))));
       copyPending.current = null;
       worker.current?.terminate();
@@ -281,7 +308,15 @@ export default function LargeTextViewer(props: {
       clipboardSession.current = { writing: false };
       pending.current.clear();
     };
-  }, [editable, props.src, props.text, props.truncated, props.delimiter, props.sizeBytes]);
+  }, [
+    editable,
+    props.src,
+    props.text,
+    props.truncated,
+    props.delimiter,
+    props.sizeBytes,
+    allowLargeFile,
+  ]);
   const readContents = (waitForIndex: boolean) =>
     new Promise<string>((resolve, reject) => {
       if (!worker.current && !waitForIndex) {
@@ -343,7 +378,16 @@ export default function LargeTextViewer(props: {
   };
   if (error)
     return (
-      <FileSurfaceFailure message={error} {...(props.onRetry ? { onRetry: props.onRetry } : {})} />
+      <FileSurfaceFailure
+        message={previewFailureText(error, messages)}
+        onRetry={error.code === "document-too-large" ? undefined : props.onRetry}
+        downloadSize={{ src: props.src, sizeBytes: error.sizeBytes }}
+        onLoadAnyway={
+          error.code === "document-too-large" && !allowLargeFile
+            ? () => setLoadAnyway(true)
+            : undefined
+        }
+      />
     );
   if (!meta || (editable && !meta.complete) || (meta.count > 0 && !pages.has(0)))
     return <FileSurfaceLoading />;
@@ -493,7 +537,7 @@ export default function LargeTextViewer(props: {
                   },
                 )}`}
           {meta.complete && sizeBytes !== undefined
-            ? ` · ${sizeBytes === 0 ? gt`0 bytes` : formatAttachmentSize(sizeBytes, messages)}`
+            ? ` · ${sizeBytes === 0 ? gt`0 bytes` : formatAttachmentSize(sizeBytes, messages, locale)}`
             : null}
           {(hidden.rows.length > 0 || hidden.columns.length > 0) && (
             <button

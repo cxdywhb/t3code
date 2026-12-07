@@ -7,13 +7,16 @@ import {
   CheckpointScopeId,
   EventId,
   IssueAutomationPlatformKind,
+  GitCommandError,
   IssueAutomationConnectorId,
   MessageId,
   NodeId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ThreadId,
+  TurnItemId,
   type IssueAutomationSaveProfileInput,
   type IssueAutomationConnector,
   IssueAutomationTaskId,
@@ -25,11 +28,13 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient, HttpClient } from "effect/http";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -185,12 +190,27 @@ describe("MultiRepoRouter", () => {
 
 it.effect("handles diagnosis retries, repair review and write-back, and Feishu notifications", () =>
   Effect.gen(function* () {
+    const quietRuns = new Map<ThreadId, OrchestrationV2Run>();
+    const pendingInputs = new Set<RunId>();
+    const threeQuestions = yield* Deferred.make<void>();
+    const answerQuestions = yield* Deferred.make<void>();
+    const otherRuleStarted = yield* Deferred.make<void>();
+    const quietTracking = new Set<RunId>();
+    const threeStarted = yield* Deferred.make<void>();
+    const fourthStarted = yield* Deferred.make<void>();
+    const releaseQuiet = yield* Deferred.make<void>();
+    const resolverWaiting = yield* Deferred.make<void>();
+    const releaseResolver = yield* Deferred.make<void>();
+    let holdResolver = false;
+    let discardRepair = false;
     const pollStarted = yield* Deferred.make<void>();
     const finishPoll = yield* Deferred.make<void>();
     const cancellableTaskStarted = yield* Deferred.make<void>();
     const runWaiting = yield* Deferred.make<void>();
     const stopRequested = yield* Deferred.make<void>();
     const confirmStop = yield* Deferred.make<void>();
+    const repairWaiting = yield* Deferred.make<void>();
+    const answerRepair = yield* Deferred.make<void>();
     const pauseRunWaiting = yield* Deferred.make<void>();
     const pauseRequested = yield* Deferred.make<void>();
     const confirmPause = yield* Deferred.make<void>();
@@ -200,6 +220,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     let holdPoll = false;
     const outbound: Array<{ readonly url: string; readonly body: unknown }> = [];
     const writeBacks: IssueAutomationWriteBackAction[] = [];
+    const startedTitles: string[] = [];
     const startedMessages: ThreadLaunchService.ThreadLaunchInitialMessage[] = [];
     const project: OrchestrationProjectShell = {
       id: ProjectId.make("proj-example"),
@@ -226,6 +247,25 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     const newRunId = RunId.make("run:issue-2849:2");
     const repairThreadId = ThreadId.make("thread:repair-2849");
     const repairRunId = RunId.make("run:repair-2849");
+    const resolutionId = ThreadId.make("thread:resolve");
+    let resolutionBranch = "";
+    let resolutionMessageId = MessageId.make("resolution");
+    let waitForEdits = false;
+    let pathChecks = 0;
+    let movedHead: string | undefined;
+    const confirmedHeads: Array<string | undefined> = [];
+    let targetBranch = "main";
+    let producesRepair = true;
+    let acceptsWriteBack = true;
+    let reviewChangedCandidate = false;
+    let holdWriteBack = false;
+    const writeStarted = yield* Deferred.make<void>();
+    const releaseWrite = yield* Deferred.make<void>();
+    const autoResolveIssues = ["2860", "2861", "2862", "2863", "2864", "2865", "2866"];
+    let repairWaitTimedOut = false;
+    const timeoutRunId = RunId.make("run:issue-2846:timeout");
+    let failedModelRun: OrchestrationV2Run | undefined;
+    const providerError = "Selected model is at capacity. Please try a different model.";
     let repairMessageId = MessageId.make("repair-message");
     let repairBranch = "";
     const at = DateTime.makeUnsafe("2026-11-24T00:00:00Z");
@@ -307,8 +347,168 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       "",
       "本次使用 skill：example-review",
     ].join("\n");
+    const finalItem = (runId: RunId, owner = threadId) => ({
+      id: TurnItemId.make(`final:${runId}`),
+      type: "assistant_message" as const,
+      threadId: owner,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed" as const,
+      title: null,
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+      phase: "final_answer" as const,
+      messageId: MessageId.make(`reply:${runId}`),
+      text: "",
+      streaming: false,
+    });
+    const reportRun = makeRun(newRunId, MessageId.make("question"), "completed");
+    const reportItem = finalItem(newRunId);
+    const answer = reply(newRunId, diagnosisReport);
+    const mainRoot = NodeId.make("main-root");
+    const mainNode = {
+      id: NodeId.make("main-answer"),
+      runId: newRunId,
+      threadId,
+      parentNodeId: mainRoot,
+      rootNodeId: mainRoot,
+      kind: "assistant_message" as const,
+      status: "completed" as const,
+      countsForRun: false,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt: at,
+      completedAt: at,
+    };
+    const childNode = {
+      ...mainNode,
+      id: NodeId.make("child-answer"),
+      parentNodeId: NodeId.make("subagent"),
+    };
+    const childAnswer = {
+      ...answer,
+      id: MessageId.make("child-reply"),
+      nodeId: childNode.id,
+      text: "Delegated detail",
+    };
+    for (const driver of ["codex", "claudeAgent", "cursor", "pi", "muse", "opencode"]) {
+      const { phase: _phase, ...unphased } = reportItem;
+      const mainItem = {
+        ...unphased,
+        ...(driver === "claudeAgent" ? { phase: "final_answer" as const } : {}),
+        nodeId: mainNode.id,
+        nativeItemRef: {
+          driver: ProviderDriverKind.make(driver),
+          nativeId: "answer",
+          strength: "strong" as const,
+        },
+      };
+      const run = {
+        ...reportRun,
+        rootNodeId: mainRoot,
+        providerInstanceId: ProviderInstanceId.make("custom"),
+      };
+      const asyncQuestion = {
+        ...answer,
+        id: MessageId.make("late-async-question"),
+        nodeId: mainRoot,
+        text: "One more question?",
+      };
+      const transcript = {
+        nodes: [mainNode, childNode],
+        messages: [{ ...answer, nodeId: mainNode.id }, childAnswer, asyncQuestion],
+        turnItems: [
+          mainItem,
+          { ...reportItem, ordinal: 2, nodeId: childNode.id, messageId: childAnswer.id },
+          {
+            ...reportItem,
+            ordinal: 3,
+            nodeId: mainRoot,
+            messageId: asyncQuestion.id,
+            delivery: "async" as const,
+          },
+        ],
+      };
+      expect(IssueAutomationService.finalDiagnosisText(transcript, run)).toBe(diagnosisReport);
+      expect(
+        IssueAutomationService.finalDiagnosisText(
+          { ...transcript, turnItems: [mainItem], messages: [answer, childAnswer] },
+          run,
+        ),
+      ).toBe(diagnosisReport);
+      if (!mainItem.phase) {
+        expect(
+          IssueAutomationService.finalDiagnosisText(
+            { ...transcript, turnItems: [mainItem], messages: [answer, asyncQuestion] },
+            run,
+          ),
+        ).toBeNull();
+      }
+    }
+    for (const turnItems of [
+      [],
+      [{ ...reportItem, phase: "commentary" as const }],
+      [{ ...reportItem, delivery: "async" as const }],
+      [{ ...reportItem, nodeId: NodeId.make("child") }],
+    ]) {
+      expect(
+        IssueAutomationService.finalDiagnosisText(
+          { nodes: [], turnItems, messages: [answer] },
+          reportRun,
+        ),
+      ).toBeNull();
+    }
+    expect(
+      IssueAutomationService.finalDiagnosisText(
+        { nodes: [], turnItems: [reportItem], messages: [{ ...answer, streaming: true }] },
+        reportRun,
+      ),
+    ).toBeNull();
+    expect(
+      IssueAutomationService.finalDiagnosisText(
+        { nodes: [], turnItems: [reportItem], messages: [answer] },
+        reportRun,
+      ),
+    ).toBe(diagnosisReport);
     const projection = () => ({
       ...baseProjection,
+      turnItems: failedModelRun
+        ? [
+            finalItem(newRunId),
+            {
+              type: "error" as const,
+              id: TurnItemId.make("capacity-error"),
+              runId: failedModelRun.id,
+              threadId,
+              nodeId: failedModelRun.rootNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "failed" as const,
+              title: null,
+              startedAt: at,
+              completedAt: at,
+              updatedAt: at,
+              failure: {
+                class: "unknown" as const,
+                message: providerError,
+                code: null,
+                retryable: null,
+              },
+            },
+          ]
+        : [finalItem(newRunId)],
       thread: oldPermissions
         ? { ...baseProjection.thread, runtimeMode: "full-access" as const }
         : baseProjection.thread,
@@ -338,8 +538,14 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         worktreePath: "/repos/example-worktree",
         branch: repairBranch,
       },
+      turnItems: [finalItem(repairRunId, repairThreadId)],
       runs: [repairRun()],
-      messages: [{ ...reply(repairRunId, repairReport), threadId: repairThreadId }],
+      messages: [
+        {
+          ...reply(repairRunId, reviewChangedCandidate ? "【审查通过】" : repairReport),
+          threadId: repairThreadId,
+        },
+      ],
       checkpoints: [
         {
           id: CheckpointId.make("repair-checkpoint"),
@@ -358,7 +564,26 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         },
       ],
     });
-    const detail: PlatformIssueDetail = {
+    const resolutionProjection = () => {
+      const original = repairProjection();
+      return {
+        ...original,
+        thread: {
+          ...original.thread,
+          id: resolutionId,
+          branch: resolutionBranch,
+          worktreePath: "/repos/resolver",
+        },
+        runs: [{ ...repairRun(), threadId: resolutionId, userMessageId: resolutionMessageId }],
+        messages: [
+          {
+            ...reply(repairRunId, "Verified both changes\n【冲突验证通过】"),
+            threadId: resolutionId,
+          },
+        ],
+      };
+    };
+    let detail: PlatformIssueDetail = {
       key: "2846",
       displayKey: "#2846",
       scopeId: scope.id,
@@ -447,29 +672,53 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           Effect.as({ items: [{ ...detail, status: "active" }], total: 1, page: 1, pageSize: 30 }),
         );
       },
-      getIssueDetail: ({ issueKey }) =>
-        issueKey === "2847"
+      downloadAttachment: ({ issueKey, maxBytes }) =>
+        Effect.succeed((maxBytes ?? 0) - (issueKey === "budget-short" ? 1 : 0)),
+      getIssueDetail: ({ issueKey }) => {
+        if (issueKey.startsWith("budget-"))
+          return Effect.succeed({
+            ...detail,
+            key: issueKey,
+            stepsMarkdown: "米家反馈日志，反馈 ID 4120",
+            evidenceFiles: [{ id: "1", kind: "log" as const, filename: "现场附件.log", url: null }],
+          });
+        return issueKey === "2847"
           ? Deferred.succeed(cancellableTaskStarted, undefined).pipe(Effect.andThen(Effect.never))
           : Effect.succeed(
-              issueKey === "2849" || (testRulePause && ["2851", "2852", "2856"].includes(issueKey))
+              issueKey.startsWith("quiet-") ||
+                issueKey === "2849" ||
+                autoResolveIssues.includes(issueKey) ||
+                (testRulePause && ["2851", "2852", "2856", "2857"].includes(issueKey))
                 ? {
                     ...detail,
                     key: issueKey,
                     displayKey: `#${issueKey}`,
                     status: "active",
                     moduleName: issueKey === "2856" ? "Routed module" : detail.moduleName,
+                    stepsMarkdown:
+                      issueKey === "2857"
+                        ? "米家反馈日志，反馈 ID 4120、反馈 ID 43"
+                        : issueKey === "2856"
+                          ? "米家反馈日志，反馈 ID 4120"
+                          : detail.stepsMarkdown,
                     statusLabel: "激活",
                     availableBuilds: [{ id: "7", name: "v1.2.0" }],
                   }
                 : detail,
-            ),
+            );
+      },
       writeBack: ({ action }) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
+          if (holdWriteBack) {
+            yield* Deferred.succeed(writeStarted, undefined);
+            yield* Deferred.await(releaseWrite);
+          }
           writeBacks.push(action);
-          return { ok: true };
+          return { ok: acceptsWriteBack };
         }),
     };
     const dependencies = Layer.mergeAll(
+      NodeServices.layer,
       IssueAutomationRepository.layer.pipe(Layer.provide(Sqlite.layerMemory)),
       Layer.succeed(PluginRegistry.IssuePlatformPluginRegistry, {
         descriptors: [plugin.descriptor],
@@ -483,18 +732,159 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       Layer.mock(ProjectService.ProjectService)({
         listShells: () => Effect.succeed([project, routedProject]),
       }),
-      Layer.mock(GitWorkflow.GitWorkflowService)({ currentBranch: () => Effect.succeed("main") }),
+      Layer.mock(GitWorkflow.GitWorkflowService)({
+        currentBranch: () => Effect.succeed(targetBranch),
+        resolveRepairBase: () => Effect.succeed("base"),
+        prepareWorkspaceRepair: () =>
+          Effect.succeed(
+            producesRepair ? (reviewChangedCandidate ? "new-repair" : "repair") : null,
+          ),
+        finishRepairResolution: (_cwd, source, branch, conflict) => {
+          expect(source).toBe("/repos/resolver");
+          expect({ branch, conflict }).toMatchObject({
+            branch: resolutionBranch,
+            conflict: { head: "main-head" },
+          });
+          if (discardRepair)
+            return Effect.fail(
+              new GitCommandError({
+                operation: "repairWorkspace",
+                cwd: source,
+                command: "git",
+                detail: "冲突处理丢弃了全部修复，请人工复核。",
+              }),
+            );
+          return Effect.succeed("resolved");
+        },
+        containsWorkspaceRepair: () => Effect.succeed(true),
+        repairPathsBusy: () =>
+          Effect.sync(() => {
+            pathChecks++;
+            return waitForEdits;
+          }),
+        syncWorkspaceRepair: (_cwd, sync, _message, confirmed, approvedHead) => {
+          if (confirmed) confirmedHeads.push(approvedHead);
+          if (movedHead && approvedHead !== movedHead)
+            return Effect.succeed({
+              status: "pending" as const,
+              message: "the branch moved",
+              confirmationHead: movedHead,
+              requiresConfirmation: true,
+            });
+          if (sync.repair === "repair" && (sync.branch === "main" || holdResolver))
+            return Effect.succeed({
+              status: "pending" as const,
+              message: "conflict",
+              conflict: { head: "main-head", start: "candidate", paths: ["file"] },
+            });
+          if (sync.branch === "feature" && waitForEdits)
+            return Effect.succeed({
+              status: "pending" as const,
+              message: "waiting",
+              waitingOn: { head: "base", tree: "tree", approved: false },
+            });
+          if (sync.branch === "feature" && !waitForEdits)
+            return Effect.succeed({
+              status: "committed" as const,
+              message: "resumed",
+              confirmationHead: approvedHead ?? "base",
+            });
+          return Effect.succeed(
+            confirmed
+              ? {
+                  status: "committed" as const,
+                  message: "committed",
+                  confirmationHead: approvedHead ?? "main-head",
+                }
+              : {
+                  status: "pending" as const,
+                  message: "main requires confirmation",
+                  confirmationHead: "main-head",
+                  requiresConfirmation: true,
+                },
+          );
+        },
+      }),
       Layer.mock(ThreadIssueService.ThreadIssueService)({
         link: () => Effect.succeed({ alreadyLinked: false }),
       }),
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({
         launch: (input) => {
+          startedTitles.push(input.title);
           if (input.initialMessage) startedMessages.push(input.initialMessage);
+          const quietKey = input.initialMessage?.context?.issueAutomation?.issueKey;
+          if (quietKey?.startsWith("#quiet-") && input.initialMessage) {
+            const id = ThreadId.make(quietKey);
+            const run = {
+              ...makeRun(RunId.make(quietKey), input.initialMessage.messageId!, "completed"),
+              threadId: id,
+            };
+            quietRuns.set(id, run);
+            return Effect.gen(function* () {
+              if (quietRuns.size === 3) yield* Deferred.succeed(threeStarted, undefined);
+              if (quietRuns.size === 4) yield* Deferred.succeed(fourthStarted, undefined);
+              return {
+                threadId: id,
+                projection: { ...baseProjection, runs: [run] },
+                resumed: false,
+              };
+            });
+          }
+          if (
+            input.initialMessage?.context?.issueAutomation?.issueKey === "#2846" &&
+            input.workspaceStrategy?.type === "worktree"
+          ) {
+            failedModelRun = makeRun(
+              RunId.make("capacity-failure"),
+              input.initialMessage.messageId!,
+              "failed",
+            );
+            return Effect.succeed({
+              threadId,
+              projection: { ...projection(), runs: [failedModelRun] },
+              resumed: false,
+            });
+          }
+          if (input.initialMessage?.context?.issueAutomation?.issueKey === "#2846") {
+            const run = makeRun(timeoutRunId, input.initialMessage.messageId!, "running");
+            return Effect.succeed({
+              threadId,
+              projection: { ...projection(), runs: [run] },
+              resumed: false,
+            });
+          }
+          if (
+            input.workspaceStrategy?.type === "worktree" &&
+            input.workspaceStrategy.baseRef === "candidate"
+          ) {
+            resolutionBranch = input.workspaceStrategy.branch!;
+            resolutionMessageId = input.initialMessage!.messageId!;
+            expect(input.initialMessage!.text).toContain('["file"]');
+            return Effect.succeed({
+              threadId: resolutionId,
+              projection: resolutionProjection(),
+              resumed: false,
+            });
+          }
+          if (
+            input.workspaceStrategy?.type === "existing_worktree" &&
+            input.initialMessage?.context?.issueAutomation?.issueKey === "#2866"
+          ) {
+            expect(input.initialMessage.text).toContain("git diff base repair --");
+            reviewChangedCandidate = true;
+            repairMessageId = input.initialMessage.messageId!;
+            return Effect.succeed({
+              threadId: repairThreadId,
+              projection: repairProjection(),
+              resumed: false,
+            });
+          }
           if (input.workspaceStrategy?.type === "worktree") {
-            expect(input.initialMessage?.text).toContain("New diagnosis");
+            if (input.initialMessage?.context?.issueAutomation?.issueKey === "#2849")
+              expect(input.initialMessage?.text).toContain("New diagnosis");
             expect(input.initialMessage?.context?.issueAutomation?.mode).toBe("repair");
             expect(input.workspaceStrategy).toMatchObject({
-              baseRef: "main",
+              baseRef: "base",
               startFromOrigin: false,
             });
             repairMessageId = input.initialMessage!.messageId!;
@@ -526,6 +916,23 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       }),
       Layer.mock(ThreadManagementService.ThreadManagementService)({
         getThreadProjection: (id) => {
+          const quiet = quietRuns.get(id);
+          if (quiet)
+            return Effect.succeed({
+              ...baseProjection,
+              thread: { ...baseProjection.thread, id },
+              turnItems: [
+                {
+                  ...finalItem(quiet.id, id),
+                  phase:
+                    quiet.id === "#quiet-progress-only"
+                      ? ("commentary" as const)
+                      : ("final_answer" as const),
+                },
+              ],
+              runs: [quiet],
+              messages: [{ ...reply(quiet.id, "Quiet final"), threadId: id }],
+            });
           if (id === missingThreadId) {
             return Effect.fail(
               new OrchestratorProjectionError({
@@ -546,7 +953,13 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
               ],
             }));
           }
-          return Effect.sync(id === repairThreadId ? repairProjection : projection);
+          return Effect.sync(() =>
+            id === resolutionId
+              ? resolutionProjection()
+              : id === repairThreadId
+                ? repairProjection()
+                : projection(),
+          );
         },
         interruptThread: (input) =>
           Effect.gen(function* () {
@@ -566,8 +979,65 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
                 threadId: input.threadId,
               });
             }
+            if (failedModelRun && input.runId === failedModelRun.id)
+              return {
+                threadId,
+                run: failedModelRun,
+                resultRun: makeRun(
+                  RunId.make("unrelated"),
+                  MessageId.make("unrelated"),
+                  "completed",
+                ),
+                timedOut: false,
+              };
+            if (input.runId === timeoutRunId) return { threadId, run: null, timedOut: true };
+            const quiet = quietRuns.get(input.threadId);
+            if (quiet) {
+              if (quiet.id.startsWith("#quiet-ask-")) {
+                yield* input.onUserInputPending!(Effect.succeed(true));
+                pendingInputs.add(quiet.id);
+                if (pendingInputs.size === 3) yield* Deferred.succeed(threeQuestions, undefined);
+                yield* Deferred.await(answerQuestions);
+                yield* input.onUserInputResumed!();
+                return { threadId: input.threadId, run: quiet, timedOut: false };
+              }
+              if (quiet.id === "#quiet-fourth")
+                yield* Deferred.succeed(otherRuleStarted, undefined);
+              if (quietTracking.size < 3 && !quietTracking.has(quiet.id)) {
+                yield* Deferred.await(threeStarted);
+                quietTracking.add(quiet.id);
+                return {
+                  threadId: input.threadId,
+                  run: { ...quiet, status: "running" as const },
+                  timedOut: true,
+                };
+              }
+              if (quietTracking.has(quiet.id)) yield* Deferred.await(releaseQuiet);
+              return { threadId: input.threadId, run: quiet, timedOut: false };
+            }
+            if (input.threadId === resolutionId && holdResolver) {
+              yield* Deferred.succeed(resolverWaiting, undefined);
+              yield* Deferred.await(releaseResolver);
+            }
+            if (input.threadId === resolutionId)
+              return {
+                threadId: resolutionId,
+                run: resolutionProjection().runs[0]!,
+                timedOut: false,
+              };
             if (input.threadId === repairThreadId) {
               expect(input.runId).toBe(repairRunId);
+              if (!repairWaitTimedOut) {
+                repairWaitTimedOut = true;
+                return {
+                  threadId: repairThreadId,
+                  run: { ...repairRun(), status: "running" as const },
+                  timedOut: true,
+                };
+              }
+              yield* input.onUserInputPending!(Effect.succeed(true));
+              yield* Deferred.succeed(repairWaiting, undefined);
+              yield* Deferred.await(answerRepair);
               return { threadId: repairThreadId, run: repairRun(), timedOut: false };
             }
             expect(input.threadId).toBe(threadId);
@@ -738,17 +1208,50 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           Effect.map(Option.getOrThrow),
         );
 
+      yield* service.saveProfile({
+        ...enable,
+        models: { ...input.models, fallbackModel: { instanceId, model: "backup" } },
+      });
       const poll = yield* service.triggerPoll({ profileId: rule.id }).pipe(Effect.forkChild);
       yield* Deferred.await(pollStarted);
       yield* service.saveProfile({ ...enable, feishuNotification: { enabled: false } });
       yield* Deferred.succeed(finishPoll, undefined);
       expect((yield* Fiber.join(poll)).enqueuedCount).toBe(1);
       const afterPoll = yield* whenSettled();
+      expect(startedTitles.at(-1)).toBe(`[自动诊断] ${detail.displayKey} ${detail.title}`);
       expect(afterPoll.profiles[0]?.feishuNotification).toEqual({
         enabled: false,
         hasWebhook: true,
       });
       expect(outbound).toEqual([]);
+
+      expect(afterPoll.tasks[0]).toMatchObject({
+        stage: "failed",
+        lastError: "waitForModelResult: 连续 25 分钟未检测到任务进展",
+      });
+      const pollAgain = service.triggerPoll({ profileId: rule.id });
+      expect((yield* pollAgain).enqueuedCount).toBe(0);
+      yield* repository.upsertTask({
+        ...afterPoll.tasks[0]!,
+        lastError: "runModelTurn: 模型执行超时（超过 25 分钟）",
+      });
+      expect((yield* pollAgain).enqueuedCount).toBe(0);
+      expect(startedMessages).toHaveLength(1);
+      yield* service.saveProfile({
+        ...enable,
+        policy: { ...input.policy, actionMode: "fix_worktree_review" },
+        feishuNotification: { enabled: false },
+      });
+      detail = { ...detail, updatedAt: "2026-11-25T00:00:00.000Z" };
+      expect((yield* pollAgain).enqueuedCount).toBe(1);
+      const [updatedTask] = yield* repository.listIssueTasks(
+        connector.id,
+        detail.key,
+        scope.id,
+        afterPoll.tasks[0]!.execution!.instanceKey,
+      );
+      yield* whenSettled(updatedTask!.id);
+      expect(startedTitles.at(-1)).toBe(`[自动修复] ${detail.displayKey} ${detail.title}`);
 
       yield* service.saveProfile(enable);
       const run = (issueKey: string) =>
@@ -761,6 +1264,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           })
           .pipe(Effect.map(({ tasks }) => tasks[0]!.id));
       yield* whenSettled(yield* run("2846"));
+      expect(startedTitles.at(-1)).toBe(`[手动诊断] ${detail.displayKey} ${detail.title}`);
       expect(startedMessages.at(-1)).toMatchObject({
         text: expect.stringContaining(detail.stepsMarkdown),
         context: {
@@ -799,6 +1303,24 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           },
         },
       ]);
+
+      const repairFailure = yield* service.analyzeIssues({
+        connectorId: connector.id,
+        scopeId: scope.id,
+        scopeName: scope.name,
+        issueKeys: [detail.key],
+        overridePolicy: { ...input.policy, actionMode: "fix_worktree_review" },
+      });
+      const failedRepairId = repairFailure.tasks[0]!.id;
+      const failed = yield* whenSettled(failedRepairId);
+      expect(startedTitles.at(-1)).toBe(`[手动修复] ${detail.displayKey} ${detail.title}`);
+      expect(failed.tasks.find((task) => task.id === failedRepairId)?.lastError).toContain(
+        providerError,
+      );
+      expect(JSON.stringify(outbound.at(-1)?.body)).toContain(
+        "任务状态：修复任务失败：模型容量不足",
+      );
+      outbound.pop();
 
       const rejectedId = yield* run("2848");
       const afterRejection = yield* whenSettled(rejectedId);
@@ -887,6 +1409,9 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         issueKeys: ["2849"],
         repairFromTaskId: restarted.id,
       };
+      yield* service.saveProfile({ ...enable, policy: diagnosticPolicy });
+      const denied = yield* Effect.result(service.analyzeIssues(repairInput, false));
+      expect(denied._tag === "Failure" && denied.failure.detail).toContain("权限");
       const repair = (yield* service.analyzeIssues(repairInput)).tasks[0]!;
       expect(repair).toMatchObject({
         issueKey: "2849",
@@ -894,9 +1419,20 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         repairOfTaskId: restarted.id,
       });
       expect((yield* Effect.result(service.analyzeIssues(repairInput)))._tag).toBe("Failure");
+      yield* Deferred.await(repairWaiting);
+      expect(yield* repository.getTask(repair.id)).toMatchObject({
+        stage: "diagnosing",
+        completedAt: null,
+        primaryThreadId: repairThreadId,
+      });
+      expect(JSON.stringify(outbound.at(-1)?.body)).toContain("任务状态：修复任务待输入");
+      expect(writeBacks).toEqual([]);
+      yield* Deferred.succeed(answerRepair, undefined);
       const reviewed = yield* whenSettled(repair.id);
       const repairPrompt = startedMessages.find(
-        (message) => message.context?.issueAutomation?.mode === "repair",
+        (message) =>
+          message.context?.issueAutomation?.mode === "repair" &&
+          message.context.issueAutomation.issueKey === "#2849",
       )?.text;
       expect(repairPrompt).toContain("New diagnosis");
       expect(repairPrompt).not.toContain("请先定位根本原因");
@@ -905,6 +1441,12 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         stage: "needs_human",
         primaryThreadId: repairThreadId,
         diagnosisReport: repairReport,
+        workspaceSync: {
+          status: "pending",
+          base: "main-head",
+          repair: "resolved",
+          resolutionThreadId: resolutionId,
+        },
       });
       const sync = (writeComment: boolean, resolvedBuild?: string) =>
         service.writeBack({
@@ -918,10 +1460,51 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         });
       expect((yield* Effect.result(sync(true)))._tag).toBe("Failure");
       expect(writeBacks).toEqual([]);
-      yield* service.confirmRepair({ taskId: repair.id });
+      expect((yield* Effect.result(service.confirmRepair({ taskId: repair.id })))._tag).toBe(
+        "Failure",
+      );
+      expect(
+        (yield* Effect.result(
+          service.confirmRepair({
+            taskId: repair.id,
+            workspaceBranch: "main",
+            repairCommit: "repair",
+            targetHead: "main-head",
+          }),
+        ))._tag,
+      ).toBe("Failure");
+      const confirmTarget = (targetHead: string) =>
+        service.confirmRepair({
+          taskId: repair.id,
+          workspaceBranch: "main",
+          repairCommit: "resolved",
+          targetHead,
+        });
+      movedHead = "next-main-tip";
+      yield* confirmTarget("main-head");
+      expect(confirmedHeads.at(-1)).toBe("main-head");
+      expect((yield* repository.getTask(repair.id))?.workspaceSync).toMatchObject({
+        status: "pending",
+        confirmationHead: movedHead,
+      });
+      const beforeStaleClick = confirmedHeads.length;
+      expect((yield* Effect.result(confirmTarget("main-head")))._tag).toBe("Failure");
+      expect(confirmedHeads).toHaveLength(beforeStaleClick);
+      expect(writeBacks).toEqual([]);
+      yield* confirmTarget(movedHead);
+      expect(confirmedHeads.at(-1)).toBe(movedHead);
+      expect((yield* repository.getTask(repair.id))?.workspaceSync?.confirmationHead).toBe(
+        movedHead,
+      );
+      movedHead = undefined;
       expect((yield* Effect.result(sync(false)))._tag).toBe("Failure");
       expect((yield* Effect.result(sync(false, "unknown")))._tag).toBe("Failure");
       expect(writeBacks).toEqual([]);
+      yield* repository.upsertConnector({ ...connector, mcpUrl: "https://other.example.test/mcp" });
+      expect((yield* Effect.result(sync(true)))._tag).toBe("Failure");
+      expect((yield* Effect.result(sync(true, "7")))._tag).toBe("Failure");
+      expect(writeBacks).toHaveLength(0);
+      yield* repository.upsertConnector(connector);
       yield* sync(true);
       yield* sync(true);
       expect(writeBacks).toEqual([
@@ -955,6 +1538,257 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       expect(persisted.profiles.find((profile) => profile.id === rule.id)?.policy).toEqual(
         diagnosticPolicy,
       );
+
+      const waitingId = IssueAutomationTaskId.make("waiting-workspace");
+      const {
+        repairOfTaskId: _source,
+        repairConfirmedAt: _confirmed,
+        ...ordinary
+      } = (yield* repository.getTask(repair.id))!;
+      const replayId = IssueAutomationTaskId.make("approved-workspace-replay");
+      const replay = (targetHead: string, repairCommit: string) =>
+        service.confirmRepair({
+          taskId: replayId,
+          workspaceBranch: "main",
+          targetHead,
+          repairCommit,
+        });
+      const replayTask = { ...ordinary, id: replayId, stage: "needs_human" as const };
+      const replaySync = { branch: "main", base: "A", repair: "resolved" };
+      movedHead = "B";
+      yield* repository.upsertTask({
+        ...replayTask,
+        workspaceSync: {
+          ...replaySync,
+          status: "pending",
+          waitingOn: { head: movedHead, tree: "tree", approved: false },
+        },
+      });
+      yield* service.confirmRepair({ taskId: replayId, workspaceBranch: "main" });
+      expect(confirmedHeads.at(-1)).toBe("A");
+      expect(yield* repository.getTask(replayId)).toMatchObject({
+        stage: "needs_human",
+        workspaceSync: { confirmationHead: movedHead, status: "pending" },
+      });
+      yield* replay(movedHead, "resolved");
+      expect((yield* repository.getTask(replayId))?.stage).toBe("completed");
+      movedHead = undefined;
+      yield* repository.upsertTask({
+        ...replayTask,
+        workspaceSync: {
+          ...replaySync,
+          status: "pending",
+          waitingOn: { head: "C", tree: "tree", approved: true },
+        },
+      });
+      const beforeReplay = confirmedHeads.length;
+      expect((yield* Effect.result(replay("A", "resolved")))._tag).toBe("Failure");
+      expect(confirmedHeads).toHaveLength(beforeReplay);
+      yield* repository.upsertTask({
+        ...replayTask,
+        workspaceSync: {
+          ...replaySync,
+          status: "committed",
+          confirmationHead: "C",
+        },
+      });
+      expect((yield* Effect.result(replay("C", "superseded")))._tag).toBe("Failure");
+      expect((yield* Effect.result(replay("A", "resolved")))._tag).toBe("Failure");
+      expect((yield* repository.getTask(replayId))?.stage).toBe("needs_human");
+      yield* replay("C", "resolved");
+      expect((yield* repository.getTask(replayId))?.stage).toBe("completed");
+      yield* repository.upsertTask({
+        ...replayTask,
+        workspaceSync: { ...replaySync, status: "committed" },
+      });
+      yield* replay("A", "resolved");
+      expect(yield* repository.getTask(replayId)).toMatchObject({
+        stage: "needs_human",
+        workspaceSync: { confirmationHead: "base", status: "committed" },
+      });
+      yield* replay("base", "resolved");
+      expect((yield* repository.getTask(replayId))?.stage).toBe("completed");
+
+      waitForEdits = true;
+      yield* repository.upsertTask({
+        ...ordinary,
+        id: waitingId,
+        stage: "needs_human",
+        workspaceSync: {
+          branch: "feature",
+          base: "main-head",
+          repair: "resolved",
+          status: "pending",
+          waitingOn: { head: "base", tree: "tree", approved: false },
+        },
+      });
+      const { workspaceSync: _noTarget, ...unpublished } = (yield* repository.getTask(repair.id))!;
+      const detachedId = IssueAutomationTaskId.make("detached-repair");
+      const { repairConfirmedAt: _notConfirmed, ...detached } = unpublished;
+      yield* repository.upsertTask({ ...detached, id: detachedId, stage: "needs_human" });
+      expect((yield* Effect.result(service.confirmRepair({ taskId: detachedId })))._tag).toBe(
+        "Failure",
+      );
+      yield* service.cancelTask({ taskId: detachedId });
+      expect((yield* repository.getTask(detachedId))?.stage).toBe("cancelled");
+      const cancelledWaitId = IssueAutomationTaskId.make("cancel-waiting-workspace");
+      yield* repository.upsertTask({
+        ...(yield* repository.getTask(waitingId))!,
+        id: cancelledWaitId,
+      });
+      yield* service.cancelTask({ taskId: cancelledWaitId });
+      const siblingWait = IssueAutomationTaskId.make("another-waiting-workspace");
+      yield* repository.upsertTask({ ...(yield* repository.getTask(waitingId))!, id: siblingWait });
+      const beforeProbes = pathChecks;
+      yield* TestClock.adjust("30 seconds");
+      expect(pathChecks - beforeProbes).toBe(1);
+      yield* service.cancelTask({ taskId: siblingWait });
+      expect((yield* repository.getTask(waitingId))?.stage).toBe("needs_human");
+      waitForEdits = false;
+      yield* TestClock.adjust("30 seconds");
+      expect((yield* repository.getTask(waitingId))?.workspaceSync).toMatchObject({
+        status: "committed",
+        message: "resumed",
+      });
+      expect((yield* repository.getTask(waitingId))?.stage).toBe("completed");
+      expect((yield* repository.getTask(cancelledWaitId))?.stage).toBe("cancelled");
+
+      const autoResolve = (key: string, writeBack = true, authorized = true) =>
+        service.analyzeIssues(
+          {
+            connectorId: connector.id,
+            scopeId: scope.id,
+            scopeName: scope.name,
+            issueKeys: [key],
+            overridePolicy: {
+              ...input.policy,
+              actionMode: "auto_resolve",
+              autoWriteComment: writeBack,
+            },
+          },
+          authorized,
+        );
+      expect((yield* Effect.result(autoResolve("2860", true, false)))._tag).toBe("Failure");
+      writeBacks.length = 0;
+      const autoMain = (yield* autoResolve("2860")).tasks[0]!;
+      yield* whenSettled(autoMain.id);
+      expect((yield* repository.getTask(autoMain.id))?.workspaceSync).toMatchObject({
+        status: "pending",
+        repair: "resolved",
+        resolveAfterCommit: true,
+      });
+      expect(writeBacks).toEqual([]);
+      const confirmMain = () =>
+        service.confirmRepair({
+          taskId: autoMain.id,
+          workspaceBranch: "main",
+          targetHead: "main-head",
+          repairCommit: "resolved",
+        });
+      acceptsWriteBack = false;
+      expect((yield* Effect.result(confirmMain()))._tag).toBe("Failure");
+      expect(yield* repository.getTask(autoMain.id)).toMatchObject({
+        stage: "needs_human",
+        workspaceSync: { status: "committed" },
+        stateSyncedAt: null,
+      });
+      acceptsWriteBack = true;
+      yield* repository.upsertConnector({ ...connector, baseUrl: "https://other.example.test" });
+      const beforeSwap = writeBacks.length;
+      expect((yield* Effect.result(confirmMain()))._tag).toBe("Failure");
+      expect(writeBacks).toHaveLength(beforeSwap);
+      yield* repository.upsertConnector(connector);
+      holdWriteBack = true;
+      const writing = yield* confirmMain().pipe(Effect.forkChild);
+      yield* Deferred.await(writeStarted);
+      expect((yield* Effect.result(service.cancelTask({ taskId: autoMain.id })))._tag).toBe(
+        "Failure",
+      );
+      expect((yield* repository.getTask(autoMain.id))?.stage).toBe("writing_back");
+      yield* Deferred.succeed(releaseWrite, undefined);
+      yield* Fiber.join(writing);
+      holdWriteBack = false;
+      yield* confirmMain();
+      expect(writeBacks.map((action) => action.kind)).toEqual(["resolve", "resolve"]);
+      expect(yield* repository.getTask(autoMain.id)).toMatchObject({
+        stage: "completed",
+        issueStatus: "resolved",
+      });
+      targetBranch = "feature";
+      writeBacks.length = 0;
+      waitForEdits = true;
+      const autoWait = (yield* autoResolve("2861")).tasks[0]!;
+      yield* whenSettled(autoWait.id);
+      expect(writeBacks).toEqual([]);
+      expect((yield* repository.getTask(autoWait.id))?.workspaceSync?.waitingOn).toBeDefined();
+      waitForEdits = false;
+      yield* TestClock.adjust("30 seconds");
+      expect(yield* repository.getTask(autoWait.id)).toMatchObject({
+        stage: "completed",
+        issueStatus: "resolved",
+      });
+      expect(writeBacks).toMatchObject([{ kind: "resolve", issueKey: "2861" }]);
+      const autoImmediate = (yield* autoResolve("2862")).tasks[0]!;
+      yield* whenSettled(autoImmediate.id);
+      expect(yield* repository.getTask(autoImmediate.id)).toMatchObject({
+        stage: "completed",
+        workspaceSync: { status: "committed" },
+        issueStatus: "resolved",
+      });
+      expect(writeBacks.at(-1)).toMatchObject({ kind: "resolve", issueKey: "2862" });
+      writeBacks.length = 0;
+      const localOnly = (yield* autoResolve("2863", false)).tasks[0]!;
+      yield* whenSettled(localOnly.id);
+      expect(yield* repository.getTask(localOnly.id)).toMatchObject({
+        stage: "completed",
+        workspaceSync: { status: "committed" },
+        stateSyncedAt: null,
+      });
+      const beforeReview = startedTitles.filter((title) => title.startsWith("[冲突处理]")).length;
+      const uncertain = (yield* service.analyzeIssues({
+        connectorId: connector.id,
+        scopeId: scope.id,
+        scopeName: scope.name,
+        issueKeys: ["2865"],
+        overrideModels: { ...input.models, reviewModel: modelSelection },
+        overridePolicy: { ...input.policy, actionMode: "auto_resolve", autoWriteComment: true },
+      })).tasks[0]!;
+      yield* whenSettled(uncertain.id);
+      expect(yield* repository.getTask(uncertain.id)).toMatchObject({
+        stage: "needs_human",
+        workspaceSync: { status: "pending" },
+      });
+      expect(startedTitles.filter((title) => title.startsWith("[冲突处理]"))).toHaveLength(
+        beforeReview,
+      );
+      expect(writeBacks).toHaveLength(0);
+      yield* service.cancelTask({ taskId: uncertain.id });
+      const changedAfterReview = (yield* service.analyzeIssues({
+        connectorId: connector.id,
+        scopeId: scope.id,
+        scopeName: scope.name,
+        issueKeys: ["2866"],
+        overrideModels: { ...input.models, reviewModel: modelSelection },
+        overridePolicy: { ...input.policy, actionMode: "auto_resolve", autoWriteComment: true },
+      })).tasks[0]!;
+      yield* whenSettled(changedAfterReview.id);
+      expect(yield* repository.getTask(changedAfterReview.id)).toMatchObject({
+        stage: "needs_human",
+        reviewReport: "【审查通过】",
+        workspaceSync: { repair: "new-repair", status: "pending" },
+      });
+      expect(writeBacks).toHaveLength(0);
+      reviewChangedCandidate = false;
+      producesRepair = false;
+      const emptyRepair = (yield* autoResolve("2864")).tasks[0]!;
+      yield* whenSettled(emptyRepair.id);
+      expect(yield* repository.getTask(emptyRepair.id)).toMatchObject({
+        stage: "needs_human",
+        stateSyncedAt: null,
+      });
+      expect(writeBacks).toEqual([]);
+      producesRepair = true;
+      targetBranch = "main";
 
       testRulePause = true;
       runs.length = 0;
@@ -1075,13 +1909,40 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       yield* service.setProfileEnabled({ profileId: rule.id, enabled: false });
       expect((yield* taskFor("2855")).stage).toBe("queued");
 
+      const fs = yield* FileSystem.FileSystem;
+      const retained = yield* fs.makeTempFileScoped();
+      yield* fs.writeFileString(retained, "incident");
+      const legacySource = { id: "feedback-4120", kind: "log" as const, path: retained };
+      const source = { ...legacySource, feedbackVerified: true as const };
+      const collected = {
+        at: queuedPollTask.createdAt,
+        stage: "routing" as const,
+        message: "已取得现场材料",
+      };
       const beforeLaunch = {
         ...queuedPollTask,
         id: IssueAutomationTaskId.make("paused-before-launch"),
         issueKey: "2856",
         stage: "paused" as const,
+        steps: [
+          ...queuedPollTask.steps,
+          { ...collected, evidenceSources: [source, { ...source, id: "feedback-99" }] },
+        ],
       };
       yield* repository.upsertTask(beforeLaunch);
+      const legacyId = IssueAutomationTaskId.make("paused-with-legacy-feedback");
+      yield* repository.upsertTask({
+        ...beforeLaunch,
+        id: legacyId,
+        steps: [{ ...collected, evidenceSources: [legacySource] }],
+      });
+      const addedId = IssueAutomationTaskId.make("paused-with-added-feedback");
+      yield* repository.upsertTask({ ...beforeLaunch, id: addedId, issueKey: "2857" });
+      const budgetIds = ["budget-full", "budget-short"].map((key) =>
+        IssueAutomationTaskId.make(key),
+      );
+      for (const id of budgetIds)
+        yield* repository.upsertTask({ ...beforeLaunch, id, issueKey: id });
       yield* service.saveProfile({
         ...input,
         id: pauseRule.id,
@@ -1092,10 +1953,27 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           moduleMappings: [{ pattern: "Routed module", projectId: routedProject.id }],
         },
       });
-      const rerouted = yield* whenSettled(beforeLaunch.id);
-      expect
-        .soft(rerouted.tasks.find((task) => task.id === beforeLaunch.id)?.targetProjectId)
-        .toBe(routedProject.id);
+      const rerouted = (yield* whenSettled(beforeLaunch.id)).tasks.find(
+        (task) => task.id === beforeLaunch.id,
+      );
+      expect(rerouted?.targetProjectId).toBe(routedProject.id);
+      expect(rerouted?.steps.findLast((step) => step.evidenceSources)?.evidenceSources).toEqual([
+        source,
+      ]);
+      for (const [taskId, message] of [
+        [legacyId, "旧任务的反馈日志"],
+        [addedId, "当前产品尚未绑定"],
+        ...budgetIds.map((id) => [id, "下载上限"] as const),
+      ] as const) {
+        const task = yield* service.subscribe.pipe(
+          Stream.map((snapshot) => snapshot.tasks.find((row) => row.id === taskId)),
+          Stream.filter((task) => task?.completedAt != null),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        expect(task).toMatchObject({ stage: "needs_human", primaryThreadId: null });
+        expect(task?.steps.at(-1)?.message).toContain(message);
+      }
 
       const staleResumeId = IssueAutomationTaskId.make("stale-resuming");
       const pauseSentinelId = IssueAutomationTaskId.make("stale-paused");
@@ -1145,6 +2023,330 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       });
       yield* service.cancelTask({ taskId: deletedThreadTaskId });
       expect((yield* repository.getTask(deletedThreadTaskId))?.stage).toBe("cancelled");
+
+      const quietRule = yield* service.saveProfile({
+        ...input,
+        enabled: false,
+        filter: { ...input.filter, maxConcurrency: 3 },
+        policy: { ...input.policy, autoWriteComment: true },
+      });
+      writeBacks.length = 0;
+      const quietKeys = ["quiet-1", "quiet-2", "quiet-3", "quiet-4"];
+      const quietTasks = yield* service.analyzeIssues({
+        connectorId: connector.id,
+        scopeId: scope.id,
+        scopeName: scope.name,
+        profileId: quietRule.id,
+        issueKeys: quietKeys,
+      });
+      yield* Deferred.await(fourthStarted);
+      expect(quietTracking.size).toBe(3);
+      yield* Deferred.succeed(releaseQuiet, undefined);
+      yield* whenSettled(quietTasks.tasks[0]!.id);
+      expect(
+        writeBacks.map((action) => (action.kind === "comment" ? action.issueKey : "")).sort(),
+      ).toEqual(quietKeys);
+
+      const preparePending = (id: string, conflict: boolean, targetProjectId: ProjectId) =>
+        repository.upsertTask({
+          ...ordinary,
+          id: IssueAutomationTaskId.make(id),
+          targetProjectId,
+          stage: "needs_human",
+          workspaceSync: {
+            branch: id === "conflict-A" ? "feature" : "main",
+            base: "base",
+            repair: conflict ? "repair" : "resolved",
+            status: "pending",
+          },
+        });
+      holdResolver = true;
+      yield* preparePending("conflict-A", true, project.id);
+      yield* preparePending("unrelated-B", false, routedProject.id);
+      const pendingA = yield* service
+        .confirmRepair({
+          taskId: IssueAutomationTaskId.make("conflict-A"),
+          workspaceBranch: "feature",
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(resolverWaiting);
+      yield* service.confirmRepair({
+        taskId: IssueAutomationTaskId.make("unrelated-B"),
+        workspaceBranch: "main",
+      });
+      expect((yield* repository.getTask(IssueAutomationTaskId.make("unrelated-B")))?.stage).toBe(
+        "completed",
+      );
+      yield* Deferred.succeed(releaseResolver, undefined);
+      yield* Fiber.join(pendingA);
+      expect((yield* repository.getTask(IssueAutomationTaskId.make("conflict-A")))?.stage).toBe(
+        "needs_human",
+      );
+
+      discardRepair = true;
+      yield* preparePending("discarded", true, project.id);
+      const discardedId = IssueAutomationTaskId.make("discarded");
+      const pending = (yield* repository.getTask(discardedId))!;
+      yield* repository.upsertTask({
+        ...pending,
+        workspaceSync: { ...pending.workspaceSync!, resolveAfterCommit: true },
+      });
+      const writesBeforeDiscard = writeBacks.length;
+      expect(
+        (yield* Effect.result(
+          service.confirmRepair({ taskId: discardedId, workspaceBranch: "main" }),
+        ))._tag,
+      ).toBe("Failure");
+      expect(yield* repository.getTask(discardedId)).toMatchObject({
+        stage: "needs_human",
+        workspaceSync: { base: "base", repair: "repair", status: "pending" },
+      });
+      expect(writeBacks).toHaveLength(writesBeforeDiscard);
+
+      const waitingRule = yield* service.saveProfile({
+        ...input,
+        filter: { ...input.filter, maxConcurrency: 3 },
+        policy: { ...input.policy, autoWriteComment: false },
+        feishuNotification: { enabled: true, webhook: Redacted.make(webhook) },
+      });
+      const dispatch = (
+        profileId: typeof waitingRule.id,
+        issueKeys: string[],
+        instanceKey?: string,
+      ) =>
+        service.analyzeIssues({
+          connectorId: connector.id,
+          scopeId: scope.id,
+          scopeName: scope.name,
+          profileId,
+          issueKeys,
+          ...(instanceKey ? { instanceKey } : {}),
+        });
+      const waiting = yield* dispatch(waitingRule.id, [
+        "quiet-ask-1",
+        "quiet-ask-2",
+        "quiet-ask-3",
+      ]);
+      yield* Deferred.await(threeQuestions);
+      yield* dispatch(quietRule.id, ["quiet-fourth"]);
+      yield* Deferred.await(otherRuleStarted);
+
+      const instanceB = { ...connector, baseUrl: "https://b.example.test" };
+      yield* repository.upsertConnector(instanceB, true);
+      for (const stale of [{}, { instanceKey: waiting.tasks[0]!.execution!.instanceKey }]) {
+        const rejected = yield* Effect.result(
+          service.analyzeIssues({
+            connectorId: connector.id,
+            scopeId: scope.id,
+            scopeName: scope.name,
+            issueKeys: ["stale"],
+            ...stale,
+          }),
+        );
+        expect(rejected).toMatchObject({
+          _tag: "Failure",
+          failure: { operation: "instanceKey" in stale ? "readConnector" : "analyzeIssues" },
+        });
+      }
+      const saveB = { ...input, id: waitingRule.id, enabled: false };
+      for (const stale of [saveB, { ...saveB, bindingVersion: 0 }])
+        expect((yield* Effect.result(service.saveProfile(stale)))._tag).toBe("Failure");
+      expect((yield* repository.getProfile(waitingRule.id))?.requiresRebind).toBe(true);
+      const bindingVersion = (yield* service.getState).connectors[0]!.bindingVersion!;
+      expect(
+        (yield* Effect.result(
+          service.saveProfile({
+            ...saveB,
+            bindingVersion,
+            repositories: {
+              ...input.repositories,
+              moduleMappings: [{ pattern: "old", projectId: ProjectId.make("removed") }],
+            },
+          }),
+        ))._tag,
+      ).toBe("Failure");
+      const webhookB = webhook + "-instance-b";
+      yield* service.saveProfile({
+        ...saveB,
+        bindingVersion,
+        feishuNotification: {
+          enabled: true,
+          webhook: Redacted.make(webhookB),
+        },
+      });
+      const selected = waiting.tasks[0]!;
+      const remote = { connectorId: connector.id, scopeId: scope.id, issueKey: selected.issueKey };
+      expect((yield* service.getRemoteIssueDetail(remote)).latestTaskId).toBeNull();
+      expect(
+        (yield* Effect.result(service.getRemoteIssueDetail({ ...remote, taskId: selected.id })))
+          ._tag,
+      ).toBe("Failure");
+      const writesBefore = writeBacks.length;
+      const create = {
+        kind: "create" as const,
+        scopeId: scope.id,
+        title: "测试缺陷",
+        steps: "复现步骤",
+      };
+      const currentInstance = (yield* service.getState).connectors[0]!.instanceKey!;
+      for (const request of [
+        { connectorId: connector.id, action: create },
+        {
+          connectorId: connector.id,
+          instanceKey: currentInstance,
+          action: { ...create, scopeId: "unknown" },
+        },
+      ])
+        expect((yield* Effect.result(service.writeBack(request)))._tag).toBe("Failure");
+      for (const taskId of [selected.id, undefined])
+        expect(
+          (yield* Effect.result(
+            service.writeBack({
+              connectorId: connector.id,
+              action: {
+                kind: "resolve",
+                issueKey: selected.issueKey,
+                resolution: "fixed",
+                resolvedBuild: "trunk",
+                ...(taskId ? { taskId } : {}),
+              },
+            }),
+          ))._tag,
+        ).toBe("Failure");
+      expect(writeBacks).toHaveLength(writesBefore);
+      yield* Deferred.succeed(answerQuestions, undefined);
+      yield* whenSettled(selected.id);
+      expect(outbound.filter((post) => post.url === webhookB)).toHaveLength(0);
+      const currentTask = (yield* dispatch(
+        waitingRule.id,
+        ["quiet-current"],
+        (yield* service.getState).connectors[0]!.instanceKey,
+      )).tasks[0]!;
+      yield* whenSettled(currentTask.id);
+      expect(outbound.some((post) => post.url === webhookB)).toBe(true);
+      const beforeProgress = writeBacks.length;
+      const progressOnly = (yield* dispatch(
+        waitingRule.id,
+        ["quiet-progress-only"],
+        currentTask.execution!.instanceKey,
+      )).tasks[0]!;
+      const afterProgress = yield* whenSettled(progressOnly.id);
+      expect(afterProgress.tasks.find((task) => task.id === progressOnly.id)).toMatchObject({
+        stage: "needs_human",
+        diagnosisReport: null,
+        commentSyncedAt: null,
+      });
+      expect(writeBacks).toHaveLength(beforeProgress);
+      const launchesBeforeEvidence = startedMessages.length;
+      detail = { ...detail, stepsMarkdown: "米家反馈日志，反馈 ID 4120" };
+      const pendingEvidence = (yield* dispatch(
+        waitingRule.id,
+        ["quiet-feedback"],
+        currentTask.execution!.instanceKey,
+      )).tasks[0]!;
+      yield* whenSettled(pendingEvidence.id);
+      expect(yield* repository.getTask(pendingEvidence.id)).toMatchObject({
+        stage: "needs_human",
+        lastError: null,
+        primaryThreadId: null,
+      });
+      expect(startedMessages).toHaveLength(launchesBeforeEvidence);
+      expect(writeBacks).toHaveLength(beforeProgress);
+      for (const stage of [
+        "queued",
+        "routing",
+        "diagnosing",
+        "reviewing",
+        "writing_back",
+      ] as const) {
+        yield* repository.upsertTask({
+          ...currentTask,
+          id: IssueAutomationTaskId.make("recovery-" + stage),
+          issueKey: "recovery-" + stage,
+          profileId: null,
+          stage,
+          actionMode: "diagnose_only",
+          completedAt: null,
+          targetProjectId: project.id,
+          primaryThreadId: repairThreadId,
+          primaryRunId: repairRunId,
+          reviewThreadId: stage === "reviewing" ? repairThreadId : null,
+          ...(stage === "reviewing" ? { reviewRunId: repairRunId } : {}),
+          execution: { ...currentTask.execution!, autoWriteComment: false },
+          steps: [],
+        });
+      }
+      for (const stage of ["diagnosing", "reviewing"] as const) {
+        const interrupted = (yield* repository.getTask(
+          IssueAutomationTaskId.make("recovery-" + stage),
+        ))!;
+        yield* repository.upsertTask({
+          ...interrupted,
+          id: IssueAutomationTaskId.make("recovery-old-feedback-" + stage),
+          issueKey: "old-feedback-" + stage,
+          diagnosisReport: null,
+          reviewReport: null,
+          steps: [
+            {
+              at: interrupted.createdAt,
+              stage: "routing",
+              message: "已取得现场材料",
+              evidenceSources: [
+                { id: "feedback-4120", kind: "log", path: "/legacy/feedback-4120-other.log" },
+              ],
+            },
+          ],
+        });
+      }
+      yield* Effect.gen(function* () {
+        const restarted = yield* IssueAutomationService.IssueAutomationService;
+        const recovered = yield* restarted.subscribe.pipe(
+          Stream.filter(
+            (state) =>
+              state.activeRunCount === 0 &&
+              state.tasks.filter(
+                (task) => task.id.startsWith("recovery-") && task.completedAt !== null,
+              ).length === 7,
+          ),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        const taskAt = (stage: string) =>
+          recovered.tasks.find((task) => task.id === "recovery-" + stage);
+        expect(taskAt("queued")?.stage).toBe("cancelled");
+        expect(taskAt("routing")?.stage).toBe("cancelled");
+        expect(taskAt("diagnosing")).toMatchObject({
+          stage: "completed",
+          diagnosisReport: repairProjection().messages[0]!.text,
+        });
+        expect(taskAt("reviewing")).toMatchObject({
+          stage: "needs_human",
+          reviewReport: repairProjection().messages[0]!.text,
+        });
+        expect(taskAt("writing_back")?.stage).toBe("needs_human");
+        for (const stage of ["diagnosing", "reviewing"]) {
+          const saved = taskAt("old-feedback-" + stage);
+          expect(saved).toMatchObject({
+            stage: "needs_human",
+            diagnosisReport: null,
+            reviewReport: null,
+          });
+          expect(saved?.steps.at(-1)?.message).toContain("反馈");
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(IssueAutomationService.layer).pipe(
+            Layer.provide(
+              Layer.succeed(IssueAutomationRepository.IssueAutomationRepository, {
+                ...repository,
+                listProfiles: Effect.succeed([]),
+              }),
+            ),
+          ),
+        ),
+      );
+      expect(startedMessages).toHaveLength(launchesBeforeEvidence);
+      expect(writeBacks).toHaveLength(beforeProgress);
     }).pipe(Effect.provide(IssueAutomationService.layer.pipe(Layer.provideMerge(dependencies))));
   }),
 );
@@ -1154,35 +2356,75 @@ it.effect.each([
     actionMode: "diagnose_only",
     stage: "completed",
     hasConfirmedRepair: false,
+    lastError: null,
     expectedStatus: "诊断完成",
   },
   {
     actionMode: "fix_worktree_review",
     stage: "completed",
     hasConfirmedRepair: true,
+    lastError: null,
     expectedStatus: "修复完成",
   },
   {
     actionMode: "auto_resolve",
     stage: "completed",
     hasConfirmedRepair: false,
+    lastError: null,
     expectedStatus: "修复任务结束，待确认",
+  },
+  {
+    actionMode: "auto_resolve",
+    stage: "diagnosing",
+    hasConfirmedRepair: false,
+    lastError: null,
+    expectedStatus: "修复任务待输入",
   },
   {
     actionMode: "fix_worktree_review",
     stage: "needs_human",
     hasConfirmedRepair: true,
+    lastError: null,
     expectedStatus: "修复待人工复核",
   },
   {
     actionMode: "auto_resolve",
     stage: "failed",
     hasConfirmedRepair: false,
+    lastError: null,
+    expectedStatus: "修复任务失败",
+  },
+  {
+    actionMode: "fix_worktree_review",
+    stage: "failed",
+    hasConfirmedRepair: false,
+    lastError: "waitForModelResult: 连续 25 分钟未检测到任务进展",
+    expectedStatus: "修复任务失败：等待模型超时",
+  },
+  {
+    actionMode: "auto_resolve",
+    stage: "failed",
+    hasConfirmedRepair: false,
+    lastError: "runModelTurn: 模型会话以状态 interrupted 结束",
+    expectedStatus: "修复任务失败：模型运行已中止",
+  },
+  {
+    actionMode: "fix_worktree_review",
+    stage: "failed",
+    hasConfirmedRepair: false,
+    lastError: "未检测到本次修复产生的代码变更",
+    expectedStatus: "修复任务失败：未检测到代码变更",
+  },
+  {
+    actionMode: "auto_resolve",
+    stage: "failed",
+    hasConfirmedRepair: false,
+    lastError: "Error: 请求被拒绝 (HTTP 403), Cookie: session=fake-cookie-example\n    at provider",
     expectedStatus: "修复任务失败",
   },
 ] as const)(
   "formats the Feishu result for $actionMode / $stage / repair evidence $hasConfirmedRepair",
-  ({ actionMode, stage, hasConfirmedRepair, expectedStatus }) =>
+  ({ actionMode, stage, hasConfirmedRepair, lastError, expectedStatus }) =>
     Effect.gen(function* () {
       const http = yield* HttpClient.HttpClient;
       const sent = yield* sendFeishuTaskNotification(
@@ -1192,6 +2434,7 @@ it.effect.each([
           platform: IssueAutomationPlatformKind.make("zentao"),
           stage,
           actionMode,
+          lastError,
           displayKey: "#2846",
           issueTitle: "Pairing screen stays blank",
           issueUrl: "https://zentao.example.com/bug-view-2846.html",
@@ -1199,9 +2442,14 @@ it.effect.each([
           scopeName: "Example App",
           assignee: null,
         },
-        { appDisplayName: "Example T3 (Dev)", hasConfirmedRepair },
+        {
+          appDisplayName: "Example T3 (Dev)",
+          hasConfirmedRepair,
+          awaitingUserInput: stage === "diagnosing",
+        },
       ).pipe(
         Effect.provideService(FetchHttpClient.Fetch, async (_url, init) => {
+          expect(String(init?.body)).not.toContain("fake-cookie-example");
           const payload = JSON.parse(String(init?.body));
           expect(payload.content.post.zh_cn.title).toBe("Example T3 (Dev) · 禅道问题自动分析");
           expect(payload.content.post.zh_cn.content[0]).toEqual([

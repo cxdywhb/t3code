@@ -94,6 +94,8 @@ export type IssueAutomationWriteKind = typeof IssueAutomationWriteKind.Type;
 
 /** Persisted platform connection metadata. OAuth credentials are stored separately on the server. */
 export const IssueAutomationConnector = Schema.Struct({
+  bindingVersion: Schema.optionalKey(NonNegativeInt),
+  instanceKey: Schema.optionalKey(Schema.String),
   id: IssueAutomationConnectorId,
   platform: IssueAutomationPlatformKind,
   name: TrimmedNonEmptyString,
@@ -171,6 +173,7 @@ export type IssueAutomationPolicy = typeof IssueAutomationPolicy.Type;
 
 /** An unattended automation rule binding a remote project/product to local repos & models. */
 export const IssueAutomationProfile = Schema.Struct({
+  requiresRebind: Schema.optionalKey(Schema.Boolean),
   id: IssueAutomationProfileId,
   connectorId: IssueAutomationConnectorId,
   name: TrimmedNonEmptyString,
@@ -209,6 +212,16 @@ export const IssueAutomationStage = Schema.Literals([
 export type IssueAutomationStage = typeof IssueAutomationStage.Type;
 
 export const IssueAutomationStepLog = Schema.Struct({
+  evidenceSources: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        kind: Schema.Literals(["log", "image", "video"]),
+        path: Schema.String,
+        feedbackVerified: Schema.optionalKey(Schema.Literal(true)),
+      }),
+    ),
+  ),
   at: IsoDateTime,
   stage: IssueAutomationStage,
   modelLabel: Schema.optionalKey(Schema.String),
@@ -216,9 +229,48 @@ export const IssueAutomationStepLog = Schema.Struct({
 });
 export type IssueAutomationStepLog = typeof IssueAutomationStepLog.Type;
 
+export const IssueAutomationWorkspaceSync = Schema.Struct({
+  requireValidatedBase: Schema.optionalKey(Schema.Boolean),
+  resolveAfterCommit: Schema.optionalKey(Schema.Boolean),
+  requiresConfirmation: Schema.optionalKey(Schema.Boolean),
+  confirmationHead: Schema.optionalKey(TrimmedNonEmptyString),
+  resolutionThreadId: Schema.optionalKey(ThreadId),
+  resolutionRunId: Schema.optionalKey(RunId),
+  resolution: Schema.optionalKey(
+    Schema.Struct({
+      head: Schema.String,
+      start: Schema.String,
+      paths: Schema.Array(Schema.String),
+      branch: Schema.String,
+    }),
+  ),
+  waitingOn: Schema.optionalKey(
+    Schema.Struct({ head: Schema.String, tree: Schema.String, approved: Schema.Boolean }),
+  ),
+  branch: Schema.String,
+  base: Schema.String,
+  repair: Schema.String,
+  message: Schema.optionalKey(Schema.String),
+  status: Schema.Literals(["pending", "committed"]),
+});
+export type IssueAutomationWorkspaceSync = typeof IssueAutomationWorkspaceSync.Type;
+
+export function issueAutomationRepairTargetHead(sync: IssueAutomationWorkspaceSync) {
+  return sync.waitingOn?.approved ? sync.waitingOn.head : (sync.confirmationHead ?? sync.base);
+}
+
 /** Durable execution record of an automated diagnosis/resolution run for one issue. */
+export const IssueAutomationExecution = Schema.Struct({
+  instanceKey: Schema.String,
+  requiresWorkspaceSync: Schema.Boolean,
+  autoWriteComment: Schema.Boolean,
+  reviewRequired: Schema.Boolean,
+});
 export const IssueAutomationTask = Schema.Struct({
+  execution: Schema.optionalKey(IssueAutomationExecution),
+  historicalInstanceKey: Schema.optionalKey(Schema.String),
   id: IssueAutomationTaskId,
+  isRepeatAttempt: Schema.optionalKey(Schema.Boolean),
   profileId: Schema.NullOr(IssueAutomationProfileId),
   connectorId: IssueAutomationConnectorId,
   platform: IssueAutomationPlatformKind,
@@ -246,6 +298,7 @@ export const IssueAutomationTask = Schema.Struct({
   repairConfirmedAt: Schema.optionalKey(IsoDateTime),
   assignedModelLabel: Schema.String,
   worktreeBranch: Schema.NullOr(Schema.String),
+  workspaceSync: Schema.optionalKey(IssueAutomationWorkspaceSync),
   diagnosisReport: Schema.NullOr(Schema.String),
   reviewReport: Schema.NullOr(Schema.String),
   commentSyncedAt: Schema.NullOr(IsoDateTime),
@@ -308,7 +361,64 @@ export const IssueAutomationRemoteIssueDetail = Schema.Struct({
 });
 export type IssueAutomationRemoteIssueDetail = typeof IssueAutomationRemoteIssueDetail.Type;
 
+export const ISSUE_AUTOMATION_HISTORY_PAGE_SIZE = 50;
+const historyScope = {
+  instanceKey: Schema.optionalKey(Schema.String),
+  connectorId: Schema.optionalKey(IssueAutomationConnectorId),
+  scopeId: Schema.optionalKey(Schema.String),
+  since: Schema.optionalKey(IsoDateTime),
+};
+const historyPage = {
+  index: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10000000 })),
+  stages: Schema.Array(IssueAutomationStage),
+};
+const historyProject = {
+  connectorId: IssueAutomationConnectorId,
+  scopeId: Schema.String,
+  instanceKey: Schema.NullOr(Schema.String),
+};
+export const IssueAutomationHistoryInput = Schema.Struct({
+  ...historyScope,
+  page: Schema.optionalKey(Schema.Struct(historyPage)),
+  keyword: Schema.optionalKey(Schema.String),
+  project: Schema.optionalKey(Schema.Struct(historyProject)),
+});
+export type IssueAutomationHistoryInput = typeof IssueAutomationHistoryInput.Type;
+const historyStageCounts = Schema.Array(
+  Schema.Struct({ stage: IssueAutomationStage, count: NonNegativeInt }),
+);
+export const IssueAutomationHistoryResult = Schema.Struct({
+  tasks: Schema.optionalKey(Schema.Array(IssueAutomationTask)),
+  stageCounts: Schema.optionalKey(historyStageCounts),
+});
+export type IssueAutomationHistoryResult = typeof IssueAutomationHistoryResult.Type;
+export const IssueAutomationFirstPassInput = Schema.Struct({
+  ...historyScope,
+  includeHistoryProjects: Schema.optionalKey(Schema.Boolean),
+  historyPage: Schema.optionalKey(Schema.Struct(historyPage)),
+});
+export type IssueAutomationFirstPassInput = typeof IssueAutomationFirstPassInput.Type;
+
+export const IssueAutomationFirstPassResult = Schema.Struct({
+  total: Schema.Int,
+  completed: Schema.Int,
+  history: Schema.optionalKey(Schema.Array(IssueAutomationTask)),
+  projects: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        ...historyProject,
+        scopeName: Schema.String,
+        issueUrl: Schema.String,
+      }),
+    ),
+  ),
+  stageCounts: Schema.optionalKey(historyStageCounts),
+});
+export type IssueAutomationFirstPassResult = typeof IssueAutomationFirstPassResult.Type;
+
 export const IssueAutomationStateSnapshot = Schema.Struct({
+  supportsFirstPassQuery: Schema.optionalKey(Schema.Boolean),
+  supportsHistoryQuery: Schema.optionalKey(Schema.Boolean),
   platforms: Schema.Array(IssueAutomationPlatformDescriptor),
   connectors: Schema.Array(IssueAutomationConnector),
   profiles: Schema.Array(IssueAutomationProfile),
@@ -320,6 +430,7 @@ export type IssueAutomationStateSnapshot = typeof IssueAutomationStateSnapshot.T
 export const ISSUE_AUTOMATION_OAUTH_CALLBACK_PATH = "/oauth/issue-automation/callback";
 
 export const IssueAutomationStartConnectorAuthInput = Schema.Struct({
+  supportsBindingConfirmation: Schema.optionalKey(Schema.Boolean),
   id: Schema.optional(IssueAutomationConnectorId),
   platform: IssueAutomationPlatformKind,
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
@@ -340,12 +451,26 @@ export type IssueAutomationStartConnectorAuthResult =
 
 export const IssueAutomationFinishConnectorAuthInput = Schema.Struct({
   attemptId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  confirmationToken: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
   callbackUrl: Schema.optionalKey(
     Schema.RedactedFromValue(TrimmedNonEmptyString.check(Schema.isMaxLength(16_384))),
   ),
 });
 export type IssueAutomationFinishConnectorAuthInput =
   typeof IssueAutomationFinishConnectorAuthInput.Type;
+
+export const IssueAutomationFinishConnectorAuthResult = Schema.Union([
+  Schema.Struct({
+    ...IssueAutomationConnector.fields,
+    pausedRuleCount: Schema.optionalKey(Schema.Int),
+  }),
+  Schema.Struct({
+    confirmationToken: TrimmedNonEmptyString,
+    affectedRuleCount: Schema.Int,
+  }),
+]);
+export type IssueAutomationFinishConnectorAuthResult =
+  typeof IssueAutomationFinishConnectorAuthResult.Type;
 
 export const IssueAutomationDeleteConnectorInput = Schema.Struct({
   connectorId: IssueAutomationConnectorId,
@@ -362,6 +487,7 @@ export const IssueAutomationPauseStagesInput = Schema.Struct({
 });
 
 export const IssueAutomationListRemoteIssuesInput = Schema.Struct({
+  instanceKey: Schema.optionalKey(Schema.String),
   ...IssueAutomationPauseStagesInput.fields,
   connectorId: IssueAutomationConnectorId,
   scopeId: TrimmedNonEmptyString,
@@ -397,6 +523,8 @@ export type IssueAutomationScanProfileIssuesResult =
   typeof IssueAutomationScanProfileIssuesResult.Type;
 
 export const IssueAutomationGetRemoteIssueDetailInput = Schema.Struct({
+  taskId: Schema.optionalKey(IssueAutomationTaskId),
+  instanceKey: Schema.optionalKey(Schema.String),
   ...IssueAutomationPauseStagesInput.fields,
   connectorId: IssueAutomationConnectorId,
   scopeId: TrimmedNonEmptyString,
@@ -406,6 +534,7 @@ export type IssueAutomationGetRemoteIssueDetailInput =
   typeof IssueAutomationGetRemoteIssueDetailInput.Type;
 
 export const IssueAutomationSaveProfileInput = Schema.Struct({
+  bindingVersion: Schema.optionalKey(NonNegativeInt),
   id: Schema.optional(IssueAutomationProfileId),
   connectorId: IssueAutomationConnectorId,
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
@@ -453,6 +582,7 @@ export const IssueAutomationTriggerPollResult = Schema.Struct({
 export type IssueAutomationTriggerPollResult = typeof IssueAutomationTriggerPollResult.Type;
 
 export const IssueAutomationAnalyzeIssuesInput = Schema.Struct({
+  instanceKey: Schema.optionalKey(Schema.String),
   connectorId: IssueAutomationConnectorId,
   scopeId: TrimmedNonEmptyString,
   scopeName: Schema.String,
@@ -481,6 +611,9 @@ export type IssueAutomationCancelTaskInput = typeof IssueAutomationCancelTaskInp
 
 export const IssueAutomationConfirmRepairInput = Schema.Struct({
   taskId: IssueAutomationTaskId,
+  workspaceBranch: Schema.optionalKey(Schema.String),
+  repairCommit: Schema.optionalKey(TrimmedNonEmptyString),
+  targetHead: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type IssueAutomationConfirmRepairInput = typeof IssueAutomationConfirmRepairInput.Type;
 
@@ -551,6 +684,7 @@ export const IssueAutomationWriteBackAction = Schema.Union([
 export type IssueAutomationWriteBackAction = typeof IssueAutomationWriteBackAction.Type;
 
 export const IssueAutomationWriteBackInput = Schema.Struct({
+  instanceKey: Schema.optionalKey(Schema.String),
   connectorId: IssueAutomationConnectorId,
   action: Schema.Union([IssueAutomationWriteBackAction, IssueAutomationSyncRepairAction]),
 });

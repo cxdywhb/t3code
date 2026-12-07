@@ -4,6 +4,7 @@ import {
   ModelSelection,
   ProviderInstanceId,
   type IssueAutomationStage,
+  type IssueAutomationFirstPassResult,
   type IssueAutomationTask,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -18,6 +19,7 @@ export const RunStatusFilterSchema = Schema.Literals([
   "needs_human",
   "completed",
   "failed",
+  "cancelled",
 ]);
 export type RunStatusFilter = typeof RunStatusFilterSchema.Type;
 
@@ -197,12 +199,22 @@ export function isStageRunning(stage: IssueAutomationStage): boolean {
   );
 }
 
+export function issueTaskKey(task: IssueAutomationTask) {
+  return JSON.stringify([
+    task.connectorId,
+    task.execution?.instanceKey ?? task.historicalInstanceKey ?? null,
+    task.execution || task.historicalInstanceKey ? null : task.issueUrl || task.id,
+    task.scopeId,
+    task.issueKey,
+  ]);
+}
+
 export function groupIssueAutomationTasks(tasks: ReadonlyArray<IssueAutomationTask>) {
   const groups = new Map<string, IssueAutomationTask[]>();
   for (const task of tasks.toSorted((left, right) =>
     right.createdAt.localeCompare(left.createdAt),
   )) {
-    const key = JSON.stringify([task.connectorId, task.issueKey]);
+    const key = issueTaskKey(task);
     const group = groups.get(key);
     if (group) group.push(task);
     else groups.set(key, [task]);
@@ -308,6 +320,8 @@ export interface DailyThroughputPoint {
   readonly needsHuman: number;
   readonly failed: number;
   readonly active: number;
+  readonly paused: number;
+  readonly cancelled: number;
   readonly total: number;
   readonly hoursSaved: number;
 }
@@ -349,14 +363,16 @@ export interface IssueAutomationAnalyticsSummary {
   readonly filteredTasks: ReadonlyArray<IssueAutomationTask>;
   readonly uniqueIssuesCount: number;
   readonly totalRunsCount: number;
-  readonly todayRunsCount: number;
   readonly activeCount: number;
   readonly completedCount: number;
   readonly needsHumanCount: number;
   readonly failedCount: number;
   readonly cancelledCount: number;
   readonly validRunsCount: number;
-  readonly finishedRunsCount: number;
+  readonly firstPassTotal: number;
+  readonly firstPassCompleted: number;
+  readonly completedIssuesCount: number;
+  readonly pausedCount: number;
   readonly completionRate: number | null;
   readonly successRate: number | null;
   readonly avgDurationMs: number | null;
@@ -388,40 +404,43 @@ export interface IssueAutomationAnalyticsSummary {
   readonly moduleHotspots: ReadonlyArray<HotspotRow>;
 }
 
-export function computeIssueAutomationAnalytics(input: {
-  readonly tasks: ReadonlyArray<IssueAutomationTask>;
-  readonly range: AnalyticsTimeRange;
-  readonly scopeMode: AnalyticsScopeMode;
-  readonly currentConnectorId: string | null;
-  readonly currentScopeId: string;
-  readonly projectTitleById: ReadonlyMap<string, string>;
-  readonly nowMs?: number;
-}): IssueAutomationAnalyticsSummary {
-  const nowMs = input.nowMs ?? Date.now();
+export function analyticsCutoff(range: AnalyticsTimeRange, nowMs: number) {
   const startOfToday = new Date(nowMs);
   startOfToday.setHours(0, 0, 0, 0);
   const startOfTodayMs = startOfToday.getTime();
 
-  const cutoffMs =
-    input.range === "today"
-      ? startOfTodayMs
-      : input.range === "7d"
-        ? nowMs - 7 * 24 * 60 * 60 * 1000
-        : input.range === "30d"
-          ? nowMs - 30 * 24 * 60 * 60 * 1000
-          : null;
+  return range === "today"
+    ? startOfTodayMs
+    : range === "7d"
+      ? nowMs - 7 * 24 * 60 * 60 * 1000
+      : range === "30d"
+        ? nowMs - 30 * 24 * 60 * 60 * 1000
+        : null;
+}
 
+export function computeIssueAutomationAnalytics(input: {
+  readonly tasks: ReadonlyArray<IssueAutomationTask>;
+  readonly range: AnalyticsTimeRange;
+  readonly scopeMode: AnalyticsScopeMode;
+  readonly currentInstanceKey?: string | undefined;
+  readonly currentConnectorId: string | null;
+  readonly currentScopeId: string;
+  readonly projectTitleById: ReadonlyMap<string, string>;
+  readonly firstPass?: IssueAutomationFirstPassResult | undefined;
+  readonly nowMs?: number;
+}): IssueAutomationAnalyticsSummary {
+  const nowMs = input.nowMs ?? Date.now();
+  const cutoffMs = analyticsCutoff(input.range, nowMs);
   const scopeFiltered =
     input.scopeMode === "current" && input.currentConnectorId && input.currentScopeId
       ? input.tasks.filter(
-          (t) => t.connectorId === input.currentConnectorId && t.scopeId === input.currentScopeId,
+          (t) =>
+            t.connectorId === input.currentConnectorId &&
+            t.scopeId === input.currentScopeId &&
+            (input.currentInstanceKey === undefined ||
+              (t.execution?.instanceKey ?? t.historicalInstanceKey) === input.currentInstanceKey),
         )
       : input.tasks;
-
-  const todayRunsCount = scopeFiltered.filter((t) => {
-    const ms = Date.parse(t.createdAt);
-    return Number.isFinite(ms) && ms >= startOfTodayMs;
-  }).length;
 
   const filteredTasks =
     cutoffMs === null
@@ -436,6 +455,7 @@ export function computeIssueAutomationAnalytics(input: {
   let needsHumanCount = 0;
   let failedCount = 0;
   let cancelledCount = 0;
+  let pausedCount = 0;
   let unattendedCount = 0;
   let offHoursConcludedCount = 0;
   let commentSyncedCount = 0;
@@ -454,6 +474,7 @@ export function computeIssueAutomationAnalytics(input: {
       if (task.reviewReport) crossReviewInterceptCount += 1;
     } else if (task.stage === "failed") failedCount += 1;
     else if (task.stage === "cancelled") cancelledCount += 1;
+    else if (task.stage === "paused") pausedCount += 1;
 
     if (task.trigger === "poll") unattendedCount += 1;
     if (task.commentSyncedAt !== null) commentSyncedCount += 1;
@@ -475,7 +496,7 @@ export function computeIssueAutomationAnalytics(input: {
       }
     }
 
-    const issueUid = `${task.connectorId}::${task.issueKey}`;
+    const issueUid = issueTaskKey(task);
     const prev = bestTaskByIssue.get(issueUid);
     if (!prev || taskQualityRank(task) > taskQualityRank(prev)) {
       bestTaskByIssue.set(issueUid, task);
@@ -484,15 +505,58 @@ export function computeIssueAutomationAnalytics(input: {
 
   concludedDurations.sort((a, b) => a - b);
 
-  const totalRunsCount = filteredTasks.length;
+  const sampleConcluded = completedCount + needsHumanCount;
+  let totalRunsCount = filteredTasks.length;
+  if (input.firstPass?.stageCounts) {
+    const counts = new Map(input.firstPass.stageCounts.map(({ stage, count }) => [stage, count]));
+    completedCount = counts.get("completed") ?? 0;
+    needsHumanCount = counts.get("needs_human") ?? 0;
+    failedCount = counts.get("failed") ?? 0;
+    cancelledCount = counts.get("cancelled") ?? 0;
+    pausedCount = counts.get("paused") ?? 0;
+    totalRunsCount = input.firstPass.stageCounts.reduce((sum, row) => sum + row.count, 0);
+    activeCount =
+      totalRunsCount -
+      completedCount -
+      needsHumanCount -
+      failedCount -
+      cancelledCount -
+      pausedCount;
+  }
   const validRunsCount = totalRunsCount - cancelledCount;
   const concludedRunsCount = completedCount + needsHumanCount;
-  const finishedRunsCount = completedCount + needsHumanCount + failedCount;
+  // Select from the whole history first: a retry inside the window cannot become a first attempt.
+  const firstByIssue = new Map<string, IssueAutomationTask>();
+  for (const task of scopeFiltered) {
+    if (task.isRepeatAttempt) continue;
+    const key = issueTaskKey(task);
+    const first = firstByIssue.get(key);
+    if (
+      !first ||
+      task.createdAt < first.createdAt ||
+      (task.createdAt === first.createdAt && task.id < first.id)
+    )
+      firstByIssue.set(key, task);
+  }
+  const firstPass = [...firstByIssue.values()].filter(
+    (task) =>
+      (cutoffMs === null || Date.parse(task.createdAt) >= cutoffMs) &&
+      (task.stage === "completed" ||
+        task.stage === "failed" ||
+        task.stage === "needs_human" ||
+        task.stage === "cancelled"),
+  );
+  const firstPassTotal = input.firstPass?.total ?? firstPass.length;
+  const firstPassCompleted =
+    input.firstPass?.completed ?? firstPass.filter((task) => task.stage === "completed").length;
+  const completedIssuesCount = [...bestTaskByIssue.values()].filter(
+    (task) => task.stage === "completed",
+  ).length;
 
   const completionRate =
     validRunsCount > 0 ? Math.round((concludedRunsCount / validRunsCount) * 1000) / 10 : null;
   const successRate =
-    finishedRunsCount > 0 ? Math.round((completedCount / finishedRunsCount) * 1000) / 10 : null;
+    firstPassTotal > 0 ? Math.round((firstPassCompleted / firstPassTotal) * 1000) / 10 : null;
 
   const avgDurationMs =
     concludedDurations.length > 0
@@ -552,15 +616,15 @@ export function computeIssueAutomationAnalytics(input: {
   const estimatedPersonDaysSaved = Math.round((estimatedHoursSaved / 8) * 10) / 10;
 
   const codeFixRate =
-    concludedRunsCount > 0 ? Math.round((codeFixCount / concludedRunsCount) * 1000) / 10 : null;
+    sampleConcluded > 0 ? Math.round((codeFixCount / sampleConcluded) * 1000) / 10 : null;
   const resolutionAdoptionRate =
     uniqueIssuesCount > 0 ? Math.round((resolvedIssueCount / uniqueIssuesCount) * 1000) / 10 : null;
   const unattendedRate =
-    totalRunsCount > 0 ? Math.round((unattendedCount / totalRunsCount) * 1000) / 10 : null;
-  const offHoursRate =
-    concludedRunsCount > 0
-      ? Math.round((offHoursConcludedCount / concludedRunsCount) * 1000) / 10
+    filteredTasks.length > 0
+      ? Math.round((unattendedCount / filteredTasks.length) * 1000) / 10
       : null;
+  const offHoursRate =
+    sampleConcluded > 0 ? Math.round((offHoursConcludedCount / sampleConcluded) * 1000) / 10 : null;
   const criticalSuccessRate =
     criticalUniqueCount > 0
       ? Math.round((criticalResolvedCount / criticalUniqueCount) * 1000) / 10
@@ -589,14 +653,16 @@ export function computeIssueAutomationAnalytics(input: {
     filteredTasks,
     uniqueIssuesCount,
     totalRunsCount,
-    todayRunsCount,
     activeCount,
     completedCount,
     needsHumanCount,
     failedCount,
     cancelledCount,
     validRunsCount,
-    finishedRunsCount,
+    firstPassTotal,
+    firstPassCompleted,
+    completedIssuesCount,
+    pausedCount,
     completionRate,
     successRate,
     avgDurationMs,
@@ -754,6 +820,8 @@ function computeDailySeries(
       needsHuman: number;
       failed: number;
       active: number;
+      paused: number;
+      cancelled: number;
       bestByIssue: Map<string, IssueAutomationTask>;
     }
   >();
@@ -768,6 +836,8 @@ function computeDailySeries(
       needsHuman: 0,
       failed: 0,
       active: 0,
+      paused: 0,
+      cancelled: 0,
       bestByIssue: new Map(),
     });
   }
@@ -781,9 +851,11 @@ function computeDailySeries(
     if (task.stage === "completed") bucket.completed += 1;
     else if (task.stage === "needs_human") bucket.needsHuman += 1;
     else if (task.stage === "failed") bucket.failed += 1;
+    else if (task.stage === "cancelled") bucket.cancelled += 1;
+    else if (task.stage === "paused") bucket.paused += 1;
     else if (isStageRunning(task.stage)) bucket.active += 1;
 
-    const uid = `${task.connectorId}::${task.issueKey}`;
+    const uid = issueTaskKey(task);
     const prev = bucket.bestByIssue.get(uid);
     if (!prev || taskQualityRank(task) > taskQualityRank(prev)) {
       bucket.bestByIssue.set(uid, task);
@@ -802,7 +874,15 @@ function computeDailySeries(
       needsHuman: entry.needsHuman,
       failed: entry.failed,
       active: entry.active,
-      total: entry.completed + entry.needsHuman + entry.failed + entry.active,
+      paused: entry.paused,
+      cancelled: entry.cancelled,
+      total:
+        entry.completed +
+        entry.needsHuman +
+        entry.failed +
+        entry.active +
+        entry.paused +
+        entry.cancelled,
       hoursSaved: Math.round(hours * 10) / 10,
     };
   });
@@ -919,7 +999,7 @@ function computeRepoHotspots(
       };
       groups.set(key, g);
     }
-    const uid = `${task.connectorId}::${task.issueKey}`;
+    const uid = issueTaskKey(task);
     g.issueSet.add(uid);
     g.runs += 1;
     if (task.stage === "completed") {
@@ -984,7 +1064,12 @@ function computeModuleHotspots(
 
   for (const task of tasks) {
     const modName = task.moduleName?.trim() || "未分类模块";
-    const key = `${task.scopeId}::${modName}`;
+    const key = JSON.stringify([
+      task.connectorId,
+      task.execution?.instanceKey ?? task.historicalInstanceKey,
+      task.scopeId,
+      modName,
+    ]);
     let g = groups.get(key);
     if (!g) {
       g = {
@@ -1000,7 +1085,7 @@ function computeModuleHotspots(
       };
       groups.set(key, g);
     }
-    const uid = `${task.connectorId}::${task.issueKey}`;
+    const uid = issueTaskKey(task);
     g.issueSet.add(uid);
     g.runs += 1;
     if (task.stage === "completed") {

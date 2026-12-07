@@ -54,6 +54,61 @@ it("groups repeated attempts by connector and bug, with the newest attempt first
   ]);
 });
 
+it("counts same-number issues separately across instances, products and legacy history", () => {
+  const first = makeTask({ id: "A", stage: "failed" });
+  const execution = {
+    instanceKey: "A",
+    requiresWorkspaceSync: false,
+    autoWriteComment: false,
+    reviewRequired: false,
+  };
+  const tasks = [
+    { ...first, execution },
+    { ...makeTask({ id: "B" }), execution: { ...execution, instanceKey: "B" } },
+  ];
+  const options = {
+    tasks,
+    nowMs: Date.parse(first.createdAt),
+    range: "all" as const,
+    currentConnectorId: first.connectorId,
+    currentScopeId: first.scopeId,
+    projectTitleById: new Map(),
+  };
+  expect(
+    computeIssueAutomationAnalytics({
+      ...options,
+      scopeMode: "all",
+      firstPass: {
+        total: 1001,
+        completed: 1000,
+        stageCounts: [
+          { stage: "completed", count: 1000 },
+          { stage: "failed", count: 1 },
+        ],
+      },
+    }),
+  ).toMatchObject({
+    totalRunsCount: 1001,
+    completedCount: 1000,
+    failedCount: 1,
+    firstPassTotal: 1001,
+    activeCount: 0,
+  });
+  expect(computeIssueAutomationAnalytics({ ...options, scopeMode: "all" })).toMatchObject({
+    firstPassCompleted: 1,
+    firstPassTotal: 2,
+  });
+  expect(
+    computeIssueAutomationAnalytics({ ...options, scopeMode: "current", currentInstanceKey: "B" }),
+  ).toMatchObject({
+    firstPassCompleted: 1,
+    firstPassTotal: 1,
+  });
+  expect(
+    groupIssueAutomationTasks([...tasks, first, { ...first, execution, scopeId: "other" }]),
+  ).toHaveLength(4);
+});
+
 function makeTask(
   overrides: Omit<Partial<IssueAutomationTask>, "id"> & { id: string },
 ): IssueAutomationTask {
@@ -178,8 +233,9 @@ describe("issueAutomationAnalytics.logic", () => {
     expect(summary.totalRunsCount).toBe(4);
     // Valid runs = 4 (0 cancelled), concluded = 2 (t-1 completed + t-2 needs_human) => 50%
     expect(summary.completionRate).toBe(50);
-    // Finished runs = 3 (1 completed, 1 needs_human, 1 failed) => 1 / 3 = 33.3%
-    expect(summary.successRate).toBe(33.3);
+    expect(summary.firstPassTotal).toBe(2);
+    expect(summary.successRate).toBe(0);
+    expect(summary.completedIssuesCount).toBe(1);
     // Deduplicated hours: 1.56h + 0.5h = 2.06h -> 2.1h
     expect(summary.estimatedHoursSaved).toBe(2.1);
     expect(summary.crossReviewInterceptCount).toBe(1);
@@ -196,6 +252,46 @@ describe("issueAutomationAnalytics.logic", () => {
     expect(summary.stageLatencies.find((s) => s.id === "primary_diagnosis")?.avgDurationMs).toBe(
       60_000,
     );
+  });
+
+  it("keeps retries outside the first-attempt cohort and accounts for stopped and paused runs", () => {
+    const summary = computeIssueAutomationAnalytics({
+      tasks: [
+        makeTask({
+          id: "old",
+          issueKey: "old",
+          stage: "failed",
+          createdAt: "2026-11-01T00:00:00Z",
+        }),
+        makeTask({ id: "retry", issueKey: "old" }),
+        {
+          ...makeTask({ id: "retry-without-first", issueKey: "truncated" }),
+          isRepeatAttempt: true,
+        },
+        makeTask({ id: "stopped", issueKey: "stopped", stage: "cancelled" }),
+        makeTask({ id: "paused", issueKey: "paused", stage: "paused" }),
+      ],
+      nowMs: Date.parse("2026-11-21T12:00:00Z"),
+      range: "7d",
+      scopeMode: "all",
+      currentConnectorId: null,
+      currentScopeId: "",
+      projectTitleById: new Map(),
+    });
+    expect(summary).toMatchObject({
+      totalRunsCount: 4,
+      completedIssuesCount: 2,
+      firstPassTotal: 1,
+      firstPassCompleted: 0,
+      failedCount: 0,
+      pausedCount: 1,
+      cancelledCount: 1,
+    });
+    expect(summary.dailySeries.find((day) => day.total > 0)).toMatchObject({
+      total: 4,
+      paused: 1,
+      cancelled: 1,
+    });
   });
 
   it("restores per-product persisted choices and falls back cleanly when stale", () => {

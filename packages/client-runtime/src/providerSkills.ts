@@ -52,20 +52,20 @@ export function getProviderSkillsForSlashMenu(
     : [];
 }
 
+/** Claude Code lists each user-invocable skill as a native command too; those stay hidden even when skills are. */
 export function getProviderSlashCommandsForSlashMenu(
   provider: ServerProvider | null,
   cwd: string | null | undefined,
-  showSkillsInSlashMenu: boolean,
 ): ReadonlyArray<ServerProviderSlashCommand> {
   if (!provider) return [];
-  const slashCommands = resolveProviderSlashCommandsForCwd(provider, cwd);
+  const commands = resolveProviderSlashCommandsForCwd(provider, cwd);
   const nativeSkills = resolveProviderWorkspaceSnapshot(provider, cwd)?.skills ?? provider.skills;
   const skillNames = new Set(
-    getProviderSkillsForSlashMenu(nativeSkills, showSkillsInSlashMenu).map((skill) =>
-      skill.name.trim().toLowerCase(),
-    ),
+    nativeSkills
+      .filter(isProviderSkillUserInvocable)
+      .map((skill) => skill.name.trim().toLowerCase()),
   );
-  return slashCommands.filter((command) => !skillNames.has(command.name.trim().toLowerCase()));
+  return commands.filter((command) => !skillNames.has(command.name.trim().toLowerCase()));
 }
 
 export function resolveProviderSkillSourceKind(
@@ -106,7 +106,7 @@ function resolveProviderWorkspaceSnapshot(
   return provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
 }
 
-export function hasCompleteProviderWorkspaceSnapshot(
+function hasCompleteProviderWorkspaceSnapshot(
   provider: ServerProvider | null | undefined,
   cwd: string | null | undefined,
 ): boolean {
