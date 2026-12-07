@@ -228,7 +228,7 @@ it("removes host actions after revocation while keeping file preview and copying
   await screen.openContextMenu();
   await vi.waitFor(() => expect(state.copy).toHaveBeenCalledWith("/work/docs/readme.md"));
   await act(async () => screen.anchor().click());
-  expect(state.openFile).toHaveBeenCalledWith(threadRef, "docs/readme.md", undefined, true);
+  expect(state.openFile).toHaveBeenCalledWith(threadRef, "docs/readme.md", undefined, "kept", true);
   expect(state.openEditor).not.toHaveBeenCalled();
 });
 

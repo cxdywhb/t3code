@@ -162,6 +162,10 @@ import Migration0146 from "./Migrations/146_PendingSettleScripts.ts";
 import Migration0147 from "./Migrations/147_CleanMessageSearchIndex.ts";
 import Migration0148 from "./Migrations/148_WorkflowRunResultPreviews.ts";
 
+import Migration0149 from "./Migrations/149_DropCommandReceiptSequenceIndex.ts";
+
+import Migration0150 from "./Migrations/150_StripStoredToolOutputImageBytes.ts";
+
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
   [2, "OrchestrationCommandReceipts", Migration0002],
@@ -312,6 +316,8 @@ const migrationEntries = [
   [146, "PendingSettleScripts", Migration0146],
   [147, "CleanMessageSearchIndex", Migration0147],
   [148, "WorkflowRunResultPreviews", Migration0148],
+  [149, "DropCommandReceiptSequenceIndex", Migration0149],
+  [150, "StripStoredToolOutputImageBytes", Migration0150],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -461,6 +467,8 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
            OR (migration_id = 129 AND name = 'PendingSettleScripts')
            OR (migration_id = 130 AND name = 'CleanMessageSearchIndex')
            OR (migration_id = 131 AND name = 'WorkflowRunResultPreviews')
+           OR (migration_id = 132 AND name = 'DropCommandReceiptSequenceIndex')
+           OR (migration_id = 133 AND name = 'StripStoredToolOutputImageBytes')
            OR (migration_id = 126 AND name = 'IssueAutomationWorkspaceSync')
            OR (migration_id = 127 AND name = 'IssueAutomationThreadTitles')
            OR (migration_id = 128 AND name = 'IssueAutomationOutcomes')

@@ -130,7 +130,10 @@ const task = Schema.decodeSync(PrReviewTask)({
   completedAt: updatedAt,
 });
 
-it("keeps compact review actions and the report on the unified PR list", async () => {
+async function withReviewPage(
+  run: (router: ReturnType<typeof getRouter>, mergedTitle: string) => Promise<void>,
+  path = "/pull-requests",
+) {
   using _environment = installFakeEnvironment([], {
     capabilities: { pullRequests: true, prReview: true },
   });
@@ -175,11 +178,17 @@ it("keeps compact review actions and the report on the unified PR list", async (
   );
 
   await page.viewport(800, 800);
-  const router = getRouter(createMemoryHistory({ initialEntries: ["/pr-review"] }));
+  const router = getRouter(createMemoryHistory({ initialEntries: [path] }));
   await router.load();
   await using _screen = await render(<AppRoot router={router} />, { router: false });
 
   await expect.element(page.getByText(title, { exact: true })).toBeVisible();
+  await run(router, merged.title);
+}
+
+it("filters pull requests and selects them for batch review", () =>
+  withReviewPage(checkReviewList, "/pr-review"));
+async function checkReviewList(router: ReturnType<typeof getRouter>, mergedTitle: string) {
   expect(router.state.location).toMatchObject({
     pathname: "/pull-requests",
     search: { reviewWorkspace: true },
@@ -235,11 +244,11 @@ it("keeps compact review actions and the report on the unified PR list", async (
   await page.getByRole("button", { name: "Batch Fusion Review", exact: true }).click();
   const checkbox = page.getByRole("checkbox", { name: `Select ${title} for review` });
   await checkbox.click();
-  const secondRow = page.getByText(merged.title, { exact: true });
+  const secondRow = page.getByText(mergedTitle, { exact: true });
   await secondRow.click();
   await expect.element(checkbox).toBeChecked();
   await expect
-    .element(page.getByRole("checkbox", { name: `Select ${merged.title} for review` }))
+    .element(page.getByRole("checkbox", { name: `Select ${mergedTitle} for review` }))
     .toBeChecked();
   await page.getByRole("button", { name: "Batch Fusion Review (2)", exact: true }).click();
   await expect
@@ -272,6 +281,10 @@ it("keeps compact review actions and the report on the unified PR list", async (
   await expect.element(page.getByRole("dialog")).toBeVisible();
 
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
+}
+
+it("opens, edits and previews a review report", () => withReviewPage(checkReviewReport));
+async function checkReviewReport(router: ReturnType<typeof getRouter>) {
   await page.getByText(title, { exact: true }).click();
   await page.getByRole("button", { name: "Review", exact: true }).click();
   const finding = page.getByRole("heading", { name: task.findings[0]!.title });
@@ -317,4 +330,4 @@ it("keeps compact review actions and the report on the unified PR list", async (
   await expect.element(usage).toBeVisible();
   await expect.element(terminal).toBeVisible();
   expect(usage.element().closest("li")?.nextElementSibling).toBe(terminal.element().closest("li"));
-});
+}

@@ -30,6 +30,8 @@ import ScheduledRunPromptIndex from "./Migrations/144_ScheduledRunPromptIndex.ts
 import RunRestartContinuationIndex from "./Migrations/145_RunRestartContinuationIndex.ts";
 import PendingSettleScripts from "./Migrations/146_PendingSettleScripts.ts";
 import CleanMessageSearchIndex from "./Migrations/147_CleanMessageSearchIndex.ts";
+import DropCommandReceiptSequenceIndex from "./Migrations/149_DropCommandReceiptSequenceIndex.ts";
+import StripStoredToolOutputImageBytes from "./Migrations/150_StripStoredToolOutputImageBytes.ts";
 import WorkflowRunResultPreviews from "./Migrations/148_WorkflowRunResultPreviews.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 
@@ -53,7 +55,7 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
-  it.effect.each(["valid", "upstream-126", "upstream-131", "wrong-index", "unknown-id"] as const)(
+  it.effect.each(["valid", "upstream-126", "upstream-133", "wrong-index", "unknown-id"] as const)(
     "reconciles upstream 121 atomically (%s)",
     (scenario) =>
       Effect.gen(function* () {
@@ -73,7 +75,7 @@ describe("runMigrations", () => {
         (119, 'WorkflowRunSubject'), (120, 'PeerLinkReachabilityErrors'), (121, 'AgentFeedbackErrorCode')`;
         if (scenario === "unknown-id")
           yield* sql`INSERT INTO effect_sql_migrations (migration_id,name) VALUES (122,'UnknownMigration')`;
-        if (scenario === "upstream-126" || scenario === "upstream-131") {
+        if (scenario === "upstream-126" || scenario === "upstream-133") {
           yield* WorkflowOpenedRunReceipts;
           yield* WorkflowRunTagIndex;
           yield* PullRequestThreadIndex;
@@ -84,12 +86,14 @@ describe("runMigrations", () => {
             (122,'WorkflowOpenedRunReceipts'), (123,'WorkflowRunTagIndex'),
             (124,'PullRequestThreadIndex'), (125,'WorkflowRunReferenceLookup'), (126,'ScheduledTaskPendingOutcome')`;
         }
-        if (scenario === "upstream-131") {
+        if (scenario === "upstream-133") {
           yield* ScheduledRunPromptIndex;
           yield* RunRestartContinuationIndex;
           yield* PendingSettleScripts;
           yield* CleanMessageSearchIndex;
           yield* WorkflowRunResultPreviews;
+          yield* DropCommandReceiptSequenceIndex;
+          yield* StripStoredToolOutputImageBytes;
           yield* sql`INSERT INTO workflow_runs
             (run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at, updated_at)
             VALUES ('original', 'demo', 1, 'demo', 'original', 'demo', 'completed', 'now', 'now')`;
@@ -97,13 +101,14 @@ describe("runMigrations", () => {
           yield* sql`INSERT INTO pending_settle_scripts VALUES ('queued','yesterday')`;
           yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES
             (127,'ScheduledRunPromptIndex'), (128,'RunRestartContinuationIndex'),
-            (129,'PendingSettleScripts'), (130,'CleanMessageSearchIndex'), (131,'WorkflowRunResultPreviews')`;
+            (129,'PendingSettleScripts'), (130,'CleanMessageSearchIndex'), (131,'WorkflowRunResultPreviews'),
+            (132,'DropCommandReceiptSequenceIndex'), (133,'StripStoredToolOutputImageBytes')`;
         }
         const before = yield* history;
-        if (scenario === "valid" || scenario === "upstream-126" || scenario === "upstream-131") {
+        if (scenario === "valid" || scenario === "upstream-126" || scenario === "upstream-133") {
           yield* runMigrations();
           assert.deepStrictEqual(yield* history, migrationManifest);
-          if (scenario === "upstream-126" || scenario === "upstream-131") {
+          if (scenario === "upstream-126" || scenario === "upstream-133") {
             assert.deepStrictEqual(yield* sql`SELECT * FROM workflow_opened_run_receipts`, [
               { workflow: "demo", idempotency_key: "original" },
             ]);
@@ -113,7 +118,7 @@ describe("runMigrations", () => {
           name IN ('issue_automation_tasks','pr_review_presets')`,
             2,
           );
-          if (scenario === "upstream-131") {
+          if (scenario === "upstream-133") {
             assert.deepStrictEqual(
               yield* sql`SELECT run_id, preview_json FROM workflow_run_result_previews`,
               [{ run_id: "original", preview_json: '{"ok":true}' }],
@@ -283,6 +288,61 @@ describe("runMigrations", () => {
       `;
 
       assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("strips image bytes stored before #49136 from tool rows with a viewedImagePath", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 131 });
+      const data = "iVBORw0KGgo".padEnd(4096, "A");
+      const payload = {
+        id: "item-read",
+        threadId: "thread-1",
+        type: "dynamic_tool",
+        status: "completed",
+        toolName: "Read",
+        viewedImagePath: "/repo/shot.png",
+        input: { file_path: "/repo/shot.png" },
+        output: {
+          content: [{ type: "image", source: { type: "base64", data, media_type: "image/png" } }],
+          structuredContent: { type: "image", file: { type: "image/png", sizeBytes: 3072 } },
+        },
+      };
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items (
+          turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json
+        )
+        VALUES (
+          'item-read', 'thread-1', 1, 'dynamic_tool', 'completed',
+          '2026-12-01T00:00:00.000Z', ${JSON.stringify(payload)}
+        )
+      `;
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
+          command_id, causation_event_id, correlation_id, actor_kind, payload_json, metadata_json,
+          application_event_version
+        )
+        VALUES (
+          'event-read', 'thread', 'thread-1', 0, 'turn-item.updated', '2026-12-01T00:00:00.000Z',
+          NULL, NULL, NULL, 'provider', ${JSON.stringify(payload)}, '{}', 2
+        )
+      `;
+
+      yield* runMigrations();
+
+      const [row] = yield* sql<{ readonly payload_json: string }>`
+        SELECT payload_json FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id = 'item-read'
+      `;
+      const source = JSON.parse(row!.payload_json).output.content[0].source;
+      assert.isUndefined(source.data);
+      assert.strictEqual(source.sizeBytes, 3072);
+      const [event] = yield* sql<{ readonly payload_json: string }>`
+        SELECT payload_json FROM orchestration_events WHERE event_id = 'event-read'
+      `;
+      assert.deepStrictEqual(JSON.parse(event!.payload_json), JSON.parse(row!.payload_json));
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

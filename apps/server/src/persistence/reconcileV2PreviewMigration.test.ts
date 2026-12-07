@@ -193,6 +193,8 @@ describe("V2 preview upgrade", () => {
         [146, "PendingSettleScripts"],
         [147, "CleanMessageSearchIndex"],
         [148, "WorkflowRunResultPreviews"],
+        [149, "DropCommandReceiptSequenceIndex"],
+        [150, "StripStoredToolOutputImageBytes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -362,6 +364,8 @@ describe("V2 preview upgrade", () => {
         [146, "PendingSettleScripts"],
         [147, "CleanMessageSearchIndex"],
         [148, "WorkflowRunResultPreviews"],
+        [149, "DropCommandReceiptSequenceIndex"],
+        [150, "StripStoredToolOutputImageBytes"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
