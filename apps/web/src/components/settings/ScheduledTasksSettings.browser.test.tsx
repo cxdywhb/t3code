@@ -7,6 +7,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ProviderDriverKind,
+  type FeishuBaseForm,
   type ServerProvider,
   type UnifiedSettings,
   ScheduledTaskId,
@@ -63,6 +64,7 @@ const state = vi.hoisted(() => ({
   connected: true,
   tasksLoaded: true,
   remove: vi.fn(),
+  readForm: vi.fn(),
   tasks: [] as ScheduledTask[],
   secondary: false,
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
@@ -91,6 +93,7 @@ function setup() {
   state.providers = Atom.make<ReadonlyArray<ServerProvider>>([]);
   state.settings = DEFAULT_UNIFIED_SETTINGS;
   state.upsert.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
+  state.readForm.mockReset();
   permissions.clear();
   taskLists.clear();
   permissions.set(environmentId, Atom.make(true));
@@ -150,6 +153,10 @@ vi.mock(import("../../state/server"), async (original) => {
       deleteScheduledTask: {
         ...actual.serverEnvironment.deleteScheduledTask,
         run: state.remove,
+      },
+      readFeishuBaseForm: {
+        ...actual.serverEnvironment.readFeishuBaseForm,
+        run: state.readForm,
       },
       providersValueAtom: (() => state.providers) as never,
       scheduledTasksLive: (({ environmentId }: { environmentId: string }) =>
@@ -250,6 +257,216 @@ async function fillTitleAndPrompt() {
 }
 
 describe("ScheduledTasksSettings", () => {
+  it.each([
+    ["https://tenant.feishu.cn/wiki/example", "https://tenant.feishu.cn/wiki/example"],
+    [
+      "https://tenant.feishu.cn/base/example?table=tblExample&view=vewAll",
+      "https://tenant.feishu.cn/base/example",
+    ],
+  ])(
+    "creates a Feishu Base analysis task from %s and opens its webhook settings",
+    async (link, baseUrl) => {
+      setupEffortTask();
+      const webhookPath =
+        "/api/hooks/scheduled-task%3Afeishu-base%3A5bbdbb4f-2bee-47ff-9e44-3fa15a3520a3/token";
+      const webhookUrl = "https://relay.example.test/v1/hooks/environment/task/token";
+      const saved = {
+        ...task,
+        id: ScheduledTaskId.make("scheduled-task:feishu-base:5bbdbb4f-2bee-47ff-9e44-3fa15a3520a3"),
+        title: "Feishu Base issue analysis",
+        schedule: { type: "webhook", signature: null },
+        webhook: { url: webhookUrl, path: webhookPath, hasSecret: false },
+        threadId: null,
+      } satisfies ScheduledTask;
+      state.upsert.mockReturnValue(
+        Effect.sync(() => {
+          state.tasks = [saved];
+          return { task: saved };
+        }),
+      );
+      await using screen = await render(<ScheduledTasksSettings feishuOnly />);
+      await expect
+        .element(screen.getByText("Review issues", { exact: true }))
+        .not.toBeInTheDocument();
+      await screen.getByRole("button", { name: "New task" }).click();
+      const dialog = screen.getByRole("dialog");
+      await expect
+        .element(dialog.getByRole("heading", { name: "Feishu Base issue analysis" }))
+        .toBeVisible();
+      await expect.element(dialog.getByText("The URL appears after you save.")).toBeVisible();
+      await expect
+        .element(dialog.getByRole("region", { name: "Feishu workflow setup" }))
+        .not.toBeInTheDocument();
+      await expect
+        .element(dialog.getByRole("textbox", { name: "Filter 1 path" }))
+        .toHaveValue("body.record_id");
+      await expect.element(dialog.getByText("starts with", { exact: true })).toBeVisible();
+      await expect
+        .element(dialog.getByRole("textbox", { name: "Filter 1 value" }))
+        .toHaveValue("rec");
+      await expect
+        .element(page.elementLocator(document.getElementById("scheduled-task-replay-key")!))
+        .toHaveValue("{{body.record_id}}");
+      await expect
+        .element(page.elementLocator(document.getElementById("scheduled-task-coalesce-key")!))
+        .toHaveValue("");
+      await expect.element(dialog.getByText("Coalesce window", { exact: true })).toBeVisible();
+      await expect
+        .element(dialog.getByRole("switch", { name: "Require signature" }))
+        .not.toBeChecked();
+      await dialog.getByRole("combobox", { name: "Workspace" }).click();
+      await page.getByRole("option", { name: "Use the project checkout" }).click();
+
+      const urlField = dialog.getByRole("textbox", { name: "Feishu form or Base URL" });
+      const create = dialog.getByRole("button", { name: "Create task" });
+      await userEvent.fill(
+        urlField,
+        "https://tenant.feishu.cn.example.test/base/example?table=tblExample",
+      );
+      await create.click();
+      expect(state.upsert).not.toHaveBeenCalled();
+
+      await userEvent.fill(urlField, link);
+      await create.click();
+      await expect.element(page.getByRole("heading", { name: "Edit task" })).toBeVisible();
+      expect(state.upsert).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({
+          id: expect.stringMatching(/^scheduled-task:feishu-base:/),
+          projectId,
+          prompt: expect.stringContaining(
+            `飞书多维表格：${baseUrl}\n记录 ID：{{body.record_id}}\n\n请分析这条飞书多维表格申请关联的线上崩溃。`,
+          ),
+          schedule: expect.objectContaining({
+            type: "webhook",
+            signature: null,
+            maxDeliveryAgeMinutes: 3,
+            dedupe: { replayKey: "{{body.record_id}}" },
+            filters: [{ path: "body.record_id", op: "startsWith", value: "rec" }],
+          }),
+        }),
+      });
+      const { prompt } = state.upsert.mock.calls[0]![1].input;
+      expect(prompt).toContain("项目按「所属项目」的单选值识别，颜色只作为设备信息记录");
+      expect(prompt).toContain("「This error is located at」或「, js engine」");
+      expect(prompt).toContain("将 java.lang.IllegalArgumentException: 替换为 ArgumentException");
+      expect(prompt).toContain("唯一命中才采用。未命中或命中多个时转人工复核");
+      expect(prompt).toContain("调用 ym-miot-platform-ops Skill");
+      expect(prompt).toContain("按记录 ID 去重计数");
+      const setupGuide = dialog.getByRole("region", { name: "Feishu workflow setup" });
+      await expect
+        .element(setupGuide.getByRole("textbox", { name: "Webhook URL" }))
+        .toHaveValue(webhookUrl);
+      await expect.element(setupGuide.getByText("POST", { exact: true })).toBeVisible();
+      await expect.element(setupGuide.getByText("Content-Type: application/json")).toBeVisible();
+      await expect
+        .element(setupGuide.getByRole("textbox", { name: "Request body (Raw JSON)" }))
+        .toHaveValue('{"record_id":""}');
+      await expect.element(setupGuide.getByText("None", { exact: true })).toBeVisible();
+      using writeClipboard = vi
+        .spyOn(navigator.clipboard, "writeText")
+        .mockResolvedValue(undefined);
+      await setupGuide.getByRole("button", { name: "Copy", exact: true }).click();
+      await setupGuide.getByRole("button", { name: "Copy JSON" }).click();
+      expect(writeClipboard).toHaveBeenNthCalledWith(1, webhookUrl);
+      expect(writeClipboard).toHaveBeenNthCalledWith(2, '{"record_id":""}');
+    },
+  );
+
+  it.each([null, "My custom title"])(
+    "loads a Feishu form and maps the selected question (custom title: %s)",
+    async (customTitle) => {
+      setupEffortTask();
+      const url = "https://tenant.feishu.cn/share/base/form/shrExample";
+      const formName = "S400 incident form";
+      const expectedTitle = customTitle ?? formName;
+      const form: FeishuBaseForm = {
+        name: formName,
+        baseUrl: "https://tenant.feishu.cn/base/basExample",
+        tableId: "tblExample",
+        questions: [
+          {
+            id: "fldProject",
+            title: "Affected project",
+            type: "text",
+            required: true,
+            conditional: false,
+          },
+          {
+            id: "fldEvidence",
+            title: "Additional evidence",
+            type: "text",
+            required: true,
+            conditional: true,
+          },
+        ],
+      };
+      const filters = [
+        { path: "body.record_id", op: "startsWith", value: "rec" },
+        { path: "body.fields.fldProject", op: "equals", value: "S400" },
+      ] as const;
+      state.readForm.mockReturnValue(Effect.succeed({ status: "ready", form }));
+      state.upsert.mockReturnValue(
+        Effect.sync(() => {
+          const saved = {
+            ...task,
+            id: ScheduledTaskId.make(
+              "scheduled-task:feishu-base:5bbdbb4f-2bee-47ff-9e44-3fa15a3520a3",
+            ),
+            title: expectedTitle,
+            schedule: { type: "webhook", signature: null, filters, feishuForm: form },
+            webhook: {
+              url: "https://hooks.example.test/feishu",
+              path: "/api/hooks/test",
+              hasSecret: false,
+            },
+            threadId: null,
+          } satisfies ScheduledTask;
+          state.tasks = [saved];
+          return { task: saved };
+        }),
+      );
+      await using screen = await render(<ScheduledTasksSettings feishuOnly />);
+      await screen.getByRole("button", { name: "New task" }).click();
+      const dialog = screen.getByRole("dialog");
+      await dialog.getByRole("combobox", { name: "Workspace" }).click();
+      await page.getByRole("option", { name: "Use the project checkout" }).click();
+      await userEvent.fill(dialog.getByRole("textbox", { name: "Feishu form or Base URL" }), url);
+      const name = dialog.getByRole("textbox", { name: "Name", exact: true });
+      if (customTitle !== null) await userEvent.fill(name, customTitle);
+      const create = dialog.getByRole("button", { name: "Create task" });
+      await create.click();
+      expect(state.upsert).not.toHaveBeenCalled();
+      await dialog.getByRole("button", { name: "Read form" }).click();
+      await expect.element(dialog.getByText("Required when shown")).toBeVisible();
+      await expect.element(name).toHaveValue(expectedTitle);
+      expect(state.readForm).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId,
+        input: { url },
+      });
+      await dialog.getByRole("combobox", { name: "Add form field filter" }).click();
+      await page.getByRole("option", { name: "Affected project" }).click();
+      await userEvent.fill(dialog.getByRole("textbox", { name: "Filter 2 value" }), "S400");
+      await create.click();
+      await expect
+        .element(dialog.getByRole("textbox", { name: "Request body (Raw JSON)" }))
+        .toHaveValue('{"record_id":"","fields":{"fldProject":""}}');
+      expect(state.upsert).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({
+          title: expectedTitle,
+          prompt: expect.stringContaining(`飞书提交表单：${url}\n子表 ID：tblExample`),
+          feishuForm: form,
+          schedule: expect.objectContaining({
+            type: "webhook",
+            maxDeliveryAgeMinutes: 3,
+            filters,
+          }),
+        }),
+      });
+    },
+  );
+
   it("only deletes a scheduled task after confirmation, including after cancelling", async () => {
     setup();
     await using screen = await render(

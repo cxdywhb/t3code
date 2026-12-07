@@ -183,6 +183,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.issueAutomationScanProfileIssues]: AuthOrchestrationReadScope,
   [WS_METHODS.issueAutomationGetRemoteIssueDetail]: AuthOrchestrationReadScope,
   [WS_METHODS.issueAutomationStartConnectorAuth]: AuthSettingsWriteScope,
+  [WS_METHODS.feishuBaseConnection]: AuthSettingsWriteScope,
+  [WS_METHODS.feishuBaseReadForm]: AuthSettingsWriteScope,
   [WS_METHODS.issueAutomationFinishConnectorAuth]: AuthSettingsWriteScope,
   [WS_METHODS.issueAutomationDeleteConnector]: AuthSettingsWriteScope,
   [WS_METHODS.issueAutomationRefreshScopes]: AuthSettingsWriteScope,

@@ -903,3 +903,68 @@ it.effect("checks filters after the signature and max age, and runs only matchin
     }),
   ),
 );
+
+it.effect(
+  "filters Feishu form fields and passes the record ID once even with a mislabeled media type",
+  () =>
+    withService(({ service, launches }) =>
+      Effect.gen(function* () {
+        const feishuForm = {
+          baseUrl: "https://tenant.feishu.cn/base/basExample",
+          tableId: "tblExample",
+          questions: [
+            {
+              id: "fldProject",
+              title: "Project",
+              type: "text",
+              required: true,
+              conditional: false,
+            },
+          ],
+        };
+        const { task } = yield* service.upsert(
+          yield* webhookTaskInput({
+            prompt: "Analyze record {{body.record_id}}",
+            feishuForm,
+            schedule: {
+              type: "webhook",
+              filters: [
+                { path: "body.record_id", op: "startsWith", value: "rec" },
+                { path: "body.fields.fldProject", op: "equals", value: "S400" },
+              ],
+              dedupe: { replayKey: "{{body.record_id}}" },
+            },
+          }),
+        );
+        const request = (bodyText: string) =>
+          requestFor(task, {
+            headers: { "content-type": "text/plain" },
+            bodyText,
+            body: new TextEncoder().encode(bodyText),
+          });
+        const ignored = yield* service.triggerWebhook(
+          request('{"record_id":"https://example.test"}'),
+        );
+        assert.deepInclude(ignored, { _tag: "accepted", outcome: "filtered" });
+        const wrongProject = yield* service.triggerWebhook(
+          request('{"record_id":"recExample","fields":{"fldProject":"S500"}}'),
+        );
+        assert.deepInclude(wrongProject, { _tag: "accepted", outcome: "filtered" });
+        const matchingBody =
+          '{"record_id":"recExample","fields":{"fldProject":"S400"},"description":"unreferenced input"}';
+        const accepted = yield* service.triggerWebhook(request(matchingBody));
+        assert.deepInclude(accepted, { _tag: "accepted", outcome: "accepted" });
+        const run = yield* Queue.take(launches);
+        assert.include(run.initialMessage?.text ?? "", "recExample");
+        assert.notInclude(run.initialMessage?.text ?? "", "unreferenced input");
+        const replay = yield* service.triggerWebhook(request(matchingBody));
+        assert.deepInclude(replay, { _tag: "accepted", outcome: "duplicate" });
+        const stored = (yield* service.list()).tasks[0];
+        assert.equal(stored?.runCount, 1);
+        assert.deepEqual(
+          stored?.schedule.type === "webhook" ? stored.schedule.feishuForm : undefined,
+          feishuForm,
+        );
+      }),
+    ),
+);

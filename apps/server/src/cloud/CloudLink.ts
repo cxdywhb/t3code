@@ -484,6 +484,18 @@ export class CloudLink extends Context.Service<
       | EnvironmentAuth.ServerAuthInternalError
       | CliTokenManager.CloudCliTokenManagerError
     >;
+    readonly enableManagedLinkAfterAuthorization: (
+      token: CliTokenManager.PersistedToken,
+    ) => Effect.Effect<
+      void,
+      | CloudLinkBackgroundError
+      | CloudLinkAccountMismatchError
+      | CloudLinkAuthorizationMissingError
+      | CloudLinkRelayConfigInvalidError
+      | EnvironmentAuth.ServerAuthInternalError
+      | CliTokenManager.CloudCliTokenManagerError
+      | ManagedLimits.ManagedPolicyRefusedError
+    >;
     /** Links with an approved host request's challenge. Returns false when the request is gone. */
     readonly linkFromHostRequest: (
       localOrigin: string,
@@ -600,18 +612,18 @@ const make = Effect.gen(function* () {
     );
 
   // The tunnel must reach this server, so the signed origin is its own loopback address, never the caller's.
-  const serverLoopbackOrigin = Effect.gen(function* () {
+  const serverLoopbackEndpoint = Effect.gen(function* () {
     const address = httpServer.address;
     if (typeof address === "string" || !("port" in address)) {
       return yield* new CloudLinkInternalError({ operation: "resolve-server-origin" });
     }
-    const { origin } = parseManagedEndpointLocalOrigin(
+    const endpoint = parseManagedEndpointLocalOrigin(
       `http://${loopbackUrlHostForAddress(address)}:${address.port}`,
     );
-    if (!isLoopbackEndpointOrigin(origin)) {
+    if (!isLoopbackEndpointOrigin(endpoint.origin)) {
       return yield* new CloudLinkOriginInvalidError({ origin: "local" });
     }
-    return origin;
+    return endpoint;
   });
 
   const makeCloudLinkProof = Effect.fn("environment.cloud.makeLinkProof")(function* (
@@ -620,7 +632,7 @@ const make = Effect.gen(function* () {
     if (!isSupportedLinkProviderKind(request)) {
       return yield* new CloudLinkOriginInvalidError({ origin: "endpoint" });
     }
-    const origin = yield* serverLoopbackOrigin;
+    const { origin } = yield* serverLoopbackEndpoint;
     const now = yield* DateTime.now;
     const nowSeconds = Math.floor(now.epochMilliseconds / 1_000);
     // Borrow only the relay clock; the relay still verifies and consumes the challenge.
@@ -920,20 +932,22 @@ const make = Effect.gen(function* () {
     );
 
   const reconcileDesiredCloudLinkWith = Effect.fn("environment.cloud.reconcileDesiredLinkWith")(
-    function* (localOrigin: string) {
+    function* (localOrigin: string, authorizedToken?: CliTokenManager.PersistedToken) {
       const parsedOrigin = yield* Effect.try({
         try: () => parseManagedEndpointLocalOrigin(localOrigin),
         catch: () => new CloudLinkOriginInvalidError({ origin: "local" }),
       });
-      const token = yield* cliTokenManager.getExisting.pipe(
-        Effect.flatMap(
-          Option.match({
-            onNone: () => Effect.fail(new CloudLinkAuthorizationMissingError({})),
-            onSome: Effect.succeed,
-          }),
-        ),
-      );
-      const mode = yield* readCliDesiredLinkMode.pipe(withSecrets);
+      const token =
+        authorizedToken ??
+        (yield* cliTokenManager.getExisting.pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.fail(new CloudLinkAuthorizationMissingError({})),
+              onSome: Effect.succeed,
+            }),
+          ),
+        ));
+      const mode = authorizedToken ? "managed" : yield* readCliDesiredLinkMode.pipe(withSecrets);
       const managedTunnelsEnabled = mode !== "publish_only";
       const relayUrl = yield* requireRelayUrl;
       const challenge = yield* relayClientRequest({
@@ -964,8 +978,9 @@ const make = Effect.gen(function* () {
         schema: RelayEnvironmentLinkResponse,
         timeout: MANAGED_ENDPOINT_PROVISION_REQUEST_TIMEOUT,
       });
-      yield* setCliDesiredCloudLink(true, mode).pipe(withSecrets);
       yield* installLink(relayUrl, link, { confirmedOrigin: parsedOrigin.origin });
+      if (authorizedToken) yield* cliTokenManager.store(authorizedToken);
+      yield* setCliDesiredCloudLink(true, mode).pipe(withSecrets);
       return mode;
     },
     Effect.catchIf(ServerSecretStore.isSecretStoreError, internalError("persist-desired-link")),
@@ -1027,6 +1042,21 @@ const make = Effect.gen(function* () {
         return yield* reconcileDesiredCloudLinkWith(localOrigin);
       }),
     );
+  });
+
+  // 使用服务自身的回环地址完成授权后的绑定，并接入已有的隧道恢复流程。
+  const enableManagedLinkAfterAuthorization = Effect.fn(
+    "environment.cloud.enableManagedLinkAfterAuthorization",
+  )(function* (token: CliTokenManager.PersistedToken) {
+    if (!ManagedLimits.allowsConnect(managedPolicy)) {
+      return yield* ManagedLimits.refuseConnect(managedPolicy);
+    }
+    const { httpBaseUrl } = yield* serverLoopbackEndpoint;
+    yield* endpointRuntime.withLinkStateLock(reconcileDesiredCloudLinkWith(httpBaseUrl, token));
+    const registration = yield* registerManagedTunnelRecovery(httpBaseUrl);
+    if (registration.status === "recovery_required") {
+      yield* endpointRuntime.requestRecovery(registration.config);
+    }
   });
 
   const makeManagedTunnelRecoveryProof = Effect.fn(
@@ -1817,6 +1847,7 @@ const make = Effect.gen(function* () {
       answerHealthRequest: refused,
       mintCredential: refused,
       reconcileDesiredLinkIfStillDesired: notDesired,
+      enableManagedLinkAfterAuthorization: refused,
       linkFromHostRequest: refused,
       registerManagedTunnelRecovery: notLinked,
       recoverManagedTunnel: notStarted,
@@ -1835,6 +1866,7 @@ const make = Effect.gen(function* () {
     answerHealthRequest,
     mintCredential,
     reconcileDesiredLinkIfStillDesired,
+    enableManagedLinkAfterAuthorization,
     linkFromHostRequest,
     registerManagedTunnelRecovery,
     recoverManagedTunnel,

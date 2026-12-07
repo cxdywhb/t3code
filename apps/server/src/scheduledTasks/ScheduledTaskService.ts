@@ -1698,6 +1698,14 @@ export const layer = Layer.effect(
       // Keep the existing next_run_at when the schedule itself is untouched:
       // editing a title or prompt must not postpone (or resurrect) a due
       // run — only schedule/enabled changes restart the clock.
+      // 旧客户端编辑 Webhook 时可能不回传飞书表单元数据。
+      const feishuForm =
+        input.schedule.type === "webhook"
+          ? (input.feishuForm ??
+            (existingTask?.schedule.type === "webhook"
+              ? existingTask.schedule.feishuForm
+              : undefined))
+          : undefined;
       const schedule: ScheduledTask["schedule"] =
         input.schedule.type === "webhook"
           ? {
@@ -1711,6 +1719,7 @@ export const layer = Layer.effect(
                       prefix: input.schedule.signature.prefix,
                     },
               maxDeliveryAgeMinutes: input.schedule.maxDeliveryAgeMinutes ?? null,
+              ...(feishuForm === undefined ? {} : { feishuForm }),
               ...(input.schedule.dedupe === undefined
                 ? existingTask?.schedule.type === "webhook" &&
                   existingTask.schedule.dedupe !== undefined

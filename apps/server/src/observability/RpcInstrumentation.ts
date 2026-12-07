@@ -192,6 +192,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.issueAutomationFirstPass]: "issues",
   [WS_METHODS.issueAutomationHistory]: "issues",
   [WS_METHODS.issueAutomationGetState]: "issues",
+  [WS_METHODS.feishuBaseConnection]: "issues",
+  [WS_METHODS.feishuBaseReadForm]: "issues",
   [WS_METHODS.issueAutomationSubscribe]: "issues",
   [WS_METHODS.issueAutomationStartConnectorAuth]: "issues",
   [WS_METHODS.issueAutomationFinishConnectorAuth]: "issues",

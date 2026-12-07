@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import { EnvironmentId } from "@t3tools/contracts";
 import { RELAY_MINT_REQUEST_TYP, signRelayJwt } from "@t3tools/shared/relayJwt";
 import { assert, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -63,6 +64,7 @@ const withService = <A, E>(
     readonly unlink: CloudLink.CloudLink["Service"]["unlink"];
     readonly applyRelayConfig: CloudLink.CloudLink["Service"]["applyRelayConfig"];
     readonly linkFromHostRequest: CloudLink.CloudLink["Service"]["linkFromHostRequest"];
+    readonly enableManagedLinkAfterAuthorization: CloudLink.CloudLink["Service"]["enableManagedLinkAfterAuthorization"];
     readonly stored: Map<string, Uint8Array>;
     readonly relayCalls: Array<boolean>;
     readonly connectCredentialRequests: Array<
@@ -176,6 +178,7 @@ const withService = <A, E>(
         unlink: link.unlink,
         applyRelayConfig: link.applyRelayConfig,
         linkFromHostRequest: link.linkFromHostRequest,
+        enableManagedLinkAfterAuthorization: link.enableManagedLinkAfterAuthorization,
         stored,
         relayCalls,
         connectCredentialRequests,
@@ -322,6 +325,41 @@ it.effect("unlinks on startup and refuses to link when the policy turns Connect 
     );
   }),
 );
+
+it.effect("uses the listening server URL after device authorization", () => {
+  const requests: Array<string> = [];
+  return withService(
+    {
+      onHttpRequest: (url) => {
+        requests.push(url);
+        return url.endsWith("/environment-link-challenges")
+          ? Response.json({ challenge: "approved-device-challenge", expiresAt: "2030-01-01" })
+          : new Response(null, { status: 503 });
+      },
+    },
+    ({ enableManagedLinkAfterAuthorization }) =>
+      Effect.gen(function* () {
+        const result = yield* Effect.result(
+          enableManagedLinkAfterAuthorization({
+            accessToken: "approved-device-token",
+            refreshToken: "refresh",
+            expiresAtEpochMs: 1,
+          }),
+        );
+        assert.strictEqual(result._tag, "Failure");
+        assert.deepEqual(requests, [
+          "https://relay.test/v1/client/environment-link-challenges",
+          "https://relay.test/v1/client/environment-links",
+        ]);
+      }),
+  ).pipe(
+    Effect.provide(
+      ConfigProvider.layer(
+        ConfigProvider.fromEnv({ env: { T3CODE_RELAY_URL: "https://relay.test" } }),
+      ),
+    ),
+  );
+});
 
 it.effect("clears and cancels pending host enrollment on unlink and skips stale host links", () => {
   const seenUrls: Array<string> = [];

@@ -3,6 +3,7 @@ import {
   ArrowRightIcon,
   BotIcon,
   ChartNoAxesColumnIcon,
+  DatabaseIcon,
   FolderGit2Icon,
   SettingsIcon,
 } from "lucide-react";
@@ -255,6 +256,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     closeMobileSidebar();
     void navigate({ to: "/issue-automation" });
   };
+  const handleFeishuBaseClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/feishu-base" });
+  };
   const handleRepositoriesClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/repositories" });
@@ -308,6 +313,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleIssueAutomationClick}
             />
           ) : null}
+          <SidebarUtilityItem
+            icon={<DatabaseIcon />}
+            label={gt`Feishu Base issue analysis`}
+            onClick={handleFeishuBaseClick}
+          />
           <SidebarUtilityItem
             icon={<FolderGit2Icon />}
             label={gt({ context: "sidebar shortcut" })`Repositories`}
