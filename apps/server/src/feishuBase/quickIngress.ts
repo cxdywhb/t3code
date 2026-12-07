@@ -3,8 +3,10 @@ import * as NodeChildProcess from "node:child_process";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Proxy the original request bytes to the existing webhook route.
 import * as NodeHttp from "node:http";
 import { FEISHU_BASE_TASK_ID_PREFIX } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 
 const PUBLIC_HOST = /https:\/\/[a-z0-9-]+\.trycloudflare\.com\b/;
+const RATE_LIMIT = /quick tunnel provisioning failed with status 429\b/i;
 const WEBHOOK_PATH = /^\/api\/hooks\/([^/?#]+)\/([A-Za-z0-9_-]{16,128})(\?[^#\s]*)?$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const DROPPED_HEADERS = new Set([
@@ -57,6 +59,11 @@ export interface QuickIngress {
   readonly isRunning: () => boolean;
   readonly close: () => void;
 }
+
+export class QuickIngressRateLimitError extends Schema.TaggedError<QuickIngressRateLimitError>()(
+  "QuickIngressRateLimitError",
+  { message: Schema.String },
+) {}
 
 // 网关与隧道共用生命周期，避免只停掉其中一端后留下监听端口。
 export async function startQuickIngress(
@@ -132,6 +139,14 @@ export async function startQuickIngress(
       };
       const onData = (chunk: Buffer) => {
         pending = (pending + chunk.toString()).slice(-8192);
+        if (RATE_LIMIT.test(pending)) {
+          finish(
+            new QuickIngressRateLimitError({
+              message: "Cloudflare rejected tunnel creation with HTTP 429.",
+            }),
+          );
+          return;
+        }
         origin ??= PUBLIC_HOST.exec(pending)?.[0];
         registered ||= pending.includes("Registered tunnel connection");
         if (origin && registered) finish();

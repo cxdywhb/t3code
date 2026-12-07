@@ -1,11 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
+import { Link } from "@tanstack/react-router";
 import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
 import { WS_METHODS, type FeishuBaseConnectionState } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { DatabaseIcon, ExternalLinkIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
+import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { connectionAtomRuntime } from "~/connection/runtime";
+import { isElectron } from "~/env";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useEnvironment, usePrimaryEnvironmentId } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -15,7 +18,7 @@ import { SettingsScopeProvider } from "../settings/SettingsScopeContext";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { SidebarInset } from "../ui/sidebar";
-import { isElectron } from "~/env";
+import { Spinner } from "../ui/spinner";
 
 const updateConnection = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "feishu-base:connection",
@@ -32,7 +35,6 @@ export function FeishuBasePage() {
   const [state, setState] = useState<FeishuBaseConnectionState | null>(null);
   const [busy, setBusy] = useState<Action | null>(null);
   const [failed, setFailed] = useState(false);
-  const publishAttempted = useRef(false);
   const connected =
     environmentId !== null && canConnect && environment?.connection.phase === "connected";
   const title = gt`Feishu Base issue analysis`;
@@ -48,32 +50,13 @@ export function FeishuBasePage() {
       setBusy(null);
       return;
     }
-    const next = result.value;
-    setState(next);
-    if (
-      action !== "publish" &&
-      next.status === "ready" &&
-      next.ingress === "idle" &&
-      !next.error &&
-      !publishAttempted.current
-    ) {
-      publishAttempted.current = true;
-      setBusy("publish");
-      const published = await run(
-        { environmentId, input: { action: "publish" } },
-        signal ? { signal } : undefined,
-      );
-      if (signal?.aborted) return;
-      if (published._tag === "Success") setState(published.value);
-      else setFailed(true);
-    }
+    setState(result.value);
     setBusy(null);
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Read the host's MaiCo state when the workbench connects.
   useEffect(() => {
     if (!connected || environmentId === null) return;
-    publishAttempted.current = false;
     const controller = new AbortController();
     void update("status", controller.signal);
     return () => controller.abort();
@@ -92,6 +75,17 @@ export function FeishuBasePage() {
   const ready = connected && state?.status === "ready";
   const showTasks = ready && environmentId !== null;
   const error = state?.error;
+  const cloudConfigured = hasCloudPublicConfig();
+  const stable = state?.ingress === "managed";
+  const temporary = state?.ingress === "temporary";
+  const publicBlocked = error === "FEISHU_TUNNEL_BLOCKED";
+  const ingressError = publicBlocked ? (
+    <T>The environment policy blocks public webhooks.</T>
+  ) : error === "FEISHU_TUNNEL_RATE_LIMITED" ? (
+    <T>Cloudflare rate-limited the public webhook connection (429). Try again later.</T>
+  ) : error === "FEISHU_TUNNEL_UNAVAILABLE" || failed ? (
+    <T>Could not start the public webhook connection.</T>
+  ) : null;
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
       <WorkspacePageHeader data-chat-header electron={isElectron}>
@@ -105,43 +99,64 @@ export function FeishuBasePage() {
                 <p className="text-sm font-medium">
                   <T>MaiCo connected</T>
                 </p>
-                <p className="text-xs text-muted-foreground" role="status">
-                  {busy === "publish" ? (
-                    <T>Starting the public webhook connection…</T>
-                  ) : state.ingress === "temporary" ? (
-                    <T>
-                      Public webhook ready. This temporary address changes when the tunnel restarts.
-                    </T>
-                  ) : state.ingress === "managed" ? (
-                    <T>Public webhooks use T3 Connect.</T>
-                  ) : error === "FEISHU_TUNNEL_BLOCKED" ? (
-                    <T>The environment policy blocks public webhooks.</T>
-                  ) : error === "FEISHU_TUNNEL_UNAVAILABLE" || failed ? (
-                    <T>Could not start the public webhook connection.</T>
-                  ) : (
-                    <T>The public webhook connection is off.</T>
-                  )}
-                </p>
+                {ingressError && busy !== "publish" ? (
+                  <p className="text-sm text-destructive" role="alert">
+                    {ingressError}
+                  </p>
+                ) : (
+                  <p className="text-xs text-muted-foreground" role="status">
+                    {busy === "publish" ? (
+                      <T>Starting the public webhook connection…</T>
+                    ) : temporary ? (
+                      <T>
+                        Public webhook ready. This temporary address changes when the tunnel
+                        restarts.
+                      </T>
+                    ) : stable ? (
+                      <T>
+                        Copy the task's webhook URL to Feishu once. T3 Connect keeps it across
+                        restarts.
+                      </T>
+                    ) : cloudConfigured ? (
+                      <T>Enable T3 Connect to get a permanent webhook URL for each task.</T>
+                    ) : (
+                      <T>A permanent webhook URL requires a build configured for T3 Connect.</T>
+                    )}
+                  </p>
+                )}
               </div>
-              {state.ingress === "temporary" ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy !== null}
-                  onClick={() => void update("stop")}
-                >
-                  <T>Stop public connection</T>
-                </Button>
-              ) : state.ingress !== "managed" && error !== "FEISHU_TUNNEL_BLOCKED" ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy !== null}
-                  onClick={() => void update("publish")}
-                >
-                  <T>Start public connection</T>
-                </Button>
-              ) : null}
+              <div className="flex flex-wrap gap-2">
+                {cloudConfigured && !publicBlocked ? (
+                  <Button
+                    size="sm"
+                    variant={stable ? "outline" : "default"}
+                    render={<Link to="/settings/access" search={{ machine: environmentId }} />}
+                  >
+                    {stable ? gt`Manage access` : gt`Set up T3 Connect`}
+                  </Button>
+                ) : null}
+                {temporary ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy !== null}
+                    onClick={() => void update("stop")}
+                  >
+                    <T>Stop public connection</T>
+                  </Button>
+                ) : !stable && !publicBlocked && !cloudConfigured ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy !== null}
+                    aria-busy={busy === "publish"}
+                    onClick={() => void update("publish")}
+                  >
+                    {busy === "publish" ? <Spinner aria-hidden /> : null}
+                    <T>Start temporary connection</T>
+                  </Button>
+                ) : null}
+              </div>
             </section>
           ) : (
             <Empty>

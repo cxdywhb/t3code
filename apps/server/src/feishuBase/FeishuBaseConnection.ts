@@ -23,9 +23,14 @@ import * as Config from "../config.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import { ScheduledTaskWebhookOrigin } from "../scheduledTasks/ScheduledTaskService.ts";
-import { startQuickIngress, type QuickIngress } from "./quickIngress.ts";
+import {
+  QuickIngressRateLimitError,
+  startQuickIngress,
+  type QuickIngress,
+} from "./quickIngress.ts";
 import { readFeishuFormDetail } from "./formDetail.ts";
 
+const isQuickIngressRateLimitError = Schema.is(QuickIngressRateLimitError);
 const decodeManifest = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -75,6 +80,7 @@ const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   let client: Client | undefined;
   let tunnel: QuickIngress | undefined;
+  let tunnelError: "FEISHU_TUNNEL_RATE_LIMITED" | "FEISHU_TUNNEL_UNAVAILABLE" | null = null;
   let consentUrl: string | null = null;
   let paused = false;
 
@@ -185,6 +191,7 @@ const make = Effect.gen(function* () {
     if (action === "stop") {
       tunnel?.close();
       tunnel = undefined;
+      tunnelError = null;
       paused = true;
     }
     const currentAuth = yield* readConnection("feishu_connection_status");
@@ -209,22 +216,28 @@ const make = Effect.gen(function* () {
               : yield* relayClient.install.pipe(Effect.timeout("90 seconds"));
           return yield* Effect.tryPromise({
             try: (signal) => startQuickIngress(binary.executablePath, config.port, signal),
-            catch: () => "FEISHU_TUNNEL_UNAVAILABLE" as const,
+            catch: (cause) =>
+              isQuickIngressRateLimitError(cause)
+                ? ("FEISHU_TUNNEL_RATE_LIMITED" as const)
+                : ("FEISHU_TUNNEL_UNAVAILABLE" as const),
           }).pipe(Effect.timeout("45 seconds"));
-        }).pipe(Effect.option);
-        if (started._tag === "None")
-          return {
-            ...auth,
-            ingress: "idle" as const,
-            publicOrigin: null,
-            error: "FEISHU_TUNNEL_UNAVAILABLE",
-          };
-        tunnel = started.value;
+        }).pipe(Effect.result);
+        if (started._tag === "Success") {
+          tunnel = started.success;
+          tunnelError = null;
+        } else {
+          // 保留失败原因，刷新页面后仍可看见并手动重试。
+          tunnelError =
+            started.failure === "FEISHU_TUNNEL_RATE_LIMITED"
+              ? started.failure
+              : "FEISHU_TUNNEL_UNAVAILABLE";
+        }
       }
     }
     if (relayHookBaseUrl) {
       tunnel?.close();
       tunnel = undefined;
+      tunnelError = null;
     }
     const ingress = !allowed
       ? "paused"
@@ -239,7 +252,8 @@ const make = Effect.gen(function* () {
       ...auth,
       ingress,
       publicOrigin: ingress === "temporary" ? (tunnel?.origin ?? null) : null,
-      error: !allowed && auth.status === "ready" ? "FEISHU_TUNNEL_BLOCKED" : auth.error,
+      error:
+        auth.status === "ready" ? (allowed ? tunnelError : "FEISHU_TUNNEL_BLOCKED") : auth.error,
     } satisfies FeishuBaseConnectionState;
   }, lock.withPermits(1));
 

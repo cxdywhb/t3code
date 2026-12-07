@@ -1,6 +1,16 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 
-import { feishuIngressHeaders, feishuIngressPath } from "./quickIngress.ts";
+import {
+  feishuIngressHeaders,
+  feishuIngressPath,
+  QuickIngressRateLimitError,
+  startQuickIngress,
+} from "./quickIngress.ts";
 
 const taskId = "scheduled-task:feishu-base:242e3523-8925-44c2-824d-f410d1dbb569";
 const token = "sample-token-for-ingress";
@@ -47,3 +57,24 @@ describe("Feishu Base public webhook path", () => {
     expect(feishuIngressPath(method, path)).toBeNull();
   });
 });
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "reports a Cloudflare provisioning rate limit",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-feishu-ingress-" });
+      const executable = path.join(dir, "cloudflared");
+      yield* fs.writeFileString(
+        executable,
+        "#!/bin/sh\nprintf '%s\\n' 'quick tunnel provisioning failed with status 429' >&2\nexit 1\n",
+      );
+      yield* fs.chmod(executable, 0o700);
+      yield* Effect.promise(async () => {
+        await expect(
+          startQuickIngress(executable, 1, AbortSignal.timeout(3000)),
+        ).rejects.toBeInstanceOf(QuickIngressRateLimitError);
+      });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);

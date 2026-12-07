@@ -4,9 +4,9 @@
 
 需要按项目或问题类型筛选时，在「筛选条件」中点「添加表单字段筛选」，选择题目并填入比较值。保存任务后，配置指引只会在 JSON 模板里添加参与筛选的表单字段。通过表单链接创建的任务收到记录 ID 后，会读取这条记录，再按表单的显示条件检查必填项。
 
-MaiCo 就绪后，页面自动准备公网连接。环境已关联 T3 Connect 时使用其公网入口，否则启动 Cloudflare 临时隧道。每个任务有自己的 HTTPS Webhook 地址，在任务详情中复制。地址含访问令牌，请按凭证保管。
+MaiCo 就绪后，从任务页选择「设置 T3 Connect」，登录并在「共享与访问」中为运行环境启用连接。同一运行环境的任务共用连接，每个任务有独立的 HTTPS Webhook 地址。将对应的地址配置到飞书工作流一次即可，正常重启后 T3 Code 会恢复连接。地址含访问令牌，请按凭证保管。
 
-使用临时隧道时，保持运行环境在线。隧道重启后公网域名会变化，需从任务详情重新复制地址到飞书。[Cloudflare 临时隧道说明](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
+未配置 T3 Connect 的构建可手动启动临时连接用于联调。每次新建临时隧道后，从任务详情复制新地址到飞书。[Cloudflare 临时隧道说明](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
 
 保存任务后，从详情顶部的「飞书工作流配置」逐项复制到飞书「添加新记录时」工作流的「发送 HTTP 请求」步骤。方法选 `POST`，地址粘贴公网 Webhook，参数留空，请求头填 `Content-Type: application/json`，响应体选 `None`。请求体选 Raw JSON，粘贴模板后点加号，将触发器的「记录 ID」变量插入 `record_id` 的引号内。
 
