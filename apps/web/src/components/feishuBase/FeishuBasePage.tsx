@@ -1,7 +1,8 @@
+import { useAuth } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
 import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
-import { WS_METHODS, type FeishuBaseConnectionState } from "@t3tools/contracts";
+import { WS_METHODS, type EnvironmentId, type FeishuBaseConnectionState } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { DatabaseIcon, ExternalLinkIcon } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -15,6 +16,8 @@ import { useEnvironmentQueryRefresh } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { WorkspacePageHeader, WorkspacePageTitle } from "../WorkspacePageHeader";
+import { useClerkLoadFailed } from "../clerk/clerkLoadFailure";
+import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { ScheduledTasksSettings } from "../settings/ScheduledTasksSettings";
 import { SettingsScopeProvider } from "../settings/SettingsScopeContext";
 import { Button } from "../ui/button";
@@ -27,6 +30,38 @@ const updateConnection = createEnvironmentRpcCommand(connectionAtomRuntime, {
   tag: WS_METHODS.feishuBaseConnection,
 });
 type Action = "status" | "connect" | "publish" | "stop";
+
+// 仅在应用提供 Clerk 登录能力时挂载，沿用现有的授权和设置入口。
+function T3ConnectAction({
+  environmentId,
+  stable,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly stable: boolean;
+}) {
+  const gt = useGT();
+  const { isLoaded, isSignedIn } = useAuth();
+  const loadFailed = useClerkLoadFailed();
+  const { openAuthPrompt } = useT3ConnectAuthPrompt();
+
+  if (!stable && !isSignedIn) {
+    return (
+      <Button size="sm" disabled={!isLoaded && !loadFailed} onClick={openAuthPrompt}>
+        {loadFailed ? <T>Retry T3 Connect</T> : <T>Sign in to T3 Connect</T>}
+      </Button>
+    );
+  }
+
+  return (
+    <Button
+      size="sm"
+      variant={stable ? "outline" : "default"}
+      render={<Link to="/settings/access" search={{ machine: environmentId }} />}
+    >
+      {stable ? gt`Manage access` : gt`Set up T3 Connect`}
+    </Button>
+  );
+}
 
 export function FeishuBasePage() {
   const gt = useGT();
@@ -136,13 +171,7 @@ export function FeishuBasePage() {
               </div>
               <div className="flex flex-wrap gap-2">
                 {cloudConfigured && !publicBlocked ? (
-                  <Button
-                    size="sm"
-                    variant={stable ? "outline" : "default"}
-                    render={<Link to="/settings/access" search={{ machine: environmentId }} />}
-                  >
-                    {stable ? gt`Manage access` : gt`Set up T3 Connect`}
-                  </Button>
+                  <T3ConnectAction environmentId={environmentId} stable={stable} />
                 ) : null}
                 {temporary ? (
                   <Button

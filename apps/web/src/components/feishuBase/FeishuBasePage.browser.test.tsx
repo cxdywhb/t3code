@@ -8,14 +8,20 @@ import { serverEnvironment } from "~/state/server";
 import { act, render } from "../../../test/render";
 import { FeishuBasePage } from "./FeishuBasePage";
 
-const { hasCloudPublicConfig, readCachedTask, run } = vi.hoisted(() => ({
+const { hasCloudPublicConfig, openAuthPrompt, readCachedTask, run, useAuth } = vi.hoisted(() => ({
   hasCloudPublicConfig: vi.fn(),
+  openAuthPrompt: vi.fn(),
   readCachedTask: vi.fn<() => { tasks: Array<{ webhook: { url: string | null } }> }>(() => ({
     tasks: [],
   })),
   run: vi.fn(),
+  useAuth: vi.fn(() => ({ isLoaded: true, isSignedIn: true })),
 }));
 
+vi.mock("@clerk/react", () => ({ useAuth, useClerk: () => ({ status: "ready" }) }));
+vi.mock("../clerk/useT3ConnectAuthPrompt", () => ({
+  useT3ConnectAuthPrompt: () => ({ openAuthPrompt }),
+}));
 vi.mock("~/cloud/publicConfig", async (original) => ({
   ...(await original<typeof import("~/cloud/publicConfig")>()),
   hasCloudPublicConfig,
@@ -71,8 +77,19 @@ function CachedTaskUrl() {
 
 it("offers stable webhook setup on the selected environment without starting a temporary tunnel", async () => {
   hasCloudPublicConfig.mockReturnValue(true);
+  useAuth.mockReset().mockReturnValue({ isLoaded: true, isSignedIn: false });
+  openAuthPrompt.mockReset();
   run.mockReset().mockResolvedValue({ _tag: "Success", value: ready });
 
+  {
+    await using screen = await render(<FeishuBasePage />);
+    await screen.getByRole("button", { name: "Sign in to T3 Connect" }).click();
+  }
+  expect(openAuthPrompt).toHaveBeenCalledOnce();
+  expect(run.mock.calls.map(([request]) => request.input.action)).toEqual(["status"]);
+
+  useAuth.mockReturnValue({ isLoaded: true, isSignedIn: true });
+  run.mockClear();
   await using screen = await render(<FeishuBasePage />);
   await expect
     .element(screen.getByRole("link", { name: "Set up T3 Connect" }))
