@@ -267,16 +267,15 @@ describe("ScheduledTasksSettings", () => {
     "creates a Feishu Base analysis task from %s and opens its webhook settings",
     async (link, baseUrl) => {
       setupEffortTask();
-      const publicOrigin = "https://example.trycloudflare.com";
       const webhookPath =
         "/api/hooks/scheduled-task%3Afeishu-base%3A5bbdbb4f-2bee-47ff-9e44-3fa15a3520a3/token";
-      const webhookUrl = publicOrigin + webhookPath;
+      const webhookUrl = "https://relay.example.test/v1/hooks/environment/task/token";
       const saved = {
         ...task,
         id: ScheduledTaskId.make("scheduled-task:feishu-base:5bbdbb4f-2bee-47ff-9e44-3fa15a3520a3"),
         title: "Feishu Base issue analysis",
         schedule: { type: "webhook", signature: null },
-        webhook: { url: null, path: webhookPath, hasSecret: false },
+        webhook: { url: webhookUrl, path: webhookPath, hasSecret: false },
         threadId: null,
       } satisfies ScheduledTask;
       state.upsert.mockReturnValue(
@@ -285,9 +284,7 @@ describe("ScheduledTasksSettings", () => {
           return { task: saved };
         }),
       );
-      await using screen = await render(
-        <ScheduledTasksSettings feishuOnly publicOrigin={publicOrigin} />,
-      );
+      await using screen = await render(<ScheduledTasksSettings feishuOnly />);
       await expect
         .element(screen.getByText("Review issues", { exact: true }))
         .not.toBeInTheDocument();

@@ -10,27 +10,25 @@ import {
   type FeishuBaseFormResult,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as RelayClient from "@t3tools/shared/relayClient";
+import { RelayClient } from "@t3tools/shared/relayClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
+import { HttpClient } from "effect/http";
 
-import * as Config from "../config.ts";
+import * as CliTokenManager from "../cloud/CliTokenManager.ts";
+import { CloudLink } from "../cloud/CloudLink.ts";
+import { hasCloudPublicConfig } from "../cloud/publicConfig.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import { ScheduledTaskWebhookOrigin } from "../scheduledTasks/ScheduledTaskService.ts";
-import {
-  QuickIngressRateLimitError,
-  startQuickIngress,
-  type QuickIngress,
-} from "./quickIngress.ts";
 import { readFeishuFormDetail } from "./formDetail.ts";
 
-const isQuickIngressRateLimitError = Schema.is(QuickIngressRateLimitError);
 const decodeManifest = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -51,7 +49,7 @@ const connectionSchema = Schema.Struct({
 const decodeConnection = Schema.decodeUnknownOption(connectionSchema);
 const decodeConnectionJson = Schema.decodeUnknownOption(Schema.fromJsonString(connectionSchema));
 
-type Action = "status" | "connect" | "publish" | "stop";
+type Action = "status" | "connect" | "authorize_t3_connect";
 type ConnectorTool = "feishu_connection_status" | "feishu_connect" | "feishu_request_consent";
 type Connection = Pick<FeishuBaseConnectionState, "status" | "authorizationUrl" | "error">;
 const connection = (
@@ -71,22 +69,21 @@ export class FeishuBaseConnection extends Context.Service<
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const config = yield* Config.ServerConfig;
   const policy = yield* ManagedPolicy.ManagedPolicy;
-  const relayClient = yield* RelayClient.RelayClient;
   const readManagedOrigin = yield* ScheduledTaskWebhookOrigin;
   const lock = yield* Semaphore.make(1);
+  const scope = yield* Scope.Scope;
+  const httpClient = yield* HttpClient.HttpClient;
+  const cloudLink = yield* CloudLink;
+  const relayClient = yield* RelayClient;
   const home = yield* HostProcess.HomeDirectory;
   const platform = yield* HostProcess.Platform;
   let client: Client | undefined;
-  let tunnel: QuickIngress | undefined;
-  let tunnelError: "FEISHU_TUNNEL_RATE_LIMITED" | "FEISHU_TUNNEL_UNAVAILABLE" | null = null;
   let consentUrl: string | null = null;
-  let paused = false;
+  let connectAuthorization: FeishuBaseConnectionState["connectAuthorization"];
 
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
-      tunnel?.close();
       await client?.close().catch(() => undefined);
     }),
   );
@@ -186,14 +183,50 @@ const make = Effect.gen(function* () {
     return connection("unavailable", value.error?.code ?? "MAICO_UNAVAILABLE");
   });
 
+  // 授权等待跨越多个 RPC，由服务生命周期管理，并供重新打开页面后继续查询。
+  const authorizeT3Connect = Effect.fn("FeishuBaseConnection.authorizeT3Connect")(
+    function* () {
+      const { token } = yield* CliTokenManager.deviceAuthorizationLogin(
+        Effect.fnUntraced(function* (prompt) {
+          const url = URL.parse(prompt.verificationUriComplete ?? prompt.verificationUri);
+          if (url?.protocol !== "https:" || url.username || url.password) {
+            return yield* Effect.fail("Invalid T3 Connect authorization URL");
+          }
+          connectAuthorization = {
+            status: "awaiting_approval",
+            url: url.href,
+            code: prompt.userCode,
+          };
+        }),
+      ).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
+      connectAuthorization = { status: "linking" };
+      if (!(yield* readManagedOrigin).relayHookBaseUrl) {
+        const executable = yield* relayClient.resolve;
+        if (executable.status !== "available") yield* relayClient.install;
+        yield* cloudLink.enableManagedLinkAfterAuthorization(token);
+      }
+      connectAuthorization = (yield* readManagedOrigin).relayHookBaseUrl
+        ? undefined
+        : { status: "failed" };
+    },
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        connectAuthorization = { status: "failed" };
+      }).pipe(
+        Effect.andThen(
+          Effect.logWarning("Unable to authorize T3 Connect for Feishu Base", {
+            error:
+              typeof error === "object" && error !== null && "_tag" in error
+                ? error._tag
+                : "unknown",
+          }),
+        ),
+      ),
+    ),
+  );
+
+  // 仅在 MaiCo 已准备好且环境允许公开 Webhook 时发起设备授权。
   const update = Effect.fn("FeishuBaseConnection.update")(function* (action: Action) {
-    if (tunnel && !tunnel.isRunning()) tunnel = undefined;
-    if (action === "stop") {
-      tunnel?.close();
-      tunnel = undefined;
-      tunnelError = null;
-      paused = true;
-    }
     const currentAuth = yield* readConnection("feishu_connection_status");
     const auth =
       action === "connect" && currentAuth.status === "needs_consent"
@@ -205,55 +238,27 @@ const make = Effect.gen(function* () {
     const allowed =
       ManagedPolicy.deniedBy(policy, "webhookTasks") === undefined &&
       ManagedLimits.allowsConnect(policy);
-    if (action === "publish" && auth.status === "ready" && allowed) {
-      paused = false;
-      if (!tunnel && relayHookBaseUrl === null) {
-        const started = yield* Effect.gen(function* () {
-          const current = yield* relayClient.resolve;
-          const binary =
-            current.status === "available"
-              ? current
-              : yield* relayClient.install.pipe(Effect.timeout("90 seconds"));
-          return yield* Effect.tryPromise({
-            try: (signal) => startQuickIngress(binary.executablePath, config.port, signal),
-            catch: (cause) =>
-              isQuickIngressRateLimitError(cause)
-                ? ("FEISHU_TUNNEL_RATE_LIMITED" as const)
-                : ("FEISHU_TUNNEL_UNAVAILABLE" as const),
-          }).pipe(Effect.timeout("45 seconds"));
-        }).pipe(Effect.result);
-        if (started._tag === "Success") {
-          tunnel = started.success;
-          tunnelError = null;
-        } else {
-          // 保留失败原因，刷新页面后仍可看见并手动重试。
-          tunnelError =
-            started.failure === "FEISHU_TUNNEL_RATE_LIMITED"
-              ? started.failure
-              : "FEISHU_TUNNEL_UNAVAILABLE";
-        }
-      }
+    if (
+      action === "authorize_t3_connect" &&
+      auth.status === "ready" &&
+      allowed &&
+      !relayHookBaseUrl &&
+      hasCloudPublicConfig &&
+      (!connectAuthorization || connectAuthorization.status === "failed")
+    ) {
+      connectAuthorization = { status: "starting" };
+      yield* authorizeT3Connect().pipe(Effect.forkIn(scope));
     }
-    if (relayHookBaseUrl) {
-      tunnel?.close();
-      tunnel = undefined;
-      tunnelError = null;
-    }
-    const ingress = !allowed
-      ? "paused"
-      : relayHookBaseUrl
-        ? "managed"
-        : paused
-          ? "paused"
-          : tunnel
-            ? "temporary"
-            : "idle";
+    const authorization = hasCloudPublicConfig
+      ? connectAuthorization
+      : { status: "unavailable" as const };
     return {
       ...auth,
-      ingress,
-      publicOrigin: ingress === "temporary" ? (tunnel?.origin ?? null) : null,
-      error:
-        auth.status === "ready" ? (allowed ? tunnelError : "FEISHU_TUNNEL_BLOCKED") : auth.error,
+      ...(allowed && !relayHookBaseUrl && authorization
+        ? { connectAuthorization: authorization }
+        : {}),
+      ingress: !allowed ? "paused" : relayHookBaseUrl ? "managed" : "idle",
+      error: auth.status === "ready" && !allowed ? "FEISHU_TUNNEL_BLOCKED" : auth.error,
     } satisfies FeishuBaseConnectionState;
   }, lock.withPermits(1));
 

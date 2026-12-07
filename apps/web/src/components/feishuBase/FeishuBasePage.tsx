@@ -1,13 +1,11 @@
-import { useAuth } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
 import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
-import { WS_METHODS, type EnvironmentId, type FeishuBaseConnectionState } from "@t3tools/contracts";
+import { WS_METHODS, type FeishuBaseConnectionState } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { DatabaseIcon, ExternalLinkIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { connectionAtomRuntime } from "~/connection/runtime";
 import { isElectron } from "~/env";
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -16,52 +14,17 @@ import { useEnvironmentQueryRefresh } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { WorkspacePageHeader, WorkspacePageTitle } from "../WorkspacePageHeader";
-import { useClerkLoadFailed } from "../clerk/clerkLoadFailure";
-import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { ScheduledTasksSettings } from "../settings/ScheduledTasksSettings";
 import { SettingsScopeProvider } from "../settings/SettingsScopeContext";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { SidebarInset } from "../ui/sidebar";
-import { Spinner } from "../ui/spinner";
 
 const updateConnection = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "feishu-base:connection",
   tag: WS_METHODS.feishuBaseConnection,
 });
-type Action = "status" | "connect" | "publish" | "stop";
-
-// 仅在应用提供 Clerk 登录能力时挂载，沿用现有的授权和设置入口。
-function T3ConnectAction({
-  environmentId,
-  stable,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly stable: boolean;
-}) {
-  const gt = useGT();
-  const { isLoaded, isSignedIn } = useAuth();
-  const loadFailed = useClerkLoadFailed();
-  const { openAuthPrompt } = useT3ConnectAuthPrompt();
-
-  if (!stable && !isSignedIn) {
-    return (
-      <Button size="sm" disabled={!isLoaded && !loadFailed} onClick={openAuthPrompt}>
-        {loadFailed ? <T>Retry T3 Connect</T> : <T>Sign in to T3 Connect</T>}
-      </Button>
-    );
-  }
-
-  return (
-    <Button
-      size="sm"
-      variant={stable ? "outline" : "default"}
-      render={<Link to="/settings/access" search={{ machine: environmentId }} />}
-    >
-      {stable ? gt`Manage access` : gt`Set up T3 Connect`}
-    </Button>
-  );
-}
+type Action = "status" | "connect" | "authorize_t3_connect";
 
 export function FeishuBasePage() {
   const gt = useGT();
@@ -106,10 +69,16 @@ export function FeishuBasePage() {
     return () => controller.abort();
   }, [connected, environmentId, update]);
 
+  const connectAuthorization = state?.connectAuthorization;
+  const connectInProgress =
+    connectAuthorization?.status === "starting" ||
+    connectAuthorization?.status === "awaiting_approval" ||
+    connectAuthorization?.status === "linking";
   const awaitingAuthorization =
+    connectInProgress ||
     state?.status === "authorizing" ||
     (state?.status === "needs_consent" && state.authorizationUrl !== null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The authorization callback is handled in the local MaiCo process.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Authorization is completed by the host, outside this page.
   useEffect(() => {
     if (!connected || !awaitingAuthorization || busy !== null) return;
     const timer = setTimeout(() => void update("status"), 2000);
@@ -118,18 +87,8 @@ export function FeishuBasePage() {
 
   const ready = connected && state?.status === "ready";
   const showTasks = ready && environmentId !== null;
-  const error = state?.error;
-  const cloudConfigured = hasCloudPublicConfig();
   const stable = state?.ingress === "managed";
-  const temporary = state?.ingress === "temporary";
-  const publicBlocked = error === "FEISHU_TUNNEL_BLOCKED";
-  const ingressError = publicBlocked ? (
-    <T>The environment policy blocks public webhooks.</T>
-  ) : error === "FEISHU_TUNNEL_RATE_LIMITED" ? (
-    <T>Cloudflare rate-limited the public webhook connection (429). Try again later.</T>
-  ) : error === "FEISHU_TUNNEL_UNAVAILABLE" || failed ? (
-    <T>Could not start the public webhook connection.</T>
-  ) : null;
+  const publicBlocked = state?.ingress === "paused";
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
       <WorkspacePageHeader data-chat-header electron={isElectron}>
@@ -143,58 +102,65 @@ export function FeishuBasePage() {
                 <p className="text-sm font-medium">
                   <T>MaiCo connected</T>
                 </p>
-                {ingressError && busy !== "publish" ? (
+                {publicBlocked ? (
                   <p className="text-sm text-destructive" role="alert">
-                    {ingressError}
+                    <T>The environment policy blocks public webhooks.</T>
                   </p>
-                ) : (
+                ) : stable ? (
                   <p className="text-xs text-muted-foreground" role="status">
-                    {busy === "publish" ? (
-                      <T>Starting the public webhook connection…</T>
-                    ) : temporary ? (
-                      <T>
-                        Public webhook ready. This temporary address changes when the tunnel
-                        restarts.
-                      </T>
-                    ) : stable ? (
-                      <T>
-                        Copy the task's webhook URL to Feishu once. T3 Connect keeps it across
-                        restarts.
-                      </T>
-                    ) : cloudConfigured ? (
-                      <T>Enable T3 Connect to get a permanent webhook URL for each task.</T>
-                    ) : (
-                      <T>A permanent webhook URL requires a build configured for T3 Connect.</T>
-                    )}
+                    <T>T3 Connect linked. Copy the task’s fixed webhook URL to Feishu.</T>
                   </p>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {cloudConfigured && !publicBlocked ? (
-                  <T3ConnectAction environmentId={environmentId} stable={stable} />
-                ) : null}
-                {temporary ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy !== null}
-                    onClick={() => void update("stop")}
-                  >
-                    <T>Stop public connection</T>
-                  </Button>
-                ) : !stable && !publicBlocked && !cloudConfigured ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy !== null}
-                    aria-busy={busy === "publish"}
-                    onClick={() => void update("publish")}
-                  >
-                    {busy === "publish" ? <Spinner aria-hidden /> : null}
-                    <T>Start temporary connection</T>
-                  </Button>
+                ) : connectAuthorization?.status === "awaiting_approval" ? (
+                  <p className="text-sm" role="status">
+                    <T>Waiting for T3 Connect approval.</T> <T>Verification code</T>{" "}
+                    <code className="font-medium">{connectAuthorization.code}</code>
+                  </p>
+                ) : connectAuthorization?.status === "linking" ? (
+                  <p className="text-sm" role="status">
+                    <T>Authorization approved. Connecting this environment.</T>
+                  </p>
+                ) : busy === "authorize_t3_connect" ||
+                  connectAuthorization?.status === "starting" ? (
+                  <p className="text-sm" role="status">
+                    <T>Preparing T3 Connect authorization…</T>
+                  </p>
+                ) : connectAuthorization?.status === "failed" || failed ? (
+                  <p className="text-sm text-destructive" role="alert">
+                    <T>T3 Connect setup couldn’t finish. Try signing in again.</T>
+                  </p>
+                ) : connectAuthorization?.status === "unavailable" ? (
+                  <p className="text-sm text-destructive" role="alert">
+                    <T>T3 Connect is unavailable in this build.</T>
+                  </p>
                 ) : null}
               </div>
+              {stable ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  render={<Link to="/settings/access" search={{ machine: environmentId }} />}
+                >
+                  <T>Manage access</T>
+                </Button>
+              ) : !publicBlocked && connectAuthorization?.status === "awaiting_approval" ? (
+                <Button
+                  size="sm"
+                  render={<a href={connectAuthorization.url} target="_blank" rel="noreferrer" />}
+                >
+                  <T>Open authorization page</T>
+                  <ExternalLinkIcon className="size-3.5" />
+                </Button>
+              ) : !publicBlocked &&
+                connectAuthorization?.status !== "unavailable" &&
+                !connectInProgress ? (
+                <Button
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() => void update("authorize_t3_connect")}
+                >
+                  <T>Sign in to T3 Connect</T>
+                </Button>
+              ) : null}
             </section>
           ) : (
             <Empty>
@@ -250,11 +216,7 @@ export function FeishuBasePage() {
         </div>
         {showTasks ? (
           <SettingsScopeProvider search={{ machine: environmentId }} onChange={() => {}}>
-            <ScheduledTasksSettings
-              environmentId={environmentId}
-              feishuOnly
-              publicOrigin={state.publicOrigin}
-            />
+            <ScheduledTasksSettings environmentId={environmentId} feishuOnly />
           </SettingsScopeProvider>
         ) : null}
       </div>

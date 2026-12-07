@@ -484,7 +484,6 @@ export function ScheduledTasksSettings(target: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly taskId?: ScheduledTaskId | undefined;
   readonly feishuOnly?: boolean;
-  readonly publicOrigin?: string | null;
 }) {
   const setting = useSearchableSetting();
   const gt = useGT();
@@ -613,7 +612,6 @@ export function ScheduledTasksSettings(target: {
           initialEnvironmentId={editor.environmentId}
           task={editor.task}
           feishuBase={target.feishuOnly === true}
-          publicOrigin={target.publicOrigin ?? null}
           onFeishuCreated={openForEdit}
           onClose={closeEditor}
         />
@@ -1272,12 +1270,10 @@ function DeliveryBlock({ title, children }: { title: string; children: ReactNode
 function WebhookEndpointField({
   environmentId,
   task,
-  publicOrigin,
   publicOnly = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly task: ScheduledTask | null;
-  readonly publicOrigin: string | null;
   readonly publicOnly?: boolean;
 }) {
   const gt = useGT();
@@ -1305,18 +1301,14 @@ function WebhookEndpointField({
       </p>
     );
   }
-  const publicEndpoint =
-    publicOrigin && endpoint.url === null && task.id.startsWith(FEISHU_BASE_TASK_ID_PREFIX)
-      ? { ...endpoint, url: new URL(endpoint.path, publicOrigin).href }
-      : endpoint;
-  if (publicOnly && publicEndpoint.url === null) {
+  if (publicOnly && endpoint.url === null) {
     return (
       <p className="text-xs text-muted-foreground">
         <T>The public URL appears here when the public connection is ready.</T>
       </p>
     );
   }
-  const { address: url, copyable, note } = webhookAddress(publicEndpoint, httpBaseUrl, messages);
+  const { address: url, copyable, note } = webhookAddress(endpoint, httpBaseUrl, messages);
   const rotateUrl = async () => {
     const confirmed =
       (await requestConfirmDialog(
@@ -1378,11 +1370,9 @@ function WebhookEndpointField({
 function FeishuWebhookSetup({
   environmentId,
   task,
-  publicOrigin,
 }: {
   readonly environmentId: EnvironmentId;
   readonly task: ScheduledTask;
-  readonly publicOrigin: string | null;
 }) {
   const gt = useGT();
   const { copyToClipboard, isCopied } = useCopyToClipboard();
@@ -1420,12 +1410,7 @@ function FeishuWebhookSetup({
           <T>Request URL</T>
         </dt>
         <dd className="col-span-2">
-          <WebhookEndpointField
-            environmentId={environmentId}
-            task={task}
-            publicOrigin={publicOrigin}
-            publicOnly
-          />
+          <WebhookEndpointField environmentId={environmentId} task={task} publicOnly />
         </dd>
         <dt className="text-muted-foreground">
           <T>Request parameters</T>
@@ -1532,14 +1517,12 @@ function ScheduledTaskEditorDialog({
   initialEnvironmentId,
   task,
   feishuBase,
-  publicOrigin,
   onFeishuCreated,
   onClose,
 }: {
   readonly initialEnvironmentId: EnvironmentId;
   readonly task: ScheduledTask | null;
   readonly feishuBase: boolean;
-  readonly publicOrigin: string | null;
   readonly onFeishuCreated: (environmentId: EnvironmentId, task: ScheduledTask) => void;
   readonly onClose: () => void;
 }) {
@@ -1559,7 +1542,6 @@ function ScheduledTaskEditorDialog({
           initialEnvironmentId={initialEnvironmentId}
           task={task}
           feishuBase={feishuBase}
-          publicOrigin={publicOrigin}
           onFeishuCreated={onFeishuCreated}
           saving={saving}
           onSavingChange={setSaving}
@@ -1746,7 +1728,6 @@ function ScheduledTaskEditorForm({
   initialEnvironmentId,
   task,
   feishuBase,
-  publicOrigin,
   onFeishuCreated,
   saving,
   onSavingChange: setSaving,
@@ -1755,7 +1736,6 @@ function ScheduledTaskEditorForm({
   readonly initialEnvironmentId: EnvironmentId;
   readonly task: ScheduledTask | null;
   readonly feishuBase: boolean;
-  readonly publicOrigin: string | null;
   readonly onFeishuCreated: (environmentId: EnvironmentId, task: ScheduledTask) => void;
   readonly saving: boolean;
   readonly onSavingChange: (saving: boolean) => void;
@@ -2125,11 +2105,7 @@ function ScheduledTaskEditorForm({
         {/* Fieldsets default to min-width: min-content, which lets one wide control widen the form past the dialog. */}
         <fieldset disabled={saving} className="min-w-0 space-y-5">
           {feishuSetupTask && webhookDenial === undefined ? (
-            <FeishuWebhookSetup
-              environmentId={environmentId}
-              task={feishuSetupTask}
-              publicOrigin={publicOrigin}
-            />
+            <FeishuWebhookSetup environmentId={environmentId} task={feishuSetupTask} />
           ) : null}
           {!connected ? (
             <p className="text-sm text-destructive">
@@ -2507,11 +2483,7 @@ function ScheduledTaskEditorForm({
             draft.enabled ? null : draft.scheduleMode === "webhook" ? (
               <div className="space-y-4">
                 {feishuSetupTask === null ? (
-                  <WebhookEndpointField
-                    environmentId={environmentId}
-                    task={liveTask}
-                    publicOrigin={publicOrigin}
-                  />
+                  <WebhookEndpointField environmentId={environmentId} task={liveTask} />
                 ) : null}
                 {feishuBase ? (
                   feishuSetupTask === null ? (

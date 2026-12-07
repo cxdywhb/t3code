@@ -834,7 +834,7 @@ function ConfiguredCloudLinkRow({
           description={
             connectDenial !== undefined && !managedTunnelActive
               ? connectDenial
-              : signedOut
+              : signedOut && !managedTunnelActive
                 ? gt`Sign in to make this environment available to your other devices through T3 Connect.`
                 : linkRevoked
                   ? gt`This environment was removed from T3 Connect. Turn it on to link it again.`

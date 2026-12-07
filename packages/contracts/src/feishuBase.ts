@@ -52,7 +52,7 @@ export function feishuBaseFormLink(value: string) {
 }
 
 export const FeishuBaseConnectionInput = Schema.Struct({
-  action: Schema.Literals(["status", "connect", "publish", "stop"]),
+  action: Schema.Literals(["status", "connect", "authorize_t3_connect"]),
 });
 
 export const FeishuBaseConnectionState = Schema.Struct({
@@ -65,8 +65,17 @@ export const FeishuBaseConnectionState = Schema.Struct({
     "unavailable",
   ]),
   authorizationUrl: Schema.NullOr(Schema.String),
-  ingress: Schema.Literals(["idle", "managed", "temporary", "paused"]),
-  publicOrigin: Schema.NullOr(Schema.String),
+  ingress: Schema.Literals(["idle", "managed", "paused"]),
+  connectAuthorization: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({ status: Schema.Literals(["starting", "linking", "failed", "unavailable"]) }),
+      Schema.Struct({
+        status: Schema.Literal("awaiting_approval"),
+        url: Schema.String,
+        code: Schema.String,
+      }),
+    ]),
+  ),
   error: Schema.NullOr(Schema.String),
 });
 export type FeishuBaseConnectionState = typeof FeishuBaseConnectionState.Type;
