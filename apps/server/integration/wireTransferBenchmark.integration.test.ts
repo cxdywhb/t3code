@@ -178,6 +178,7 @@ import * as ProviderRegistry from "../src/provider/ProviderRegistry.ts";
 import * as PullRequestHttp from "../src/pullRequest/http.ts";
 import * as PullRequestReviewGuideService from "../src/pullRequest/PullRequestReviewGuideService.ts";
 import * as IssueAutomationService from "../src/issueAutomation/IssueAutomationService.ts";
+import * as FeishuBaseConnection from "../src/feishuBase/FeishuBaseConnection.ts";
 import * as PrReviewService from "../src/prReview/PrReviewService.ts";
 import * as PullRequestService from "../src/pullRequest/PullRequestService.ts";
 import * as DesktopTelemetryReceiver from "../src/resourceTelemetry/DesktopTelemetryReceiver.ts";
@@ -1440,6 +1441,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         Layer.succeed(TerminalManager.TerminalManager, terminalManager),
         Layer.mock(Orchestrator.OrchestratorV2)({}),
         Layer.mock(IssueAutomationService.IssueAutomationService)({}),
+        Layer.mock(FeishuBaseConnection.FeishuBaseConnection)({}),
         Layer.mock(PrReviewService.PrReviewService)({}),
         Layer.mock(PullRequestService.PullRequestService)({
           diff: () => Effect.succeed(prDiffFixture),
