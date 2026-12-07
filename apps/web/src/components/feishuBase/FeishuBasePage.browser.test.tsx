@@ -8,11 +8,68 @@ import { serverEnvironment } from "~/state/server";
 import { act, render } from "../../../test/render";
 import { FeishuBasePage } from "./FeishuBasePage";
 
-const { readCachedTask, run } = vi.hoisted(() => ({
-  readCachedTask: vi.fn<() => { tasks: Array<{ webhook: { url: string | null } }> }>(() => ({
-    tasks: [],
-  })),
-  run: vi.fn(),
+const { configured, auth, openAuthPrompt, readCachedTask, reconcile, run } = vi.hoisted(() => {
+  let signedIn = false;
+  const listeners = new Set<() => void>();
+  return {
+    configured: vi.fn(() => false),
+    auth: {
+      read: () => signedIn,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      set: (value: boolean) => {
+        signedIn = value;
+        for (const listener of listeners) listener();
+      },
+    },
+    openAuthPrompt: vi.fn(),
+    readCachedTask: vi.fn<() => { tasks: Array<{ webhook: { url: string | null } }> }>(() => ({
+      tasks: [],
+    })),
+    reconcile: vi.fn(),
+    run: vi.fn(),
+  };
+});
+
+vi.mock("~/env", async (original) => ({
+  ...(await original<typeof import("~/env")>()),
+  isElectron: true,
+}));
+vi.mock("~/cloud/publicConfig", async (original) => ({
+  ...(await original<typeof import("~/cloud/publicConfig")>()),
+  hasCloudPublicConfig: configured,
+}));
+vi.mock("@clerk/react", async (original) => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    ...(await original<typeof import("@clerk/react")>()),
+    useAuth: () => ({
+      isLoaded: true,
+      isSignedIn: useSyncExternalStore(auth.subscribe, auth.read),
+    }),
+    useUser: () => ({
+      user: useSyncExternalStore(auth.subscribe, auth.read)
+        ? { primaryEmailAddress: { emailAddress: "owner@example.test" } }
+        : null,
+    }),
+  };
+});
+vi.mock("../clerk/useT3ConnectAuthPrompt", () => ({
+  useT3ConnectAuthPrompt: () => ({ openAuthPrompt }),
+}));
+vi.mock("../clerk/clerkLoadFailure", () => ({ useClerkLoadFailed: () => false }));
+vi.mock("~/cloud/useT3ConnectTurnOn", () => ({ useT3ConnectTurnOn: () => ({ kind: "here" }) }));
+vi.mock("~/cloud/useCloudLinkController", () => ({
+  useCloudLinkController: () => ({
+    linkState: { target: {}, isPending: false },
+    managedTunnelActive: false,
+    publishAgentActivity: false,
+    reconcileCloudState: reconcile,
+  }),
 }));
 
 vi.mock("@t3tools/client-runtime/state/runtime", async (original) => {
@@ -118,4 +175,28 @@ it("explains when the environment has no T3 Connect configuration", async () => 
     .element(screen.getByRole("alert"))
     .toHaveTextContent("T3 Connect is unavailable in this build.");
   expect(run.mock.calls.map(([request]) => request.input.action)).toEqual(["status"]);
+});
+
+it("shares desktop sign-in and links the environment from that session", async () => {
+  configured.mockReturnValue(true);
+  auth.set(false);
+  openAuthPrompt.mockClear();
+  run.mockReset().mockResolvedValue({ _tag: "Success", value: ready });
+  reconcile.mockReset().mockResolvedValue(true);
+  try {
+    await using screen = await render(<FeishuBasePage />);
+    await screen.getByRole("button", { name: "Sign in to T3 Connect" }).click();
+    expect(openAuthPrompt).toHaveBeenCalledOnce();
+    expect(run.mock.calls.map(([request]) => request.input.action)).toEqual(["status"]);
+
+    await act(() => auth.set(true));
+    await expect.element(screen.getByText("owner@example.test")).toBeVisible();
+    run.mockResolvedValue({ _tag: "Success", value: { ...ready, ingress: "managed" } });
+    await screen.getByRole("button", { name: "Enable T3 Connect" }).click();
+    await expect.element(screen.getByRole("link", { name: "Manage access" })).toBeVisible();
+    expect(reconcile).toHaveBeenCalledWith({ managedTunnel: true, publish: false });
+  } finally {
+    configured.mockReturnValue(false);
+    auth.set(false);
+  }
 });

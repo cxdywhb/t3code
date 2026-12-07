@@ -1,3 +1,4 @@
+import { useUser } from "@clerk/react";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
 import {
@@ -679,6 +680,8 @@ function ConfiguredCloudLinkRow({
 }) {
   const setting = useSearchableSetting();
   const gt = useGT();
+  const { user } = useUser();
+  const account = user?.primaryEmailAddress?.emailAddress ?? user?.fullName ?? user?.username;
   const updateEnvironmentSettings = useUpdateEnvironmentSettings(environmentId);
   const {
     isSignedIn,
@@ -863,6 +866,9 @@ function ConfiguredCloudLinkRow({
             )
           }
         >
+          {isSignedIn && account ? (
+            <p className="pb-2 text-xs text-muted-foreground">{account}</p>
+          ) : null}
           {signedOut || connectDenial !== undefined ? null : (
             <T3ConnectTunnelUsage tunnelLimit={tunnelLimit} />
           )}

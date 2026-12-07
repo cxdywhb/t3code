@@ -1,11 +1,15 @@
+import { useAuth, useUser } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
 import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
-import { WS_METHODS, type FeishuBaseConnectionState } from "@t3tools/contracts";
+import { WS_METHODS, type EnvironmentId, type FeishuBaseConnectionState } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { DatabaseIcon, ExternalLinkIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { hasCloudPublicConfig } from "~/cloud/publicConfig";
+import { useCloudLinkController } from "~/cloud/useCloudLinkController";
+import { useT3ConnectTurnOn } from "~/cloud/useT3ConnectTurnOn";
 import { connectionAtomRuntime } from "~/connection/runtime";
 import { isElectron } from "~/env";
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -14,6 +18,8 @@ import { useEnvironmentQueryRefresh } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { WorkspacePageHeader, WorkspacePageTitle } from "../WorkspacePageHeader";
+import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
+import { useClerkLoadFailed } from "../clerk/clerkLoadFailure";
 import { ScheduledTasksSettings } from "../settings/ScheduledTasksSettings";
 import { SettingsScopeProvider } from "../settings/SettingsScopeContext";
 import { Button } from "../ui/button";
@@ -25,6 +31,74 @@ const updateConnection = createEnvironmentRpcCommand(connectionAtomRuntime, {
   tag: WS_METHODS.feishuBaseConnection,
 });
 type Action = "status" | "connect" | "authorize_t3_connect";
+
+// 桌面端复用访问设置的登录会话和环境绑定流程。
+function DesktopConnectControls({
+  environmentId,
+  stable,
+  onLinkChanged,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly stable: boolean;
+  readonly onLinkChanged: () => void;
+}) {
+  const { isLoaded, isSignedIn } = useAuth();
+  const { user } = useUser();
+  const { openAuthPrompt } = useT3ConnectAuthPrompt();
+  const loadFailed = useClerkLoadFailed();
+  const controller = useCloudLinkController(environmentId);
+  const turnOn = useT3ConnectTurnOn(environmentId);
+  const [connecting, setConnecting] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The shared Connect onboarding can link the host while this page stays mounted.
+  useEffect(() => {
+    if (controller.managedTunnelActive && !stable) onLinkChanged();
+  }, [controller.managedTunnelActive, stable, onLinkChanged]);
+
+  // 与访问设置使用同一连接命令，错误保留在当前页，账号会话可直接重用。
+  const connect = async () => {
+    setConnecting(true);
+    const linked = await controller
+      .reconcileCloudState({ managedTunnel: true, publish: controller.publishAgentActivity })
+      .finally(() => setConnecting(false));
+    if (linked) onLinkChanged();
+  };
+
+  const account = user?.primaryEmailAddress?.emailAddress ?? user?.fullName ?? user?.username;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {isSignedIn && account ? (
+        <span className="text-xs text-muted-foreground">{account}</span>
+      ) : null}
+      {controller.operationError ? (
+        <span className="text-sm text-destructive" role="alert">
+          {controller.operationError}
+        </span>
+      ) : null}
+      {!isSignedIn ? (
+        <Button size="sm" disabled={!isLoaded && !loadFailed} onClick={openAuthPrompt}>
+          <T>Sign in to T3 Connect</T>
+        </Button>
+      ) : stable || turnOn.kind === "on-host" ? (
+        <Button
+          size="sm"
+          variant="outline"
+          render={<Link to="/settings/access" search={{ machine: environmentId }} />}
+        >
+          <T>Manage access</T>
+        </Button>
+      ) : (
+        <Button
+          size="sm"
+          disabled={connecting || controller.linkState.isPending || !controller.linkState.target}
+          onClick={() => void connect()}
+        >
+          {controller.operationError ? <T>Retry connection</T> : <T>Enable T3 Connect</T>}
+        </Button>
+      )}
+    </div>
+  );
+}
 
 export function FeishuBasePage() {
   const gt = useGT();
@@ -85,6 +159,9 @@ export function FeishuBasePage() {
     return () => clearTimeout(timer);
   }, [connected, awaitingAuthorization, busy, update]);
 
+  const desktopConnect = isElectron && hasCloudPublicConfig();
+  const refreshAfterLink = useStableCallback(() => void update("status"));
+
   const ready = connected && state?.status === "ready";
   const showTasks = ready && environmentId !== null;
   const stable = state?.ingress === "managed";
@@ -110,7 +187,7 @@ export function FeishuBasePage() {
                   <p className="text-xs text-muted-foreground" role="status">
                     <T>T3 Connect linked. Copy the task’s fixed webhook URL to Feishu.</T>
                   </p>
-                ) : connectAuthorization?.status === "awaiting_approval" ? (
+                ) : desktopConnect ? null : connectAuthorization?.status === "awaiting_approval" ? (
                   <p className="text-sm" role="status">
                     <T>Waiting for T3 Connect approval.</T> <T>Verification code</T>{" "}
                     <code className="font-medium">{connectAuthorization.code}</code>
@@ -134,7 +211,13 @@ export function FeishuBasePage() {
                   </p>
                 ) : null}
               </div>
-              {stable ? (
+              {desktopConnect && !publicBlocked ? (
+                <DesktopConnectControls
+                  environmentId={environmentId}
+                  stable={stable}
+                  onLinkChanged={refreshAfterLink}
+                />
+              ) : stable ? (
                 <Button
                   size="sm"
                   variant="outline"
