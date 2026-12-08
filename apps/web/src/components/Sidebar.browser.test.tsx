@@ -59,6 +59,7 @@ import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
+import { useUiStateStore } from "../uiStateStore";
 import { createLocalApi, readLocalApi } from "../localApi";
 import { dismissContextMenu } from "../contextMenuFallback";
 import type { Project } from "../types";
@@ -1355,5 +1356,240 @@ describe("sidebar project rename", () => {
       }),
     );
     await expect.element(dialog).not.toBeInTheDocument();
+  });
+});
+
+describe("sidebar project collections", () => {
+  function setupCollectionMocks(
+    stack: DisposableStack,
+    input: {
+      readonly projects: Project[];
+      readonly threads: EnvironmentThreadShell[];
+      readonly boringSidebar: boolean;
+      readonly collections?: typeof DEFAULT_CLIENT_SETTINGS.sidebarProjectCollections;
+    },
+  ) {
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    const previousSettings = getClientSettings();
+    const previousScopeKeys = useUiStateStore.getState().sidebarProjectScopeKeys;
+    const previousExpanded = useUiStateStore.getState().projectExpandedById;
+    stack.defer(() => {
+      dismissContextMenu(false);
+      __setClientSettingsForTests(previousSettings);
+      useUiStateStore.setState({
+        sidebarProjectScopeKeys: previousScopeKeys,
+        projectExpandedById: previousExpanded,
+      });
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useThreadRouteTarget).mockReset();
+      vi.mocked(useHandleNewThread).mockReset();
+      vi.mocked(readEnvironmentScope).mockReset();
+      vi.mocked(readLocalApi).mockReset();
+      vi.mocked(readEnvironment).mockReset();
+    });
+    useUiStateStore.setState({ sidebarProjectScopeKeys: [], projectExpandedById: {} });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      boringSidebarEnabled: input.boringSidebar,
+      sidebarProjectCollections: input.collections ?? [],
+    });
+    vi.mocked(useProjects).mockReturnValue(input.projects);
+    vi.mocked(useQuietThreadShells).mockReturnValue(input.threads);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: null,
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    vi.mocked(readEnvironmentScope).mockReturnValue(true);
+    vi.mocked(readLocalApi).mockReturnValue(createLocalApi());
+    vi.mocked(readEnvironment).mockImplementation((environmentId) =>
+      input.projects.some((entry) => entry.environmentId === environmentId)
+        ? ({
+            connection: { phase: "connected" },
+            serverConfig: { environment: { capabilities: {} }, availableEditors: [] },
+          } as never)
+        : null,
+    );
+  }
+
+  it("renders a 3-level collection tree in project folders mode and aggregates status when collapsed", async () => {
+    using stack = new DisposableStack();
+    const aura = project("aura");
+    const web = project("web");
+    const api = project("api");
+    const auraThread = makeThreadFixture({
+      id: ThreadId.make("t-aura"),
+      environmentId: aura.environmentId,
+      projectId: aura.id,
+      title: "Fix Expo navigation",
+      hasPendingApprovals: true,
+    });
+    const webThread = makeThreadFixture({
+      id: ThreadId.make("t-web"),
+      environmentId: web.environmentId,
+      projectId: web.id,
+      title: "Polish landing hero",
+    });
+    const apiThread = makeThreadFixture({
+      id: ThreadId.make("t-api"),
+      environmentId: api.environmentId,
+      projectId: api.id,
+      title: "Add health endpoint",
+    });
+    setupCollectionMocks(stack, {
+      projects: [aura, web, api],
+      threads: [auraThread, webThread, apiThread],
+      boringSidebar: true,
+      collections: [
+        {
+          id: "fe",
+          name: "Frontend",
+          color: "blue",
+          projectKeys: ["local:/projects/aura", "local:/projects/web"],
+        },
+      ],
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    const collectionRow = screen.getByTestId("sidebar-project-collection");
+    await expect.element(collectionRow).toBeVisible();
+    const toggleButton = collectionRow.getByRole("button", { name: /^Frontend/ });
+    await expect.element(toggleButton).toHaveAttribute("aria-expanded", "true");
+
+    const nestedFolders = screen.container.querySelectorAll(
+      '[data-testid="sidebar-project-folder"][data-nested-in-collection="true"]',
+    );
+    expect(nestedFolders).toHaveLength(2);
+    const ungroupedFolders = screen.container.querySelectorAll(
+      '[data-testid="sidebar-project-folder"]:not([data-nested-in-collection])',
+    );
+    expect(ungroupedFolders).toHaveLength(1);
+    await expect.element(screen.getByText("Fix Expo navigation")).toBeVisible();
+    await expect.element(screen.getByText("Polish landing hero")).toBeVisible();
+    await expect.element(screen.getByText("Add health endpoint")).toBeVisible();
+
+    await userEvent.click(toggleButton);
+    await expect.element(toggleButton).toHaveAttribute("aria-expanded", "false");
+    await expect.element(screen.getByText("Fix Expo navigation")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Polish landing hero")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Add health endpoint")).toBeVisible();
+    expect(toggleButton.element().textContent).toContain("needs you");
+    expect(toggleButton.element().textContent).toContain("2");
+
+    await userEvent.click(toggleButton);
+    await expect.element(toggleButton).toHaveAttribute("aria-expanded", "true");
+    await expect.element(screen.getByText("Fix Expo navigation")).toBeVisible();
+  });
+
+  it("keeps inbox mode flat and filters threads by collection via the project picker", async () => {
+    using stack = new DisposableStack();
+    const aura = project("aura");
+    const api = project("api");
+    const auraThread = makeThreadFixture({
+      id: ThreadId.make("t-aura"),
+      environmentId: aura.environmentId,
+      projectId: aura.id,
+      title: "Expo header polish",
+    });
+    const apiThread = makeThreadFixture({
+      id: ThreadId.make("t-api"),
+      environmentId: api.environmentId,
+      projectId: api.id,
+      title: "Database migration",
+    });
+    setupCollectionMocks(stack, {
+      projects: [aura, api],
+      threads: [auraThread, apiThread],
+      boringSidebar: false,
+      collections: [
+        {
+          id: "fe",
+          name: "Frontend",
+          color: "emerald",
+          projectKeys: ["local:/projects/aura"],
+        },
+      ],
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    expect(screen.container.querySelector('[data-testid="sidebar-project-collection"]')).toBeNull();
+    await expect.element(screen.getByText("Expo header polish")).toBeVisible();
+    await expect.element(screen.getByText("Database migration")).toBeVisible();
+
+    await userEvent.click(screen.getByLabelText("Projects"));
+    const collectionOption = page.getByRole("option", { name: /^Frontend/ });
+    await expect.element(collectionOption).toBeVisible();
+    await userEvent.click(collectionOption);
+
+    const banner = screen.getByTestId("sidebar-active-collection-banner");
+    await expect.element(banner).toBeVisible();
+    await expect.element(screen.getByText("Expo header polish")).toBeVisible();
+    await expect.element(screen.getByText("Database migration")).not.toBeInTheDocument();
+
+    await userEvent.click(banner.getByRole("button", { name: "Show all projects" }));
+    await expect.element(banner).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Database migration")).toBeVisible();
+  });
+
+  it("creates a collection from a project folder context menu and nests the project", async () => {
+    using stack = new DisposableStack();
+    const aura = project("aura");
+    setupCollectionMocks(stack, {
+      projects: [aura],
+      threads: [],
+      boringSidebar: true,
+      collections: [],
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    expect(screen.container.querySelector('[data-testid="sidebar-project-collection"]')).toBeNull();
+    const folder = screen.getByTestId("sidebar-project-folder");
+    await userEvent.click(folder.getByRole("button", { name: "aura", exact: true }), {
+      button: "right",
+    });
+
+    const addToCollectionItem = page.getByRole("menuitem", { name: "Add to collection" });
+    await expect.element(addToCollectionItem).toBeVisible();
+    await userEvent.hover(addToCollectionItem);
+    const newCollectionItem = page.getByRole("menuitem", { name: "New collection…" });
+    await expect.element(newCollectionItem).toBeVisible();
+    await userEvent.click(newCollectionItem);
+
+    const dialog = page.getByRole("dialog", { name: "New project collection" });
+    await expect.element(dialog).toBeVisible();
+    await userEvent.fill(dialog.getByRole("textbox", { name: "Name" }), "Frontend");
+    await userEvent.click(dialog.getByRole("button", { name: "Create" }));
+
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(screen.getByTestId("sidebar-project-collection")).toBeVisible();
+    expect(
+      screen.container.querySelectorAll(
+        '[data-testid="sidebar-project-folder"][data-nested-in-collection="true"]',
+      ),
+    ).toHaveLength(1);
   });
 });

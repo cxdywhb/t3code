@@ -24073,5 +24073,128 @@
   "5bdc05b8ca9da9a6": "Execution trace",
   "650da6abbd4e7483": "Fusion Report",
   "bf66f2a6e7907771": "Attachments",
-  "bd8008a8406a5ea0": "Issue detail"
+  "bd8008a8406a5ea0": "Issue detail",
+  "81a08c44889db651": "Manage project collections",
+  "c4052c25c1da3fe8": "Group projects into sidebar collections and switch display mode",
+  "863dcda255716211": ["Filter sidebar: ", ["collection"]],
+  "944ccd43b0de2cf9": "Show only projects in this collection",
+  "40ec1df2f663c102": "Remove from collection",
+  "e4dd7c4e45d06bc6": "New collection…",
+  "f554e0d5c58c350a": ["Collection (", ["collection"], ")"],
+  "44bda5a2b5ee7ea8": "Add to collection",
+  "9fd7e632f32c8e77": "Filter to this collection",
+  "255cee0e782b345c": "New thread in…",
+  "9b8183f317a387f9": "Expand all projects",
+  "d672611e3478f668": "Collapse all projects",
+  "23b6ea2765fe0819": "Edit collection…",
+  "d01cbbcbbb3545c6": "Move up",
+  "020d18c320e5dd3f": "Move down",
+  "80edd02d994998c9": "Delete collection",
+  "b3c6c7c1b387f42a": ["Collection: ", ["collection"]],
+  "9639160274867556": ["Edit ", ["collection"]],
+  "505a7d3599294568": ["No projects in ", ["collection"], " yet"],
+  "fa1858e9a68412d2": ["No active threads in ", ["collection"]],
+  "01565db08ac8b069": ["No threads in ", ["collection"], " yet"],
+  "b93db0145f590e85": "New collection",
+  "9f90d63bcad3e2a7": "Manage",
+  "83e62a662bf20d92": "Add projects",
+  "d0554a5fa07483cb": "Collection",
+  "956d696bc3c10f9a": "Organize this project into a sidebar collection without moving its files or threads.",
+  "c57e702a8ba20cec": "Project collection",
+  "a87212dee280b4c9": "None",
+  "2769ade1e5eccf30": "New",
+  "85804d60af99e468": "Group related projects under collapsible folders in Project folders mode or quick filters in Inbox mode.",
+  "d2f6d74ebe61d09b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " collection · Shown as collapsible folders in Project folders mode."],
+        "other": [["count"], " collections · Shown as collapsible folders in Project folders mode."]
+      }
+    ]
+  ],
+  "6bb3489ace455491": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " collection · Available as quick filters in Inbox mode."],
+        "other": [["count"], " collections · Available as quick filters in Inbox mode."]
+      }
+    ]
+  ],
+  "a9163810af8d82dd": "Project collections",
+  "4ae0fd11f7858501": "folders groups nested tree collections organize projects subprojects sidebar",
+  "9b6315eef6c3aa7f": "Maximum number of project collections reached",
+  "3a69b69fd0e6a989": "e.g. Frontend, Mobile, Work",
+  "d07999e9e576dd8a": "Folder color",
+  "764401b752ff9b17": "Default color",
+  "216e31aa2e6a06b0": "Filter projects",
+  "6218ca35ba8ce98b": "Filter projects...",
+  "9f9349e928b31dd4": ["In ", ["collection"]],
+  "0e68516127b08609": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " archived or offline project in this collection will be kept."],
+        "other": [["count"], " archived or offline projects in this collection will be kept."]
+      }
+    ]
+  ],
+  "cfc59bd7ee4a5b10": "Sidebar display mode",
+  "28cf722b6d6dce14": [
+    [
+      "count",
+      "plural",
+      {
+        "=0": "No projects",
+        "one": [["count"], " project"],
+        "other": [["count"], " projects"]
+      }
+    ]
+  ],
+  "d844197c92e0eddd": ["Move ", ["collection"], " up"],
+  "5e57727c18a492a1": ["Move ", ["collection"], " down"],
+  "7b61086f77af29e6": ["Delete ", ["collection"]],
+  "404958c9fc584b8a": "New project collection",
+  "39abcc9314fa46bb": "Edit project collection",
+  "e091544a4f50b3ed": "Group related projects together without moving folders or threads.",
+  "e2691b4720b28060": "Folder color",
+  "3a16e63273d7d383": "Projects",
+  "312f8191089d7310": "Add projects to your workspace to assign them here.",
+  "f73254212aefaf61": "Project folders mode is active: this collection appears as a collapsible folder above its projects in the sidebar.",
+  "68cb414deb2208fb": "Inbox mode is active: collections filter threads from the project picker. Enable Project folders to view them as a nested tree.",
+  "f2453526dd4b9176": "Use Project folders",
+  "aba29e77e52bca46": "Delete",
+  "baaf07d893736ec8": "Create",
+  "2270c938012ba046": "Save",
+  "bede6920b5b48ced": "Project collections",
+  "455e46f6bb5e25eb": "Organize related projects into collections and choose how the sidebar displays them.",
+  "124717ee277815fe": "Sidebar display mode",
+  "fd019c71a76d1e24": "Collapsible 3-level tree: Collection → Project → Thread.",
+  "823bef316b2dc39d": "Flat thread inbox; use collections in the project picker to filter threads.",
+  "3159c4f6f80940f4": "Inbox",
+  "64dc33057b4b7960": "Project folders",
+  "4ab277c9d2b07245": "Two-line folder rows",
+  "9cb4f5ddc3901b62": "Show metadata below the title inside folder threads.",
+  "6f3d8d8aa3152325": [
+    "Collections (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "071fe39e9a5c5af6": "No project collections yet",
+  "419714908e41e604": "Create a collection like Frontend or Mobile to group existing projects under one collapsible folder while keeping every project and thread intact.",
+  "78921b66be3a9f05": ", needs you",
+  "afcf78f6de589576": ", failed",
+  "503561ea165be36b": ", done",
+  "a02413e79db5fd02": ", working",
+  "3e794cd0c8dcd89d": ["Collection options for ", ["collection"]],
+  "7ca68cbc7f1b670a": "Collection options",
+  "183c5755cb49ffb5": "No projects in collection",
+  "2b9bc0c6a51dc3e9": "No active threads"
 }
