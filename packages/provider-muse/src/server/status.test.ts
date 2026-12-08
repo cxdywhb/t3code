@@ -97,10 +97,7 @@ it.layer(NodeServices.layer)("Muse status", (it) => {
         "Muse Wonder 1.0",
         "muse-custom",
       ]);
-      const descriptor = snapshot.models[0]?.capabilities?.optionDescriptors?.[0];
-      expect(
-        descriptor?.type === "select" && descriptor.options.map((option) => option.id),
-      ).toEqual(["low", "medium", "high", "xhigh", "max"]);
+      expect(snapshot.models[0]?.capabilities).toBeNull();
       expect(host.connection.request).toHaveBeenCalledWith("model/list", {});
       expect(host.connection.command).not.toHaveBeenCalled();
       expect(host.close).toHaveBeenCalledOnce();

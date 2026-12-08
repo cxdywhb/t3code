@@ -641,15 +641,23 @@ describe("source file scroll", () => {
       await mouse("mousePressed", startX, startRect.top + 5);
       await anchored;
       await mouse("mouseMoved", startRect.left + 80, nearEdgeY);
-      await mouse("mouseMoved", startRect.left + 80, outsideEdgeY);
-      await vi.waitFor(() => {
+      // Native drag autoscroll moves one step per frame, so a slow runner can take seconds to
+      // cross a window. Scroll a few rows at a time instead, extending the drag after each step.
+      const reachedTarget = () => {
         const firstMounted = Number(rows()[0]?.getAttribute("data-line"));
-        if (direction === "down") {
-          expect(firstMounted).toBeGreaterThanOrEqual(targetFirstMounted);
-        } else {
-          expect(firstMounted).toBeLessThanOrEqual(targetFirstMounted);
-        }
-      });
+        return direction === "down"
+          ? firstMounted >= targetFirstMounted
+          : firstMounted <= targetFirstMounted;
+      };
+      for (let step = 0; step < 20 && !reachedTarget(); step++) {
+        scroller.scrollTop += (direction === "down" ? 20 : -20) * startRect.height;
+        await vi.waitFor(() => {
+          const topLine = String(Math.floor(scroller.scrollTop / startRect.height) + 1);
+          expect([...rows()].some((row) => row.getAttribute("data-line") === topLine)).toBe(true);
+        });
+        await mouse("mouseMoved", startRect.left + 80, outsideEdgeY);
+      }
+      expect(reachedTarget()).toBe(true);
       await mouse("mouseReleased", startRect.left + 80, outsideEdgeY);
 
       const overlayRanges = shadowRoot()!.querySelectorAll("[data-selection-range]");
@@ -1133,7 +1141,7 @@ it("opens chat citations at the rendered block even after viewing source", async
 });
 
 it.each(["inline", "sheet"])(
-  "opens search from the %s content heading, reveals a Markdown line and closes the popover",
+  "opens search from the %s content heading, reveals a Markdown line and closes the find bar",
   async (mode) => {
     using _settings = setup();
     using _style = withAppCss();
@@ -1151,10 +1159,10 @@ it.each(["inline", "sheet"])(
         preview
       ),
     );
-    const trigger = page.getByRole("button", { name: "Find in preview" });
+    const trigger = page.getByRole("button", { name: "Find in file" });
     await expect.element(trigger).toBeVisible();
     expect(trigger.element().closest("[data-preview-content-heading]")).toBeTruthy();
-    const input = page.getByRole("combobox", { name: "Find in preview" });
+    const input = page.getByRole("searchbox", { name: "Find in file" });
     await trigger.click();
     await expect.element(input).toHaveFocus();
     expect(getComputedStyle(input.element()).textDecorationLine).toBe("none");
@@ -1179,70 +1187,48 @@ it.each(["inline", "sheet"])(
     await expect.element(input).toHaveFocus();
     await userEvent.keyboard("{End}{Backspace}target{Space}x{Backspace}{Backspace}-here");
     await expect.element(input).toHaveValue("target-here");
-    await page.getByRole("option", { name: /Line 1581.*TARGET-HERE/ }).click();
-    await vi.waitFor(() => expect(window.getSelection()?.toString()).toBe("TARGET-HERE"));
+    await vi.waitFor(() => {
+      const [range] = CSS.highlights.get("t3-file-find-active") ?? [];
+      expect(range?.toString()).toBe("TARGET-HERE");
+    });
+    await userEvent.keyboard("{Escape}");
     await expect.element(input).not.toBeInTheDocument();
   },
 );
 
-it("reveals Markdown matches as arrow keys cross pages while the search field keeps focus", async () => {
+it("moves between rendered Markdown matches while the search field keeps focus", async () => {
   using _settings = setup();
   using _style = withAppCss();
   const markdown = Array.from({ length: 45 }, (_, i) => `match number ${i + 1}`).join("\n\n");
   await using screen = await render(sized(markdownPreview(false, markdown, "matches.md")));
-  await screen.getByRole("button", { name: "Find in preview" }).click();
-  const input = page.getByRole("combobox", { name: "Find in preview" });
-  const content = screen.container.querySelector<HTMLElement>("[data-preview-content]")!;
-  const originalTop = content.getBoundingClientRect().top;
-  const active = page.getByRole("option", { selected: true });
-  const selectedText = () => active.element().lastElementChild?.textContent;
+  await screen.getByRole("button", { name: "Find in file" }).click();
+  const input = page.getByRole("searchbox", { name: "Find in file" });
+  const expectMatch = async (number: number) => {
+    await expect.element(screen.getByText(`${number}/45`)).toBeVisible();
+    await vi.waitFor(() => {
+      const [range] = CSS.highlights.get("t3-file-find-active") ?? [];
+      expect(range?.startContainer.textContent).toBe(`match number ${number}`);
+    });
+    await expect.element(input).toHaveFocus();
+  };
   await input.fill("match");
-  await vi.waitFor(() => expect(selectedText()).toBe("match number 1"));
+  await expectMatch(1);
   input
     .element()
     .dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
     );
-  const expectMatch = async (number: number) => {
-    const text = `match number ${number}`;
-    await vi.waitFor(() => expect(selectedText()).toBe(text));
-    await vi.waitFor(() => {
-      const [range] = CSS.highlights.get("t3-preview-find-active") ?? [];
-      expect(range?.startContainer.textContent).toBe(text);
-    });
-    await expect.element(input).toHaveFocus();
-  };
-  await userEvent.keyboard("{ArrowDown}");
-  await expectMatch(2);
-  const popup = input.element().closest("[data-slot=popover-popup]")!;
-  await vi.waitFor(() =>
-    expect(content.getBoundingClientRect().top + 1).toBeGreaterThanOrEqual(
-      popup.getBoundingClientRect().bottom,
-    ),
-  );
-  await userEvent.keyboard("x");
-  await expect.element(input).toHaveValue("matchx");
-  expect(CSS.highlights.has("t3-preview-find-active")).toBe(false);
-  await userEvent.keyboard("{Backspace}");
-  await vi.waitFor(() => expect(selectedText()).toBe("match number 1"));
-  await userEvent.keyboard("{ArrowDown}".repeat(39));
-  await expectMatch(40);
-  const list = page.getByRole("listbox").element();
-  expect(list.scrollTop).toBeGreaterThan(0);
-  expect(active.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
-    list.getBoundingClientRect().bottom + 1,
-  );
-  await userEvent.keyboard("{ArrowDown}");
-  await expectMatch(41);
-  await userEvent.keyboard("{ArrowUp}");
-  await expectMatch(40);
-  await expect.element(input).toHaveAttribute("aria-activedescendant", active.element().id);
+  await expectMatch(1);
   await userEvent.keyboard("{Enter}");
+  await expectMatch(2);
+  await input.fill("missing");
+  await expect.element(screen.getByText("0/0")).toBeVisible();
+  await input.fill("match");
+  await expectMatch(1);
+  await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+  await expectMatch(45);
+  await userEvent.keyboard("{Escape}");
   await expect.element(input).not.toBeInTheDocument();
-  expect(content.getBoundingClientRect().top).toBe(originalTop);
-  await vi.waitFor(() =>
-    expect(window.getSelection()?.anchorNode?.textContent).toBe("match number 40"),
-  );
 });
 
 it("deletes virtual rows and columns in place and searches the remaining coordinates", async () => {

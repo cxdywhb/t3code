@@ -819,6 +819,7 @@ function ScaledRows(
     <div
       ref={ref}
       tabIndex={0}
+      aria-keyshortcuts="Space Shift+Space"
       data-preview-row-scroll=""
       className={`file-preview-scroll min-h-0 flex-1 ${props.source ? "overflow-auto" : "overflow-x-hidden overflow-y-auto"}`}
       onKeyDown={(event) => {

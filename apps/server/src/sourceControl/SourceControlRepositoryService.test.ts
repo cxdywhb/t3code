@@ -71,7 +71,7 @@ function layer(input: {
   const layerService = SourceControlRepositoryService.layer.pipe(
     Layer.provide(
       Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
-        resolveLink: () => undefined,
+        resolveLink: () => Effect.undefined,
         get: () => Effect.succeed(resolvedProvider),
         getCloneHttpAuth: ({ host }) =>
           resolvedProvider.getCloneHttpAuth

@@ -35,7 +35,6 @@ import { m, type MessageResolver } from "~/i18n/messages";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
-import { MarkdownPreviewSearch, FILE_SEARCH, revealMarkdownMatch } from "./MarkdownPreviewSearch";
 import ChatMarkdown from "~/components/ChatMarkdown";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { Button } from "~/components/ui/button";
@@ -63,6 +62,7 @@ import {
   FileSurfaceNotice,
   selectRenderedContentOnSelectAll,
 } from "./fileSurfaceChrome";
+import { RenderedMarkdownFind } from "./RenderedMarkdownFind";
 
 const LargeTextViewer = lazy(() => import("./LargeTextViewer"));
 
@@ -367,9 +367,6 @@ export function AttachmentFilePreview(props: {
 
   const headerSlots = usePreviewHeaderSlots();
   const { setStatus, setActions } = headerSlots;
-  const markdownBody = useRef<HTMLDivElement>(null);
-  const markdownText =
-    kind === "markdown" && rendered && content ? maskMarkdownFrontmatter(content.text) : "";
   const body = failure ? (
     <FileSurfaceFailure
       message={failure}
@@ -407,30 +404,17 @@ export function AttachmentFilePreview(props: {
         <MermaidFilePreview text={content.text} />
       </Suspense>
     ) : kind === "markdown" && rendered ? (
-      <>
-        <MarkdownPreviewSearch
-          chunks={[{ text: markdownText }]}
-          reveal={(hit, query, highlight) =>
-            revealMarkdownMatch(
-              markdownBody.current,
-              hit.position ?? 0,
-              query,
-              markdownText,
-              highlight,
-            )
-          }
-        />
+      <RenderedMarkdownFind fileKey={url} content={content.text} rowCount={1}>
         <ScrollArea className="min-h-0 flex-1" onKeyDown={selectRenderedContentOnSelectAll}>
-          <div ref={markdownBody}>
+          <div data-markdown-find-row={0}>
             <ChatMarkdown
-              extensions={FILE_SEARCH}
-              text={markdownText}
+              text={maskMarkdownFrontmatter(content.text)}
               cwd={undefined}
               className="mx-auto max-w-4xl px-6 py-5"
             />
           </div>
         </ScrollArea>
-      </>
+      </RenderedMarkdownFind>
     ) : (
       <ReadOnlySourcePreview name={props.name} text={content.text} wordWrap={wordWrap} />
     )
