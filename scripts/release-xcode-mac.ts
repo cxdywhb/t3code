@@ -234,9 +234,9 @@ async function main() {
     const branch = output("git", [
       "ls-remote",
       `https://github.com/${repository}.git`,
-      "refs/heads/cxdy-dev",
+      "refs/heads/xcode-dev",
     ]);
-    if (branch.split(/\s/u)[0] !== commit) throw new Error("请先将本次提交推送至 cxdy-dev");
+    if (branch.split(/\s/u)[0] !== commit) throw new Error("请先将本次提交推送至 xcode-dev");
     const latest = output("gh", [
       "api",
       `repos/${repository}/releases/latest`,

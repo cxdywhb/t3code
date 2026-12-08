@@ -2,7 +2,7 @@
 
 ## X Code macOS 稳定版
 
-在 Apple Silicon Mac 上从已推送到 `cxdy-dev` 的提交发布。先设置 `XCODE_RELEASE_TEAM_ID` 为项目获授权的 Apple Team ID，并通过 `CSC_NAME` 选择本机 Developer ID Application 证书，或通过 `CSC_LINK` 和 `CSC_KEY_PASSWORD` 提供证书。将 `APPLE_API_KEY` 指向本机的公证密钥文件，并设置 `APPLE_API_KEY_ID` 和 `APPLE_API_ISSUER`。同一更新通道持续使用同一 Apple 团队的签名。
+在 Apple Silicon Mac 上从已推送到 `xcode-dev` 的提交发布。先设置 `XCODE_RELEASE_TEAM_ID` 为项目获授权的 Apple Team ID，并通过 `CSC_NAME` 选择本机 Developer ID Application 证书，或通过 `CSC_LINK` 和 `CSC_KEY_PASSWORD` 提供证书。将 `APPLE_API_KEY` 指向本机的公证密钥文件，并设置 `APPLE_API_KEY_ID` 和 `APPLE_API_ISSUER`。同一更新通道持续使用同一 Apple 团队的签名。
 
 ```sh
 vp exec node scripts/release-xcode-mac.ts 0.1.25 --publish --notes /path/to/release-notes.md

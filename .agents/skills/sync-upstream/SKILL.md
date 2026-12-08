@@ -1,6 +1,6 @@
 ---
 name: sync-upstream
-description: 当用户要求在本项目“更新上游代码”或“同步上游代码”时执行。将 pingdotgg/t3code 的 main 快进同步到 cxdywhb/t3code 的 main，再合入 cxdy-dev；有冲突先汇报并等待确认，随后自行解决、自测、推送并打包。
+description: 当用户要求在本项目“更新上游代码”或“同步上游代码”时执行。将 pingdotgg/t3code 的 main 快进同步到 cxdywhb/t3code 的 main，再合入 xcode-dev；有冲突先汇报并等待确认，随后自行解决、自测、推送并打包。
 ---
 
 # 更新上游代码
@@ -9,32 +9,32 @@ description: 当用户要求在本项目“更新上游代码”或“同步上�
 
 ## 1. 快进同步 main
 
-- 用 `git worktree list --porcelain` 定位实际检出分支的工作树。核对 `upstream` 指向 `pingdotgg/t3code`，`origin` 的获取和推送地址均指向 `cxdywhb/t3code`。执行 `git fetch upstream main && git fetch origin main cxdy-dev`，记录本地和 origin 上 main、cxdy-dev 的 SHA，以及 upstream/main 的目标 SHA。
+- 用 `git worktree list --porcelain` 定位实际检出分支的工作树。核对 `upstream` 指向 `pingdotgg/t3code`，`origin` 的获取和推送地址均指向 `cxdywhb/t3code`。执行 `git fetch upstream main && git fetch origin main xcode-dev`，记录本地和 origin 上 main、xcode-dev 的 SHA，以及 upstream/main 的目标 SHA。
 - 用 `git merge-base --is-ancestor` 分别确认本地 `main` 和 `origin/main` 都能快进到 `upstream/main`。有独有提交时停在这一步，列出双方独有提交数，保留分支历史。
 - 在检出 `main` 的干净、空闲工作树里执行 `git merge --ff-only upstream/main`。若无人检出 `main`，用 `git update-ref refs/heads/main <上游SHA> <原main的SHA>`。若目标工作树有未提交改动、正在进行 Git 操作或有人开发，先报告占用。其他分支上独立的 worktree 可继续使用。
 - 本地与上游一致后，按需执行 `git push origin main:main`，核实远端 SHA。一旦普通推送因远端前进被拒绝，重新获取并判定祖先关系，禁止强推或硬重置。
 
-## 2. 预演 main 合入 cxdy-dev，确认冲突取舍
+## 2. 预演 main 合入 xcode-dev，确认冲突取舍
 
-- 在干净、空闲的 `cxdy-dev` 工作树操作。无人检出时，可在仓库旁新建检出该分支的临时 worktree。优先保留用户原分支和现场。若本地落后，先快进到 `origin/cxdy-dev`；若双方分叉，报告各自独有提交并暂停。记录合入前的开发分支 SHA。
-- 对本次固定的两个 SHA 运行 `git merge-tree --write-tree --name-only <开发分支SHA> <main的SHA>`。退出码 0 表示可自动合并，1 表示有冲突，其他错误先排查。若 `main` 已被开发分支包含，跳过合并提交，直接核对推送与打包状态。此时若本地有待推送提交，以 origin/cxdy-dev 为基线运行 check:changed 后再推送。
+- 在干净、空闲的 `xcode-dev` 工作树操作。无人检出时，可在仓库旁新建检出该分支的临时 worktree。优先保留用户原分支和现场。若本地落后，先快进到 `origin/xcode-dev`；若双方分叉，报告各自独有提交并暂停。记录合入前的开发分支 SHA。
+- 对本次固定的两个 SHA 运行 `git merge-tree --write-tree --name-only <开发分支SHA> <main的SHA>`。退出码 0 表示可自动合并，1 表示有冲突，其他错误先排查。若 `main` 已被开发分支包含，跳过合并提交，直接核对推送与打包状态。此时若本地有待推送提交，以 origin/xcode-dev 为基线运行 check:changed 后再推送。
 - **有冲突时，先汇报，再等用户确认。** 列全冲突文件，按功能归组，分别说明本项目行为、上游改动、推荐如何兼容，以及用户能看到的变化。区分翻译或导入等机械冲突，与交互、数据迁移、凭据、协议等需要取舍的行为冲突。此时只做预演，保持工作树可用。
 - 收到对本次范围的确认后，自主处理全部已确认项。重新核对分支头；若移动，重新预演，只对新增或改变的行为取舍再确认。无冲突则直接继续。
 
 ## 3. 合并、自测、推送开发主干
 
-- 在 `cxdy-dev` 执行 `git merge --no-ff --no-commit <已确认的main SHA>`。逐项结合共同祖先和双方改动解决冲突，保留本项目定制并吸收上游修复。同步修改依赖这些行为的调用方、测试和翻译。迁移编号冲突要覆盖已有数据库的升级路径。避免整文件统一选取一侧。
+- 在 `xcode-dev` 执行 `git merge --no-ff --no-commit <已确认的main SHA>`。逐项结合共同祖先和双方改动解决冲突，保留本项目定制并吸收上游修复。同步修改依赖这些行为的调用方、测试和翻译。迁移编号冲突要覆盖已有数据库的升级路径。避免整文件统一选取一侧。
 - 暂存解决结果，确认 `git ls-files -u` 为空，运行 `git diff --cached --check` 和 `vp run check:changed <合入前的开发分支SHA>`。涉及翻译时加跑 `vp run i18n:check`；对有行为冲突的模块运行对应测试和类型检查，界面变更按项目约定走真实客户端。失败先定位、修复并复测。若出现超出已确认范围的行为取舍，汇报具体影响。
-- 验证通过后提交，提交信息使用 `merge(main): 合并上游 <短SHA> 到 cxdy-dev`。按需执行 `git push origin cxdy-dev:cxdy-dev`，核实远端正好指向已验证的提交且包含目标 `main`。若远端已前进，重新整合、验证后再推。后续构建固定使用这个已推送的完整 SHA。
+- 验证通过后提交，提交信息使用 `merge(main): 合并上游 <短SHA> 到 xcode-dev`。按需执行 `git push origin xcode-dev:xcode-dev`，核实远端正好指向已验证的提交且包含目标 `main`。若远端已前进，重新整合、验证后再推。后续构建固定使用这个已推送的完整 SHA。
 
 ## 4. 打包并交付
 
 - 读取当前提交的 [X Code 发布工作流](../../../.github/workflows/xcode-release.yml) 和[发布手册](../../../docs/operations/03_release.md)。默认打包 macOS arm64、Windows x64 和 Android arm64。普通“更新上游代码”只生成构建产物；用户明确要求发版时，才执行公开发布流程，使用简版中文说明。
 - 优先使用用户指定版本。未指定时，从本 fork 最近的稳定版选择下一个未占用的补丁版本。派发前按仓库、工作流、目标 SHA、版本、平台和发布模式核对现有运行及产物；相同任务已排队或运行就接着跟进，已完成且成品可用就复用。恢复中断的任务时沿用原版本。
-- 向 `cxdywhb/t3code` 派发 `xcode-release.yml`，工作流分支选 `cxdy-dev`，输入 `ref` 传已验证 SHA。示例中的变量先替换为本次值：
+- 向 `cxdywhb/t3code` 派发 `xcode-release.yml`，工作流分支选 `xcode-dev`，输入 `ref` 传已验证 SHA。示例中的变量先替换为本次值：
 
   ```sh
-  gh workflow run xcode-release.yml -R cxdywhb/t3code --ref cxdy-dev \
+  gh workflow run xcode-release.yml -R cxdywhb/t3code --ref xcode-dev \
     -f ref="$build_sha" -f version="$version" \
     -f build_mac=true -f build_windows=true -f build_android=true \
     -f android_variant=production -f publish_release=false
