@@ -75,6 +75,10 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 - **Test data:** Always copy in (never symlink) and refresh `statev2.sqlite`, not `state.sqlite`. Bring `secrets` / `settings.json` only if the flow under test needs them.
 - **Extra checkouts:** Put `git worktree add` next to this worktree, not in `/tmp`, and remove it when done.
 
+## 同步上游代码
+
+用户要求「更新上游代码」或「同步上游代码」时，执行项目 Skill [sync-upstream](.agents/skills/sync-upstream/SKILL.md)。如果用户只要求查看差异或冲突清单，按只读请求处理。
+
 ## Verifying
 
 - Before you push, run `vp run check:changed`. **Do not run repo-wide checks** (`vp check`, `vp run -r test`, `vp run -r typecheck`) unless asked—CI owns the full suite.
