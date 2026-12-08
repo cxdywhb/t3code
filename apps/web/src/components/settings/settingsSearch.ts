@@ -516,6 +516,14 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/appearance",
   },
   {
+    id: "project-collections",
+    title: msg("Project collections"),
+    to: "/settings/general",
+    searchTerms: [
+      msg("folders groups nested tree collections organize projects subprojects sidebar"),
+    ],
+  },
+  {
     id: "project-grouping",
     title: msg("Project grouping"),
     to: "/settings/general",

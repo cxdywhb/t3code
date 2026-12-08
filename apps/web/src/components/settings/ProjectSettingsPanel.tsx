@@ -11,7 +11,13 @@ import { InfoIcon, Trash2Icon } from "lucide-react";
 import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
 import { T, useGT, useMessages, plural, part } from "gt-react";
 
+import {
+  assignProjectToCollection,
+  findCollectionForProject,
+  normalizeProjectCollections,
+} from "@t3tools/client-runtime/state/project-collections";
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
+import { ProjectCollectionDialog } from "../sidebar/ProjectCollectionDialog";
 import { derivePhysicalProjectKey } from "@t3tools/client-runtime/state/project-grouping";
 import {
   PROJECT_GROUPING_MODE_LABELS,
@@ -66,6 +72,79 @@ function isGroupingSelection(value: unknown): value is SidebarProjectGroupingMod
     value === "repository" ||
     value === "repository_path" ||
     value === "separate"
+  );
+}
+
+const NO_COLLECTION_VALUE = "__none__";
+
+function ProjectCollectionAssignmentRow({ projectKey }: { readonly projectKey: string }) {
+  const gt = useGT();
+  const rawCollections = useClientSettings((settings) => settings.sidebarProjectCollections);
+  const collections = normalizeProjectCollections(rawCollections);
+  const currentCollection = findCollectionForProject(collections, projectKey);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createSession, setCreateSession] = useState(0);
+
+  return (
+    <>
+      <SettingsRow
+        title={gt`Collection`}
+        description={gt`Organize this project into a sidebar collection without moving its files or threads.`}
+        control={
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            <div className="min-w-0 flex-1 sm:w-48 sm:flex-none">
+              <Select
+                value={currentCollection?.id ?? NO_COLLECTION_VALUE}
+                onValueChange={(value) => {
+                  if (typeof value !== "string") return;
+                  const targetId = value === NO_COLLECTION_VALUE ? null : value;
+                  void persistClientSettingsUpdate((current) => ({
+                    ...current,
+                    sidebarProjectCollections: assignProjectToCollection(
+                      current.sidebarProjectCollections,
+                      projectKey,
+                      targetId,
+                    ),
+                  }));
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Project collection`}>
+                  <SelectValue>{currentCollection ? currentCollection.name : gt`None`}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem hideIndicator value={NO_COLLECTION_VALUE}>
+                    <T>None</T>
+                  </SelectItem>
+                  {collections.map((collection) => (
+                    <SelectItem hideIndicator key={collection.id} value={collection.id}>
+                      {collection.name}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setCreateSession((current) => current + 1);
+                setCreateOpen(true);
+              }}
+            >
+              <T>New</T>
+            </Button>
+          </div>
+        }
+      />
+      <ProjectCollectionDialog
+        open={createOpen}
+        mode="create"
+        initialProjectKeys={[projectKey]}
+        session={createSession}
+        onOpenChange={setCreateOpen}
+      />
+    </>
   );
 }
 
@@ -556,6 +635,9 @@ function ProjectDetail({
               </div>
             }
           />
+          {!group.isScratch ? (
+            <ProjectCollectionAssignmentRow projectKey={group.projectKey} />
+          ) : null}
           {canOrganize ? (
             <>
               <SettingsRow

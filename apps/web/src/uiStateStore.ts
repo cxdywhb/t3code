@@ -3,6 +3,10 @@ import { PullRequestMergeMethod } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
 import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
+import {
+  isProjectCollectionScopeKey,
+  projectCollectionExpansionKey,
+} from "@t3tools/client-runtime/state/project-collections";
 
 export const PERSISTED_STATE_KEY = "t3code:ui-state:v1";
 const LEGACY_PERSISTED_STATE_KEYS = [
@@ -185,10 +189,12 @@ export function persistState(state: UiState): void {
         threadLastVisitedAtById: state.threadLastVisitedAtById,
         defaultAdvertisedEndpointKey: state.defaultAdvertisedEndpointKey,
         sidebarProjectScopeKeys: state.sidebarProjectScopeKeys,
-        // Older clients read only this field.
+        // Older clients read only this field and cannot resolve collection scope keys.
         sidebarProjectScopeKey:
-          state.sidebarProjectScopeKeys.length === 1
-            ? (state.sidebarProjectScopeKeys[0] ?? null)
+          state.sidebarProjectScopeKeys.length === 1 &&
+          state.sidebarProjectScopeKeys[0] !== undefined &&
+          !isProjectCollectionScopeKey(state.sidebarProjectScopeKeys[0])
+            ? state.sidebarProjectScopeKeys[0]
             : null,
         pullRequestMergeMethod: state.pullRequestMergeMethod,
       } satisfies PersistedUiState),
@@ -281,6 +287,13 @@ function setPullRequestMergeMethod(state: UiState, method: PullRequestMergeMetho
   return state.pullRequestMergeMethod === method
     ? state
     : { ...state, pullRequestMergeMethod: method };
+}
+
+export function resolveCollectionExpanded(
+  projectExpandedById: Readonly<Record<string, boolean>>,
+  collectionId: string,
+): boolean {
+  return projectExpandedById[projectCollectionExpansionKey(collectionId)] ?? true;
 }
 
 export function resolveProjectExpanded(

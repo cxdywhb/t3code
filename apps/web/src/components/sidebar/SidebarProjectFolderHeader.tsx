@@ -43,6 +43,8 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   group: SidebarProjectSnapshot;
   collapsed: boolean;
   showEmptyState: boolean;
+  emptyStateKind?: "no-threads" | "no-active-threads" | undefined;
+  collectionRowId?: string | undefined;
   hiddenThreads: readonly EnvironmentThreadShell[];
   onToggle: (group: SidebarProjectSnapshot) => void;
   onNewThread: (group: SidebarProjectSnapshot) => void;
@@ -54,7 +56,8 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { group, collapsed, hiddenThreads } = props;
+  const { group, collapsed, hiddenThreads, collectionRowId } = props;
+  const nested = collectionRowId !== undefined;
   const rowId = sidebarFolderRowId(group.projectKey);
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const hasHiddenThreads = hiddenThreads.length > 0;
@@ -75,11 +78,22 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   return (
     <li
       data-testid="sidebar-project-folder"
-      className="group/project-folder relative mt-2 list-none first:mt-0"
+      data-nested-in-collection={nested ? "true" : undefined}
+      className={cn(
+        "group/project-folder relative list-none",
+        nested ? "mt-0.5" : "mt-2 first:mt-0",
+      )}
     >
+      {nested ? (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute -top-0.75 bottom-0 start-4.5 w-px bg-sidebar-border/65"
+        />
+      ) : null}
       <button
         type="button"
         data-sidebar-row={rowId}
+        data-sidebar-parent={collectionRowId}
         aria-expanded={!collapsed}
         onClick={() => props.onToggle(group)}
         onContextMenu={(event) => {
@@ -90,14 +104,24 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
             contextMenuSourceOf(event),
           );
         }}
-        className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className={cn(
+          "flex w-full cursor-pointer items-center rounded-(--control-radius) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          nested
+            ? "h-7.5 gap-2 ps-7 pe-(--sidebar-row-content-inset)"
+            : "h-8 gap-2.5 px-(--sidebar-row-content-inset)",
+        )}
       >
         <ProjectFavicon
           project={group}
           fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
-          className="size-4 shrink-0"
+          className={cn("shrink-0", nested ? "size-3.5" : "size-4")}
         />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90">
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-sm font-medium",
+            nested ? "text-sidebar-foreground/85" : "text-sidebar-foreground/90",
+          )}
+        >
           {group.displayName}
         </span>
         {dot ? (
@@ -110,7 +134,9 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           className={cn(
             "flex min-w-0 shrink-0 justify-end group-hover/project-folder:min-w-4 group-has-[[data-sidebar-action-for]:focus]/project-folder:min-w-4 pointer-coarse:min-w-4",
             !hasCount &&
-              "-ml-2.5 group-hover/project-folder:ml-0 group-has-[[data-sidebar-action-for]:focus]/project-folder:ml-0 pointer-coarse:ml-0",
+              (nested
+                ? "-ml-2 group-hover/project-folder:ml-0 group-has-[[data-sidebar-action-for]:focus]/project-folder:ml-0 pointer-coarse:ml-0"
+                : "-ml-2.5 group-hover/project-folder:ml-0 group-has-[[data-sidebar-action-for]:focus]/project-folder:ml-0 pointer-coarse:ml-0"),
           )}
         >
           {hasCount ? (
@@ -128,7 +154,12 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         />
       </button>
       {/* Sits over the count, which hides on hover or focus, and left of the chevron. */}
-      <span className="absolute top-0 right-6 flex h-8 items-center opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100">
+      <span
+        className={cn(
+          "absolute top-0 right-6 flex items-center opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100",
+          nested ? "h-7.5" : "h-8",
+        )}
+      >
         <SharedTooltipTrigger
           render={
             <Button
@@ -151,8 +182,17 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         </SharedTooltipTrigger>
       </span>
       {props.showEmptyState ? (
-        <p className="py-1 ps-9 pe-(--sidebar-row-content-inset) text-sm text-sidebar-muted-foreground">
-          <T>No threads yet</T>
+        <p
+          className={cn(
+            "py-1 pe-(--sidebar-row-content-inset) text-sidebar-muted-foreground",
+            nested ? "ps-12.5 text-xs" : "ps-9 text-sm",
+          )}
+        >
+          {props.emptyStateKind === "no-active-threads" ? (
+            <T>No active threads</T>
+          ) : (
+            <T>No threads yet</T>
+          )}
         </p>
       ) : null}
     </li>

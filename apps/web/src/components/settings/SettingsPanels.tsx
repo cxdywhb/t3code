@@ -82,6 +82,9 @@ import {
 } from "../../modelSelection";
 import { useTextGenerationTargets } from "../../textGenerators";
 import { ensureLocalApi, readLocalApi } from "../../localApi";
+import { normalizeProjectCollections } from "@t3tools/client-runtime/state/project-collections";
+import { useClientSettings } from "../../hooks/useSettings";
+import { ManageProjectCollectionsDialog } from "../sidebar/ProjectCollectionDialog";
 import { isDefaultSidebarRowLayout, resolveSidebarRowLayout } from "../sidebar/sidebarRowLayout";
 import {
   isDefaultThreadDetailsOrder,
@@ -864,6 +867,50 @@ function AutoSettleDaysInput({
   );
 }
 
+function ProjectCollectionsSettingsRow() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const rawCollections = useClientSettings((settings) => settings.sidebarProjectCollections);
+  const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
+  const collections = normalizeProjectCollections(rawCollections);
+  const [manageOpen, setManageOpen] = useState(false);
+
+  const description =
+    collections.length === 0
+      ? gt`Group related projects under collapsible folders in Project folders mode or quick filters in Inbox mode.`
+      : boringSidebarEnabled
+        ? gt`${plural(
+            { count: collections.length },
+            {
+              one: part`${{ count: collections.length }} collection · Shown as collapsible folders in Project folders mode.`,
+              other: part`${{ count: collections.length }} collections · Shown as collapsible folders in Project folders mode.`,
+            },
+          )}`
+        : gt`${plural(
+            { count: collections.length },
+            {
+              one: part`${{ count: collections.length }} collection · Available as quick filters in Inbox mode.`,
+              other: part`${{ count: collections.length }} collections · Available as quick filters in Inbox mode.`,
+            },
+          )}`;
+
+  return (
+    <>
+      <SettingsRow
+        {...setting("project-collections")}
+        devicePreference
+        description={description}
+        control={
+          <Button type="button" variant="outline" size="sm" onClick={() => setManageOpen(true)}>
+            <T>Manage</T>
+          </Button>
+        }
+      />
+      <ManageProjectCollectionsDialog open={manageOpen} onOpenChange={setManageOpen} />
+    </>
+  );
+}
+
 export function GeneralSettingsPanel() {
   const gt = useGT();
   const m = useMessages();
@@ -901,6 +948,7 @@ export function GeneralSettingsPanel() {
 
       <SettingsSection id="sidebar" title={gt`Sidebar`}>
         <SidebarNavigationSettings />
+        <ProjectCollectionsSettingsRow />
         <SettingsRow
           {...setting("project-grouping")}
           description={<T>Combine matching repositories across environments.</T>}

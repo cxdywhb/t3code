@@ -123,7 +123,13 @@ import {
   copyPromptLink,
   promptLinkRepositoryOf,
 } from "./promptLinks/copyPromptLink";
+import {
+  normalizeProjectCollections,
+  projectCollectionScopeKey,
+} from "@t3tools/client-runtime/state/project-collections";
 import { useClientSettings } from "../hooks/useSettings";
+import { projectIconColorClassName } from "../projectIconColors";
+import { useUiStateStore } from "../uiStateStore";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -518,6 +524,8 @@ function OpenCommandPaletteDialog(props: {
     setHighlightedItemValue(null);
   }
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
+  const rawProjectCollections = useClientSettings((settings) => settings.sidebarProjectCollections);
+  const projectCollections = normalizeProjectCollections(rawProjectCollections);
   const moveWorkspace = useAtomCommand(projectEnvironment.moveThreadWorkspace, {
     reportFailure: false,
   });
@@ -1830,6 +1838,55 @@ function OpenCommandPaletteDialog(props: {
     },
   };
   actionItems.push(addProjectAction);
+
+  actionItems.push({
+    kind: "action",
+    value: "action:manage-project-collections",
+    searchTerms: [
+      "project collections",
+      "collections",
+      "project folders",
+      "group projects",
+      "sidebar folders",
+      "nested projects",
+    ],
+    title: gt`Manage project collections`,
+    description: gt`Group projects into sidebar collections and switch display mode`,
+    icon: <FolderIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await navigate({ to: "/settings/general", hash: "project-collections" });
+    },
+  });
+
+  for (const collection of projectCollections) {
+    actionItems.push({
+      kind: "action",
+      value: `action:collection-scope:${collection.id}`,
+      searchTerms: [
+        "collection",
+        "filter",
+        "projects",
+        "sidebar",
+        gt`Project collections`,
+        collection.name.toLowerCase(),
+      ],
+      title: gt`Filter sidebar: ${{ collection: collection.name }}`,
+      description: gt`Show only projects in this collection`,
+      icon: (
+        <FolderIcon
+          className={cn(
+            ITEM_ICON_CLASS,
+            collection.color ? projectIconColorClassName(collection.color) : undefined,
+          )}
+        />
+      ),
+      run: async () => {
+        useUiStateStore
+          .getState()
+          .setSidebarProjectScopeKeys([projectCollectionScopeKey(collection.id)]);
+      },
+    });
+  }
 
   if (wslAddProjectEnvironmentOption) {
     actionItems.push({

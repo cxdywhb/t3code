@@ -1,0 +1,778 @@
+import {
+  createProjectCollection,
+  deleteProjectCollection,
+  findCollectionForProject,
+  moveProjectCollection,
+  normalizeProjectCollections,
+  removeCollectionScopeKeys,
+  updateProjectCollection,
+} from "@t3tools/client-runtime/state/project-collections";
+import {
+  groupIconFallbacks,
+  pickableProjectGroups,
+} from "@t3tools/client-runtime/state/project-grouping";
+import {
+  MAX_SIDEBAR_PROJECT_COLLECTION_NAME_LENGTH,
+  MAX_SIDEBAR_PROJECT_COLLECTIONS,
+  type ProjectIconColor,
+  type SidebarProjectCollection,
+} from "@t3tools/contracts";
+import { part, plural, T, useGT, useMessages, Var } from "gt-react";
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  FolderIcon,
+  FolderPlusIcon,
+  PencilIcon,
+  PlusIcon,
+  Trash2Icon,
+} from "lucide-react";
+import { useId, useState } from "react";
+
+import { cn, randomUUID } from "~/lib/utils";
+import {
+  persistClientSettingsPatch,
+  persistClientSettingsUpdate,
+  useClientSettings,
+} from "../../hooks/useSettings";
+import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
+import { PROJECT_ICON_COLORS, projectIconColorClassName } from "../../projectIconColors";
+import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
+import { useUiStateStore } from "../../uiStateStore";
+import { ProjectFavicon } from "../ProjectFavicon";
+import { Button } from "../ui/button";
+import { CheckboxMark } from "../ui/checkbox";
+import {
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog";
+import { Input } from "../ui/input";
+import { Label } from "../ui/label";
+import { ScrollArea } from "../ui/scroll-area";
+import { Switch } from "../ui/switch";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { toastManager } from "../ui/toast";
+
+export function deleteProjectCollectionAndClearScope(collectionId: string) {
+  const uiState = useUiStateStore.getState();
+  const nextScopeKeys = removeCollectionScopeKeys(uiState.sidebarProjectScopeKeys, collectionId);
+  if (nextScopeKeys.length !== uiState.sidebarProjectScopeKeys.length) {
+    uiState.setSidebarProjectScopeKeys(nextScopeKeys);
+  }
+  return persistClientSettingsUpdate((current) => ({
+    ...current,
+    sidebarProjectCollections: deleteProjectCollection(
+      current.sidebarProjectCollections,
+      collectionId,
+    ),
+  }));
+}
+
+function ProjectCollectionForm({
+  mode,
+  collection,
+  initialProjectKeys,
+  onClose,
+  onSaved,
+  onDeleted,
+}: {
+  readonly mode: "create" | "edit";
+  readonly collection: SidebarProjectCollection | null;
+  readonly initialProjectKeys: readonly string[];
+  readonly onClose: () => void;
+  readonly onSaved?: ((saved: SidebarProjectCollection) => void) | undefined;
+  readonly onDeleted?: ((collectionId: string) => void) | undefined;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const nameId = useId();
+  const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
+  const rawCollections = useClientSettings((settings) => settings.sidebarProjectCollections);
+  const collections = normalizeProjectCollections(rawCollections);
+  const allGroups = useSidebarProjectGroups();
+  const pickableProjects = pickableProjectGroups(allGroups).filter((group) => !group.isScratch);
+  const pickableKeySet = new Set(pickableProjects.map((group) => group.projectKey));
+
+  const [name, setName] = useState(collection?.name ?? "");
+  const [color, setColor] = useState<ProjectIconColor | null>(collection?.color ?? null);
+  const [selectedKeys, setSelectedKeys] = useState<readonly string[]>(() =>
+    collection ? [...collection.projectKeys] : [...initialProjectKeys],
+  );
+  const [query, setQuery] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const selectedKeySet = new Set(selectedKeys);
+  const visibleSelectedCount = pickableProjects.filter((group) =>
+    selectedKeySet.has(group.projectKey),
+  ).length;
+  // Keep keys for projects on offline environments or archived projects intact on edit.
+  const hiddenPreservedKeys = selectedKeys.filter((key) => !pickableKeySet.has(key));
+  const normalizedQuery = query.trim().toLowerCase();
+  const filteredProjects =
+    normalizedQuery.length === 0
+      ? pickableProjects
+      : pickableProjects.filter((group) =>
+          group.displayName.toLowerCase().includes(normalizedQuery),
+        );
+
+  const trimmedName = name.trim();
+  const canSave = !saving && trimmedName.length > 0;
+  const previewColorClass = color ? projectIconColorClassName(color) : "text-muted-foreground";
+
+  const toggleProjectKey = (projectKey: string) => {
+    setSelectedKeys((current) =>
+      current.includes(projectKey)
+        ? current.filter((key) => key !== projectKey)
+        : [...current, projectKey],
+    );
+  };
+
+  const handleSubmit = async () => {
+    if (!canSave) return;
+    setSaving(true);
+    const orderedKeys = [
+      ...pickableProjects
+        .filter((group) => selectedKeySet.has(group.projectKey))
+        .map((group) => group.projectKey),
+      ...hiddenPreservedKeys,
+    ];
+    if (mode === "create") {
+      if (collections.length >= MAX_SIDEBAR_PROJECT_COLLECTIONS) {
+        setSaving(false);
+        toastManager.add({
+          type: "warning",
+          title: gt`Maximum number of project collections reached`,
+        });
+        return;
+      }
+      const nextId = randomUUID();
+      const saved = await persistClientSettingsUpdate((current) => ({
+        ...current,
+        sidebarProjectCollections: createProjectCollection(current.sidebarProjectCollections, {
+          id: nextId,
+          name: trimmedName,
+          color,
+          projectKeys: orderedKeys,
+        }),
+      }));
+      setSaving(false);
+      const created = saved.sidebarProjectCollections.find((entry) => entry.id === nextId);
+      if (created) onSaved?.(created);
+      onClose();
+      return;
+    }
+
+    if (!collection) {
+      setSaving(false);
+      onClose();
+      return;
+    }
+    const saved = await persistClientSettingsUpdate((current) => ({
+      ...current,
+      sidebarProjectCollections: updateProjectCollection(
+        current.sidebarProjectCollections,
+        collection.id,
+        {
+          name: trimmedName,
+          color,
+          projectKeys: orderedKeys,
+        },
+      ),
+    }));
+    setSaving(false);
+    const updated = saved.sidebarProjectCollections.find((entry) => entry.id === collection.id);
+    if (updated) onSaved?.(updated);
+    onClose();
+  };
+
+  const handleDelete = async () => {
+    if (!collection || saving) return;
+    setSaving(true);
+    await deleteProjectCollectionAndClearScope(collection.id);
+    setSaving(false);
+    onDeleted?.(collection.id);
+    onClose();
+  };
+
+  return (
+    <form
+      className="flex min-h-0 flex-col"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void handleSubmit();
+      }}
+    >
+      <DialogHeader>
+        <DialogTitle>
+          {mode === "create" ? <T>New project collection</T> : <T>Edit project collection</T>}
+        </DialogTitle>
+        <DialogDescription>
+          <T>Group related projects together without moving folders or threads.</T>
+        </DialogDescription>
+      </DialogHeader>
+      <DialogPanel className="flex min-h-0 flex-col">
+        <div className="flex min-h-0 flex-col gap-4">
+          <div className="grid gap-1.5">
+            <Label htmlFor={nameId}>
+              <T>Name</T>
+            </Label>
+            <div className="flex items-center gap-2">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-muted/40">
+                <FolderIcon aria-hidden className={cn("size-4", previewColorClass)} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <Input
+                  id={nameId}
+                  value={name}
+                  maxLength={MAX_SIDEBAR_PROJECT_COLLECTION_NAME_LENGTH}
+                  placeholder={gt`e.g. Frontend, Mobile, Work`}
+                  onChange={(event) => setName(event.target.value)}
+                  disabled={saving}
+                  required
+                  autoFocus
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="grid gap-2">
+            <span className="text-xs font-medium text-muted-foreground">
+              <T>Folder color</T>
+            </span>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label={gt`Folder color`}>
+              <button
+                type="button"
+                aria-label={gt`Default color`}
+                aria-pressed={color === null}
+                className={cn(
+                  "flex size-6 cursor-pointer items-center justify-center rounded-full border border-transparent outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  color === null && "border-foreground/64",
+                )}
+                onClick={() => setColor(null)}
+              >
+                <span className="size-4 rounded-full border border-border bg-muted-foreground/30" />
+              </button>
+              {PROJECT_ICON_COLORS.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-label={m(option.label)}
+                  aria-pressed={color === option.value}
+                  className={cn(
+                    "flex size-6 cursor-pointer items-center justify-center rounded-full border border-transparent outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    color === option.value && "border-foreground/64",
+                  )}
+                  onClick={() => setColor(option.value)}
+                >
+                  <span className={cn("size-4 rounded-full", option.swatchClassName)} />
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex min-h-0 flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">
+                <T>Projects</T>
+              </span>
+              <span className="text-xs tabular-nums text-muted-foreground">
+                {gt`${plural(
+                  { count: visibleSelectedCount },
+                  {
+                    one: part`${{ count: visibleSelectedCount }} selected`,
+                    other: part`${{ count: visibleSelectedCount }} selected`,
+                  },
+                )}`}
+              </span>
+            </div>
+            {pickableProjects.length > 6 ? (
+              <Input
+                type="text"
+                role="searchbox"
+                size="sm"
+                value={query}
+                aria-label={gt`Filter projects`}
+                placeholder={gt`Filter projects...`}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key !== "Escape" ||
+                    event.nativeEvent.isComposing ||
+                    event.keyCode === 229
+                  )
+                    return;
+                  if (!query && !event.repeat) return;
+                  event.stopPropagation();
+                  setQuery("");
+                }}
+              />
+            ) : null}
+            <div className="h-52 rounded-lg border border-border/70 bg-muted/20">
+              <ScrollArea scrollFade>
+                {pickableProjects.length === 0 ? (
+                  <p className="px-3 py-8 text-center text-xs text-muted-foreground">
+                    <T>Add projects to your workspace to assign them here.</T>
+                  </p>
+                ) : filteredProjects.length === 0 ? (
+                  <p className="px-3 py-8 text-center text-xs text-muted-foreground">
+                    <T>No matching projects.</T>
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-0.5 p-1">
+                    {filteredProjects.map((group) => {
+                      const checked = selectedKeySet.has(group.projectKey);
+                      const owner = findCollectionForProject(collections, group.projectKey);
+                      const inOtherCollection =
+                        owner !== null && owner.id !== collection?.id ? owner : null;
+                      return (
+                        <button
+                          key={group.projectKey}
+                          type="button"
+                          role="checkbox"
+                          aria-checked={checked}
+                          onClick={() => toggleProjectKey(group.projectKey)}
+                          className={cn(
+                            "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                            checked && "bg-accent/40",
+                          )}
+                        >
+                          <CheckboxMark checked={checked} />
+                          <ProjectFavicon
+                            project={group}
+                            fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
+                            className="size-4 shrink-0"
+                          />
+                          <span className="min-w-0 flex-1 truncate text-sm text-foreground">
+                            {group.displayName}
+                          </span>
+                          {inOtherCollection ? (
+                            <span className="max-w-32 shrink-0 truncate rounded-sm bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
+                              {gt`In ${{ collection: inOtherCollection.name }}`}
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </ScrollArea>
+            </div>
+            {hiddenPreservedKeys.length > 0 ? (
+              <p className="text-2xs text-muted-foreground">
+                {gt`${plural(
+                  { count: hiddenPreservedKeys.length },
+                  {
+                    one: part`${{ count: hiddenPreservedKeys.length }} archived or offline project in this collection will be kept.`,
+                    other: part`${{ count: hiddenPreservedKeys.length }} archived or offline projects in this collection will be kept.`,
+                  },
+                )}`}
+              </p>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/35 px-3 py-2 text-xs text-muted-foreground">
+            <span className="min-w-0 flex-1 leading-relaxed">
+              {boringSidebarEnabled ? (
+                <T>
+                  Project folders mode is active: this collection appears as a collapsible folder
+                  above its projects in the sidebar.
+                </T>
+              ) : (
+                <T>
+                  Inbox mode is active: collections filter threads from the project picker. Enable
+                  Project folders to view them as a nested tree.
+                </T>
+              )}
+            </span>
+            {!boringSidebarEnabled ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => void persistClientSettingsPatch({ boringSidebarEnabled: true })}
+              >
+                <T>Use Project folders</T>
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      </DialogPanel>
+      <DialogFooter>
+        {mode === "edit" && collection ? (
+          <div className="mr-auto">
+            <Button
+              type="button"
+              variant="destructive-outline"
+              disabled={saving}
+              onClick={() => void handleDelete()}
+            >
+              <Trash2Icon aria-hidden />
+              <T>Delete</T>
+            </Button>
+          </div>
+        ) : null}
+        <DialogClose render={<Button type="button" variant="outline" />}>
+          <T>Cancel</T>
+        </DialogClose>
+        <Button type="submit" disabled={!canSave}>
+          {mode === "create" ? (
+            <T>Create</T>
+          ) : saving ? (
+            <T>Saving…</T>
+          ) : (
+            <T context="verb, saves collection changes">Save</T>
+          )}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+export function ProjectCollectionDialog({
+  open,
+  mode,
+  collection = null,
+  initialProjectKeys = [],
+  session = 0,
+  onOpenChange,
+  onSaved,
+  onDeleted,
+}: {
+  readonly open: boolean;
+  readonly mode: "create" | "edit";
+  readonly collection?: SidebarProjectCollection | null | undefined;
+  readonly initialProjectKeys?: readonly string[] | undefined;
+  readonly session?: number | undefined;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly onSaved?: ((saved: SidebarProjectCollection) => void) | undefined;
+  readonly onDeleted?: ((collectionId: string) => void) | undefined;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogPopup className="max-w-lg">
+        {open ? (
+          <ProjectCollectionForm
+            key={`${mode}:${collection?.id ?? "new"}:${session}`}
+            mode={mode}
+            collection={collection}
+            initialProjectKeys={initialProjectKeys}
+            onClose={() => onOpenChange(false)}
+            onSaved={onSaved}
+            onDeleted={onDeleted}
+          />
+        ) : null}
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+function CollectionPreviewFavicons({
+  projects,
+}: {
+  readonly projects: readonly SidebarProjectSnapshot[];
+}) {
+  if (projects.length === 0) return null;
+  return (
+    <span className="flex shrink-0 items-center">
+      {projects.slice(0, 4).map((project, index) => (
+        <span
+          key={project.projectKey}
+          className={cn(
+            "flex",
+            index > 0 && "-ml-1 rounded-[25%] bg-background ring-2 ring-background",
+          )}
+        >
+          <ProjectFavicon
+            project={project}
+            fallbackProjects={groupIconFallbacks(project.memberProjects, project)}
+            className="size-3.5"
+          />
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function ManageProjectCollectionsBody({ onClose }: { readonly onClose: () => void }) {
+  const gt = useGT();
+  const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
+  const boringSidebarMultilineRows = useClientSettings(
+    (settings) => settings.boringSidebarMultilineRows,
+  );
+  const rawCollections = useClientSettings((settings) => settings.sidebarProjectCollections);
+  const collections = normalizeProjectCollections(rawCollections);
+  const projectGroups = useSidebarProjectGroups();
+  const projectByKey = new Map(projectGroups.map((group) => [group.projectKey, group] as const));
+
+  const [editorState, setEditorState] = useState<{
+    readonly mode: "create" | "edit";
+    readonly collectionId: string | null;
+    readonly session: number;
+  } | null>(null);
+
+  const editingCollection =
+    editorState?.mode === "edit" && editorState.collectionId !== null
+      ? (collections.find((entry) => entry.id === editorState.collectionId) ?? null)
+      : null;
+
+  const openCreate = () =>
+    setEditorState((current) => ({
+      mode: "create",
+      collectionId: null,
+      session: (current?.session ?? 0) + 1,
+    }));
+
+  const openEdit = (collectionId: string) =>
+    setEditorState((current) => ({
+      mode: "edit",
+      collectionId,
+      session: (current?.session ?? 0) + 1,
+    }));
+
+  const handleMove = (collectionId: string, direction: "up" | "down") => {
+    void persistClientSettingsUpdate((current) => ({
+      ...current,
+      sidebarProjectCollections: moveProjectCollection(
+        current.sidebarProjectCollections,
+        collectionId,
+        direction,
+      ),
+    }));
+  };
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>
+          <T>Project collections</T>
+        </DialogTitle>
+        <DialogDescription>
+          <T>
+            Organize related projects into collections and choose how the sidebar displays them.
+          </T>
+        </DialogDescription>
+      </DialogHeader>
+      <DialogPanel className="flex min-h-0 flex-col">
+        <div className="flex min-h-0 flex-col gap-4">
+          <div className="flex flex-col gap-2.5 rounded-lg border border-border/70 bg-muted/25 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-foreground">
+                  <T>Sidebar display mode</T>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {boringSidebarEnabled ? (
+                    <T>Collapsible 3-level tree: Collection → Project → Thread.</T>
+                  ) : (
+                    <T>
+                      Flat thread inbox; use collections in the project picker to filter threads.
+                    </T>
+                  )}
+                </p>
+              </div>
+              <ToggleGroup
+                aria-label={gt`Sidebar display mode`}
+                variant="segmented"
+                value={[boringSidebarEnabled ? "folders" : "inbox"]}
+                onValueChange={(next) => {
+                  const mode = next[0];
+                  if (mode === "inbox" || mode === "folders") {
+                    void persistClientSettingsPatch({ boringSidebarEnabled: mode === "folders" });
+                  }
+                }}
+              >
+                <Toggle value="inbox">
+                  <T>Inbox</T>
+                </Toggle>
+                <Toggle value="folders">
+                  <T>Project folders</T>
+                </Toggle>
+              </ToggleGroup>
+            </div>
+            {boringSidebarEnabled ? (
+              <div className="flex items-center justify-between gap-3 border-t border-border/50 pt-2.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-foreground">
+                    <T>Two-line folder rows</T>
+                  </div>
+                  <p className="text-2xs text-muted-foreground">
+                    <T>Show metadata below the title inside folder threads.</T>
+                  </p>
+                </div>
+                <Switch
+                  checked={boringSidebarMultilineRows}
+                  onCheckedChange={(checked) =>
+                    void persistClientSettingsPatch({
+                      boringSidebarMultilineRows: Boolean(checked),
+                    })
+                  }
+                  aria-label={gt`Two-line folder rows`}
+                />
+              </div>
+            ) : null}
+          </div>
+
+          <div className="flex min-h-0 flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">
+                <T>
+                  Collections (<Var>{collections.length}</Var>)
+                </T>
+              </span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={collections.length >= MAX_SIDEBAR_PROJECT_COLLECTIONS}
+                onClick={openCreate}
+              >
+                <PlusIcon aria-hidden />
+                <T>New collection</T>
+              </Button>
+            </div>
+
+            {collections.length === 0 ? (
+              <div className="flex flex-col items-center gap-2.5 rounded-lg border border-dashed border-border px-4 py-8 text-center">
+                <FolderPlusIcon aria-hidden className="size-6 text-muted-foreground/70" />
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-foreground">
+                    <T>No project collections yet</T>
+                  </p>
+                  <p className="max-w-sm text-xs text-muted-foreground">
+                    <T>
+                      Create a collection like Frontend or Mobile to group existing projects under
+                      one collapsible folder while keeping every project and thread intact.
+                    </T>
+                  </p>
+                </div>
+                <Button type="button" size="sm" variant="outline" onClick={openCreate}>
+                  <PlusIcon aria-hidden />
+                  <T>New collection</T>
+                </Button>
+              </div>
+            ) : (
+              <div className="max-h-64 rounded-lg border border-border/70">
+                <ScrollArea scrollFade>
+                  <div className="flex flex-col divide-y divide-border/50">
+                    {collections.map((collection, index) => {
+                      const memberGroups = collection.projectKeys.flatMap((key) => {
+                        const found = projectByKey.get(key);
+                        return found && !found.archived ? [found] : [];
+                      });
+                      const colorClass = collection.color
+                        ? projectIconColorClassName(collection.color)
+                        : "text-muted-foreground";
+                      return (
+                        <div
+                          key={collection.id}
+                          className="flex items-center gap-2.5 px-3 py-2.5 transition-colors hover:bg-muted/30"
+                        >
+                          <FolderIcon aria-hidden className={cn("size-4 shrink-0", colorClass)} />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-sm font-medium text-foreground">
+                              {collection.name}
+                            </div>
+                            <div className="text-xs text-muted-foreground">
+                              {gt`${plural(
+                                { count: collection.projectKeys.length },
+                                {
+                                  "=0": "No projects",
+                                  one: part`${{ count: collection.projectKeys.length }} project`,
+                                  other: part`${{ count: collection.projectKeys.length }} projects`,
+                                },
+                              )}`}
+                            </div>
+                          </div>
+                          <CollectionPreviewFavicons projects={memberGroups} />
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost-muted"
+                              disabled={index === 0}
+                              aria-label={gt`Move ${{ collection: collection.name }} up`}
+                              onClick={() => handleMove(collection.id, "up")}
+                            >
+                              <ArrowUpIcon aria-hidden />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost-muted"
+                              disabled={index === collections.length - 1}
+                              aria-label={gt`Move ${{ collection: collection.name }} down`}
+                              onClick={() => handleMove(collection.id, "down")}
+                            >
+                              <ArrowDownIcon aria-hidden />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost-muted"
+                              aria-label={gt`Edit ${{ collection: collection.name }}`}
+                              onClick={() => openEdit(collection.id)}
+                            >
+                              <PencilIcon aria-hidden />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost-muted"
+                              aria-label={gt`Delete ${{ collection: collection.name }}`}
+                              onClick={() =>
+                                void deleteProjectCollectionAndClearScope(collection.id)
+                              }
+                            >
+                              <Trash2Icon aria-hidden />
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </ScrollArea>
+              </div>
+            )}
+          </div>
+        </div>
+      </DialogPanel>
+      <DialogFooter variant="bare">
+        <Button type="button" onClick={onClose}>
+          <T>Done</T>
+        </Button>
+      </DialogFooter>
+
+      <ProjectCollectionDialog
+        open={editorState !== null}
+        mode={editorState?.mode ?? "create"}
+        collection={editingCollection}
+        session={editorState?.session ?? 0}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setEditorState(null);
+        }}
+      />
+    </>
+  );
+}
+
+export function ManageProjectCollectionsDialog({
+  open,
+  onOpenChange,
+}: {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogPopup className="max-w-xl">
+        {open ? <ManageProjectCollectionsBody onClose={() => onOpenChange(false)} /> : null}
+      </DialogPopup>
+    </Dialog>
+  );
+}
