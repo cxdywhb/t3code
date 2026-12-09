@@ -44,6 +44,12 @@ describe("chat canvas layout", () => {
     });
     expect(result.chat).toMatchObject({ left: 48, width: 641 });
     expectClear(result);
+    const at = (width: number, x: number) =>
+      resolve(width, { ...preview, width: 240, position: { x, y: 200 } });
+    expect(at(953, 12).chat).toEqual({ left: 264, width: 641, insetStart: 216, insetEnd: 0 });
+    expectClear(at(953, 12));
+    expect(at(953, 300).chat).toEqual({ left: 265, width: 640, insetStart: 217, insetEnd: 0 });
+    expect(at(1600, 12).chat).toEqual(resolve(1600, null).chat);
   });
   it.each([900])("allows dragging across a %spx chat canvas", (width) => {
     const start = resolve(width, { ...preview, position: { x: width - 332, y: 200 } }).frame!;
@@ -131,6 +137,22 @@ describe("chat canvas layout", () => {
       expect(open.frame!.width).toBe(width);
       expectClear(open);
     }
+  });
+  it("keeps chat inside its lane beside a resized preview on the left with the details card open", () => {
+    const result = resolveChatCanvasLayout({
+      container: { width: 1228, height: 900 },
+      maxChatWidth: 736,
+      composerHeight: 180,
+      detailsCard: { left: 1228 - 292, right: 1228 - 12, bottom: 400 },
+      preview: { ...preview, width: 240, position: { x: 12, y: 200 } },
+    });
+    expect(result.chat).toEqual({
+      left: 264,
+      width: 736,
+      insetStart: 216,
+      insetEnd: 180,
+    });
+    expectClear(result);
   });
 });
 

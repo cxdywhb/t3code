@@ -3,7 +3,7 @@ import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
 import { mapAtomCommandResult, settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { useGT } from "gt-react";
 
-import { useComposerDraftStore } from "../composerDraftStore";
+import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { m as resolveMessage } from "../i18n/messages";
 import { releaseProjectDraftUploads } from "../lib/composerDraftUploads";
 import { readLocalApi } from "../localApi";
@@ -33,11 +33,17 @@ export function useRemoveProjectMembers() {
 
     const threads = readThreadShells();
     const draftStore = useComposerDraftStore.getState();
-    const willDeleteDraft =
-      members.length === groupMembers.length &&
-      members.some((member) =>
-        draftStore.getDraftThreadByProjectRef(scopeProjectRef(member.environmentId, member.id)),
+    const hasUnpromotedDraftForMember = (member: SidebarProjectGroupMember) =>
+      draftStore.getDraftThreadByProjectRef(scopeProjectRef(member.environmentId, member.id)) !==
+        null ||
+      Object.values(draftStore.draftThreadsByThreadKey).some(
+        (draft) =>
+          !draft.promotedTo &&
+          draft.environmentId === member.environmentId &&
+          draft.projectId === member.id,
       );
+    const willDeleteDraft =
+      members.length === groupMembers.length && members.some(hasUnpromotedDraftForMember);
     const { projectThreads, isWholeGroup, confirmationMessage } = planProjectRemoval(
       {
         members,
@@ -92,15 +98,23 @@ export function useRemoveProjectMembers() {
         projectRef,
         memberThreads.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
       );
-      const projectDraftThread = draftStore.getDraftThreadByProjectRef(projectRef);
-      if (projectDraftThread && remainingMember) {
-        draftStore.setDraftThreadContext(projectDraftThread.draftId, {
-          projectRef: scopeProjectRef(remainingMember.environmentId, remainingMember.id),
-          environmentSelection: "manual",
-          loadBalancedEnvironmentId: null,
-        });
-      } else if (projectDraftThread) {
-        draftStore.clearDraftThread(projectDraftThread.draftId);
+      // A checkout holds its ordinary draft plus one draft per thread group; move or clear them all.
+      const drafts = Object.entries(useComposerDraftStore.getState().draftThreadsByThreadKey);
+      for (const [draftId, draft] of drafts) {
+        if (draft.environmentId !== member.environmentId || draft.projectId !== member.id) {
+          continue;
+        }
+        if (draft.promotedTo) continue;
+        const id = DraftId.make(draftId);
+        if (remainingMember) {
+          draftStore.setDraftThreadContext(id, {
+            projectRef: scopeProjectRef(remainingMember.environmentId, remainingMember.id),
+            environmentSelection: "manual",
+            loadBalancedEnvironmentId: null,
+          });
+        } else {
+          draftStore.clearDraftThread(id);
+        }
       }
       draftStore.clearProjectDraftThreadId(projectRef);
     }
