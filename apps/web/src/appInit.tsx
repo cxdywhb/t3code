@@ -23,6 +23,7 @@ import { startHostFreezeToasts } from "./components/HostFreezeToastCoordinator";
 import { startKeybindingsUpdateToasts } from "./components/KeybindingsUpdateToast";
 import { startLegacyThreadMigrationToast } from "./components/LegacyThreadMigrationToast";
 import { startGitHubStarPromptSync } from "./components/GitHubStarPrompt";
+import { startProjectCollectionsSync } from "./state/projectCollectionsSync";
 import { startPermissionUpdateNotices } from "./components/PermissionUpdateNotice";
 import { startAgentOpenedPreviews } from "./components/preview/agentOpenedPreviews";
 import { startMainAppLocationTracking } from "./components/sidebar/mainAppLocation";
@@ -300,6 +301,7 @@ export function startAppServices(): AppRouter {
   if (isGlobalTerminalWindow()) return router;
   startModelPreferencesMigration();
   startGitHubStarPromptSync();
+  startProjectCollectionsSync();
   startAgentOpenedPreviews();
   if (isElectron) startElectronBrowserHost();
   startPreviewTitleRecording();

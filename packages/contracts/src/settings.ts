@@ -112,11 +112,22 @@ const DEFAULT_SIDEBAR_PROJECT_GROUPING_MODE: SidebarProjectGroupingMode = "repos
 
 export const MAX_SIDEBAR_PROJECT_COLLECTIONS = 64;
 export const MAX_SIDEBAR_PROJECT_COLLECTION_NAME_LENGTH = 64;
+export const MAX_SIDEBAR_PROJECT_COLLECTION_TOMBSTONES = 128;
+const NonNegativeFiniteTimestamp = Schema.Number.check(
+  Schema.isFinite(),
+  Schema.isGreaterThanOrEqualTo(0),
+);
+export const SidebarProjectCollectionTombstones = Schema.Record(
+  TrimmedNonEmptyString,
+  NonNegativeFiniteTimestamp,
+);
+export type SidebarProjectCollectionTombstones = typeof SidebarProjectCollectionTombstones.Type;
 export const SidebarProjectCollection = Schema.Struct({
   id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_SIDEBAR_PROJECT_COLLECTION_NAME_LENGTH)),
   color: Schema.optionalKey(ProjectIconColor),
   icon: Schema.optionalKey(ProjectIconOverride),
+  updatedAt: Schema.optionalKey(NonNegativeFiniteTimestamp),
   projectKeys: Schema.Array(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -624,6 +635,12 @@ export const ClientSettingsSchema = Schema.Struct({
   ).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   sidebarProjectCollections: SidebarProjectCollections.pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  sidebarProjectCollectionsUpdatedAt: NonNegativeFiniteTimestamp.pipe(
+    Schema.withDecodingDefault(Effect.succeed(0)),
+  ),
+  sidebarProjectCollectionsDeletedAt: SidebarProjectCollectionTombstones.pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
   ),
   sidebarProjectSortOrder: SidebarProjectSortOrder.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_PROJECT_SORT_ORDER)),
@@ -1752,6 +1769,16 @@ export const ServerSettings = Schema.Struct({
   mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Skill names hidden from every agent on this environment. */
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Mirrors ClientSettings sidebarProjectCollections* so collections sync across connected environments. */
+  sidebarProjectCollections: SidebarProjectCollections.pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  sidebarProjectCollectionsUpdatedAt: NonNegativeFiniteTimestamp.pipe(
+    Schema.withDecodingDefault(Effect.succeed(0)),
+  ),
+  sidebarProjectCollectionsDeletedAt: SidebarProjectCollectionTombstones.pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2397,6 +2424,9 @@ export const ServerSettingsPatch = Schema.Struct({
    */
   mcpServers: Schema.optionalKey(Schema.Record(McpServerName, Schema.NullOr(McpServerConfig))),
   disabledSkills: Schema.optionalKey(DisabledSkills),
+  sidebarProjectCollections: Schema.optionalKey(SidebarProjectCollections),
+  sidebarProjectCollectionsUpdatedAt: Schema.optionalKey(NonNegativeFiniteTimestamp),
+  sidebarProjectCollectionsDeletedAt: Schema.optionalKey(SidebarProjectCollectionTombstones),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
@@ -2553,6 +2583,8 @@ export const ClientSettingsPatch = Schema.Struct({
     Schema.Record(TrimmedNonEmptyString, SidebarProjectGroupingMode),
   ),
   sidebarProjectCollections: Schema.optionalKey(SidebarProjectCollections),
+  sidebarProjectCollectionsUpdatedAt: Schema.optionalKey(NonNegativeFiniteTimestamp),
+  sidebarProjectCollectionsDeletedAt: Schema.optionalKey(SidebarProjectCollectionTombstones),
   sidebarProjectSortOrder: Schema.optionalKey(SidebarProjectSortOrder),
   sidebarThreadSortOrder: Schema.optionalKey(SidebarThreadSortOrder),
   timestampFormat: Schema.optionalKey(TimestampFormat),

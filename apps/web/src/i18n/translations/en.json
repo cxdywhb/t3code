@@ -23913,5 +23913,22 @@
   "4fc83d1c1f8d08dc": "Default folder",
   "0a371bc18e0e00ad": "Choose collection icon",
   "4bfe97b60b5af098": "Collection icon",
-  "e3807efeed689895": "Choose collection icon"
+  "e3807efeed689895": "Choose collection icon",
+  "d2091c87116418d1": "Move up in collection",
+  "fb75dd009fa6fb10": "Move down in collection",
+  "8738db369f26df78": ["Drag to reorder ", ["project"]],
+  "60c97107ec8b4fa6": ["Move ", ["project"], " up"],
+  "47d23acd12c2573d": ["Move ", ["project"], " down"],
+  "57f2c081c99f4e66": ["Unassigned (", ["count"], ")"],
+  "07ba96bfb63e53f9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Synced across ", ["count"], " environment"],
+        "other": ["Synced across ", ["count"], " environments"]
+      }
+    ]
+  ],
+  "1ac008397cf39643": "All projects are already assigned to collections."
 }

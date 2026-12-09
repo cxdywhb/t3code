@@ -12,11 +12,12 @@ import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
 import { T, useGT, useMessages, plural, part } from "gt-react";
 
 import {
-  assignProjectToCollection,
+  assignProjectToCollectionState,
   findCollectionForProject,
   normalizeProjectCollections,
 } from "@t3tools/client-runtime/state/project-collections";
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
+import { mutateProjectCollections } from "../../state/projectCollectionsSync";
 import { ProjectCollectionDialog } from "../sidebar/ProjectCollectionDialog";
 import { derivePhysicalProjectKey } from "@t3tools/client-runtime/state/project-grouping";
 import {
@@ -98,14 +99,9 @@ function ProjectCollectionAssignmentRow({ projectKey }: { readonly projectKey: s
                 onValueChange={(value) => {
                   if (typeof value !== "string") return;
                   const targetId = value === NO_COLLECTION_VALUE ? null : value;
-                  void persistClientSettingsUpdate((current) => ({
-                    ...current,
-                    sidebarProjectCollections: assignProjectToCollection(
-                      current.sidebarProjectCollections,
-                      projectKey,
-                      targetId,
-                    ),
-                  }));
+                  void mutateProjectCollections((current, now) =>
+                    assignProjectToCollectionState(current, projectKey, targetId, now),
+                  );
                 }}
               >
                 <SelectTrigger size="sm" aria-label={gt`Project collection`}>

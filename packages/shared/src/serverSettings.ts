@@ -409,6 +409,10 @@ export function applyServerSettingsPatch(
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
     mcpServers: mcpServersPatch,
+    // Whole-value replacements: deepMerge would keep pruned tombstones or old nested entries.
+    sidebarProjectCollections: sidebarProjectCollectionsPatch,
+    sidebarProjectCollectionsUpdatedAt: sidebarProjectCollectionsUpdatedAtPatch,
+    sidebarProjectCollectionsDeletedAt: sidebarProjectCollectionsDeletedAtPatch,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
@@ -650,6 +654,15 @@ export function applyServerSettingsPatch(
       ? { mcpServers: mergeSettingsEntries(current.mcpServers, mcpServersPatch) }
       : {}),
     ...(patch.disabledSkills !== undefined ? { disabledSkills: patch.disabledSkills } : {}),
+    ...(sidebarProjectCollectionsPatch !== undefined
+      ? { sidebarProjectCollections: sidebarProjectCollectionsPatch }
+      : {}),
+    ...(sidebarProjectCollectionsUpdatedAtPatch !== undefined
+      ? { sidebarProjectCollectionsUpdatedAt: sidebarProjectCollectionsUpdatedAtPatch }
+      : {}),
+    ...(sidebarProjectCollectionsDeletedAtPatch !== undefined
+      ? { sidebarProjectCollectionsDeletedAt: sidebarProjectCollectionsDeletedAtPatch }
+      : {}),
     ...(patch.sourceControlWriterModelSelection !== undefined
       ? { sourceControlWriterModelSelection: patch.sourceControlWriterModelSelection }
       : {}),

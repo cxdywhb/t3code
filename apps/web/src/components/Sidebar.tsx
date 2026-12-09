@@ -132,16 +132,18 @@ import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
 import {
-  assignProjectToCollection,
+  assignProjectToCollectionState,
   buildSidebarFolderTree,
   isProjectInAnyCollection,
-  moveProjectCollection,
+  moveProjectCollectionState,
+  moveProjectInCollectionState,
   normalizeProjectCollections,
   parseProjectCollectionScopeKey,
   projectCollectionExpansionKey,
   projectCollectionScopeKey,
   resolveProjectCollectionScope,
 } from "@t3tools/client-runtime/state/project-collections";
+import { mutateProjectCollections } from "../state/projectCollectionsSync";
 import {
   buildProjectGroups,
   groupIconFallbacks,
@@ -179,7 +181,7 @@ import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
 import { registerSettleAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
-import { persistClientSettingsUpdate, useClientSettings } from "../hooks/useSettings";
+import { useClientSettings } from "../hooks/useSettings";
 import { ProjectCollectionIcon } from "./sidebar/ProjectCollectionIcon";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
@@ -1590,6 +1592,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         readEnvironmentScope(member.environmentId, AuthOrchestrationOperateScope),
       );
       const currentCollection = collectionByProjectKey.get(group.projectKey) ?? null;
+      const visibleCollectionProjectKeys =
+        currentCollection === null
+          ? []
+          : (() => {
+              const activeKeySet = new Set(
+                projectGroups.filter((entry) => !entry.archived).map((entry) => entry.projectKey),
+              );
+              return currentCollection.projectKeys.filter((key) => activeKeySet.has(key));
+            })();
+      const indexInCollection = visibleCollectionProjectKeys.indexOf(group.projectKey);
       const collectionMenuChildren: ContextMenuItem[] = group.isScratch
         ? []
         : [
@@ -1598,6 +1610,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               label: collection.name,
               checked: currentCollection?.id === collection.id,
             })),
+            ...(currentCollection !== null && visibleCollectionProjectKeys.length > 1
+              ? [
+                  {
+                    id: "move-project-up-in-collection",
+                    label: gt`Move up in collection`,
+                    disabled: indexInCollection <= 0,
+                    separatorBefore: true,
+                  },
+                  {
+                    id: "move-project-down-in-collection",
+                    label: gt`Move down in collection`,
+                    disabled:
+                      indexInCollection < 0 ||
+                      indexInCollection >= visibleCollectionProjectKeys.length - 1,
+                  },
+                ]
+              : []),
             ...(currentCollection !== null
               ? [
                   {
@@ -1663,27 +1692,45 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         if (clicked.value.startsWith("assign-collection:")) {
           const targetCollectionId = clicked.value.slice("assign-collection:".length);
           if (targetCollectionId !== currentCollection?.id) {
-            void persistClientSettingsUpdate((current) => ({
-              ...current,
-              sidebarProjectCollections: assignProjectToCollection(
-                current.sidebarProjectCollections,
-                group.projectKey,
-                targetCollectionId,
-              ),
-            }));
+            void mutateProjectCollections((current, now) =>
+              assignProjectToCollectionState(current, group.projectKey, targetCollectionId, now),
+            );
           }
           return;
         }
         switch (clicked.value) {
+          case "move-project-up-in-collection":
+            if (currentCollection) {
+              void mutateProjectCollections((current, now) =>
+                moveProjectInCollectionState(
+                  current,
+                  currentCollection.id,
+                  group.projectKey,
+                  "up",
+                  now,
+                  visibleCollectionProjectKeys,
+                ),
+              );
+            }
+            return;
+          case "move-project-down-in-collection":
+            if (currentCollection) {
+              void mutateProjectCollections((current, now) =>
+                moveProjectInCollectionState(
+                  current,
+                  currentCollection.id,
+                  group.projectKey,
+                  "down",
+                  now,
+                  visibleCollectionProjectKeys,
+                ),
+              );
+            }
+            return;
           case "remove-from-collection":
-            void persistClientSettingsUpdate((current) => ({
-              ...current,
-              sidebarProjectCollections: assignProjectToCollection(
-                current.sidebarProjectCollections,
-                group.projectKey,
-                null,
-              ),
-            }));
+            void mutateProjectCollections((current, now) =>
+              assignProjectToCollectionState(current, group.projectKey, null, now),
+            );
             return;
           case "new-collection-with-project":
             openCreateCollectionDialog([group.projectKey]);
@@ -1940,24 +1987,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             openEditCollectionDialog(collection);
             return;
           case "move-collection-up":
-            void persistClientSettingsUpdate((current) => ({
-              ...current,
-              sidebarProjectCollections: moveProjectCollection(
-                current.sidebarProjectCollections,
-                collection.id,
-                "up",
-              ),
-            }));
+            void mutateProjectCollections((current, now) =>
+              moveProjectCollectionState(current, collection.id, "up", now),
+            );
             return;
           case "move-collection-down":
-            void persistClientSettingsUpdate((current) => ({
-              ...current,
-              sidebarProjectCollections: moveProjectCollection(
-                current.sidebarProjectCollections,
-                collection.id,
-                "down",
-              ),
-            }));
+            void mutateProjectCollections((current, now) =>
+              moveProjectCollectionState(current, collection.id, "down", now),
+            );
             return;
           case "delete-collection":
             dispatchProjectScopeMenu({ type: "open-changed", open: false });

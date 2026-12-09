@@ -1,10 +1,19 @@
 import {
   MAX_SIDEBAR_PROJECT_COLLECTION_NAME_LENGTH,
+  MAX_SIDEBAR_PROJECT_COLLECTION_TOMBSTONES,
   MAX_SIDEBAR_PROJECT_COLLECTIONS,
   type ProjectIconColor,
   type ProjectIconOverride,
   type SidebarProjectCollection,
 } from "@t3tools/contracts";
+
+export const LEGACY_PROJECT_COLLECTIONS_TIMESTAMP = 1;
+
+export interface ProjectCollectionsSyncState {
+  readonly collections: readonly SidebarProjectCollection[];
+  readonly updatedAt: number;
+  readonly deletedAt: Readonly<Record<string, number>>;
+}
 
 // NUL-prefixed keys stay outside repository and path namespaces, matching SCRATCH_PROJECT_SCOPE_KEY.
 const PROJECT_COLLECTION_SCOPE_PREFIX = "\0collection:";
@@ -44,6 +53,35 @@ function sanitizeProjectKeys(keys: ReadonlyArray<string>): string[] {
   return result;
 }
 
+function normalizeTimestamp(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function normalizeTombstones(
+  tombstones: Readonly<Record<string, number>> | null | undefined,
+): Record<string, number> {
+  if (!tombstones || typeof tombstones !== "object") return {};
+  const entries: Array<readonly [string, number]> = [];
+  for (const [rawId, rawTs] of Object.entries(tombstones)) {
+    const id = rawId.trim();
+    const ts = normalizeTimestamp(rawTs);
+    if (!id || ts === undefined) continue;
+    entries.push([id, ts]);
+  }
+  entries.sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
+  return Object.fromEntries(entries.slice(0, MAX_SIDEBAR_PROJECT_COLLECTION_TOMBSTONES));
+}
+
+export function nextProjectCollectionsTimestamp(currentUpdatedAt: number, now: number): number {
+  const safeNow = normalizeTimestamp(now) ?? 0;
+  const safeCurrent = normalizeTimestamp(currentUpdatedAt) ?? 0;
+  return Math.max(
+    Math.floor(safeNow),
+    Math.floor(safeCurrent) + 1,
+    LEGACY_PROJECT_COLLECTIONS_TIMESTAMP + 1,
+  );
+}
+
 /**
  * Enforces the single-parent tree invariant: each project belongs to at most one
  * collection (first collection wins), so sidebar rows never duplicate across groups.
@@ -70,16 +108,73 @@ export function normalizeProjectCollections(
       projectKeys.push(key);
     }
 
+    const updatedAt = normalizeTimestamp(entry.updatedAt);
+
     normalized.push({
       id,
       name,
       ...(entry.color !== undefined ? { color: entry.color } : {}),
       ...(entry.icon !== undefined ? { icon: entry.icon } : {}),
+      ...(updatedAt !== undefined ? { updatedAt } : {}),
       projectKeys,
     });
   }
 
   return normalized;
+}
+
+export function normalizeProjectCollectionsState(
+  state: Partial<ProjectCollectionsSyncState> | null | undefined,
+): ProjectCollectionsSyncState {
+  return {
+    collections: normalizeProjectCollections(state?.collections),
+    updatedAt: normalizeTimestamp(state?.updatedAt) ?? 0,
+    deletedAt: normalizeTombstones(state?.deletedAt),
+  };
+}
+
+function areCollectionsEqual(
+  left: readonly SidebarProjectCollection[],
+  right: readonly SidebarProjectCollection[],
+): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((a, index) => {
+    const b = right[index]!;
+    if (
+      a.id !== b.id ||
+      a.name !== b.name ||
+      a.color !== b.color ||
+      a.updatedAt !== b.updatedAt ||
+      a.projectKeys.length !== b.projectKeys.length ||
+      JSON.stringify(a.icon ?? null) !== JSON.stringify(b.icon ?? null)
+    ) {
+      return false;
+    }
+    return a.projectKeys.every((key, keyIndex) => key === b.projectKeys[keyIndex]);
+  });
+}
+
+function areTombstonesEqual(
+  left: Readonly<Record<string, number>>,
+  right: Readonly<Record<string, number>>,
+): boolean {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key) => left[key] === right[key]);
+}
+
+export function areProjectCollectionsStatesEqual(
+  left: Partial<ProjectCollectionsSyncState> | null | undefined,
+  right: Partial<ProjectCollectionsSyncState> | null | undefined,
+): boolean {
+  const normalizedLeft = normalizeProjectCollectionsState(left);
+  const normalizedRight = normalizeProjectCollectionsState(right);
+  return (
+    normalizedLeft.updatedAt === normalizedRight.updatedAt &&
+    areCollectionsEqual(normalizedLeft.collections, normalizedRight.collections) &&
+    areTombstonesEqual(normalizedLeft.deletedAt, normalizedRight.deletedAt)
+  );
 }
 
 export function findCollectionForProject(
@@ -235,6 +330,491 @@ export function moveProjectCollection(
   return next;
 }
 
+export function moveProjectInCollection(
+  collections: ReadonlyArray<SidebarProjectCollection>,
+  collectionId: string,
+  projectKey: string,
+  direction: "up" | "down",
+  visibleProjectKeys?: ReadonlyArray<string>,
+): SidebarProjectCollection[] {
+  const normalized = normalizeProjectCollections(collections);
+  const collection = normalized.find((entry) => entry.id === collectionId);
+  if (!collection) return normalized;
+
+  const trimmedKey = projectKey.trim();
+  const fromIndex = collection.projectKeys.indexOf(trimmedKey);
+  if (fromIndex === -1) return normalized;
+
+  const visibleSet = visibleProjectKeys ? new Set(visibleProjectKeys) : null;
+  let targetIndex = -1;
+  if (direction === "up") {
+    for (let index = fromIndex - 1; index >= 0; index -= 1) {
+      if (!visibleSet || visibleSet.has(collection.projectKeys[index]!)) {
+        targetIndex = index;
+        break;
+      }
+    }
+  } else {
+    for (let index = fromIndex + 1; index < collection.projectKeys.length; index += 1) {
+      if (!visibleSet || visibleSet.has(collection.projectKeys[index]!)) {
+        targetIndex = index;
+        break;
+      }
+    }
+  }
+  if (targetIndex === -1) return normalized;
+
+  const nextKeys = [...collection.projectKeys];
+  const [moved] = nextKeys.splice(fromIndex, 1);
+  nextKeys.splice(targetIndex, 0, moved!);
+
+  return normalized.map((entry) =>
+    entry.id === collectionId ? { ...entry, projectKeys: nextKeys } : entry,
+  );
+}
+
+function stableCollectionTieSignature(collection: SidebarProjectCollection): string {
+  return JSON.stringify([
+    collection.id,
+    collection.name,
+    collection.color ?? null,
+    collection.icon ?? null,
+    collection.projectKeys,
+  ]);
+}
+
+interface CollectionMergeCandidate {
+  readonly collection: SidebarProjectCollection;
+  readonly effectiveUpdatedAt: number;
+}
+
+function compareCollectionCandidates(
+  left: CollectionMergeCandidate,
+  right: CollectionMergeCandidate,
+): number {
+  if (left.effectiveUpdatedAt !== right.effectiveUpdatedAt) {
+    return right.effectiveUpdatedAt - left.effectiveUpdatedAt;
+  }
+  if (left.collection.projectKeys.length !== right.collection.projectKeys.length) {
+    return right.collection.projectKeys.length - left.collection.projectKeys.length;
+  }
+  const leftHasIcon = left.collection.icon !== undefined ? 1 : 0;
+  const rightHasIcon = right.collection.icon !== undefined ? 1 : 0;
+  if (leftHasIcon !== rightHasIcon) {
+    return rightHasIcon - leftHasIcon;
+  }
+  const leftHasColor = left.collection.color !== undefined ? 1 : 0;
+  const rightHasColor = right.collection.color !== undefined ? 1 : 0;
+  if (leftHasColor !== rightHasColor) {
+    return rightHasColor - leftHasColor;
+  }
+  return stableCollectionTieSignature(left.collection).localeCompare(
+    stableCollectionTieSignature(right.collection),
+  );
+}
+
+function effectiveReplicaUpdatedAt(state: ProjectCollectionsSyncState): number {
+  if (state.updatedAt > 0) return state.updatedAt;
+  if (state.collections.length > 0 || Object.keys(state.deletedAt).length > 0) {
+    return LEGACY_PROJECT_COLLECTIONS_TIMESTAMP;
+  }
+  return 0;
+}
+
+function effectiveCollectionUpdatedAt(
+  collection: SidebarProjectCollection,
+  replicaUpdatedAt: number,
+): number {
+  return (
+    normalizeTimestamp(collection.updatedAt) ??
+    (replicaUpdatedAt > 0 ? replicaUpdatedAt : LEGACY_PROJECT_COLLECTIONS_TIMESTAMP)
+  );
+}
+
+function normalizeCollectionNameKey(name: string): string {
+  return name.trim().toLocaleLowerCase();
+}
+
+function replicaOrderSignature(state: ProjectCollectionsSyncState): string {
+  return JSON.stringify(
+    state.collections.map((collection) => stableCollectionTieSignature(collection)),
+  );
+}
+
+/**
+ * Symmetrically merges collection states from local and connected environments using
+ * collection-level LWW, deletion tombstones, cross-device same-name consolidation, and
+ * single-parent project ownership resolution.
+ */
+export function mergeProjectCollectionsStates(
+  replicas: ReadonlyArray<Partial<ProjectCollectionsSyncState> | null | undefined>,
+): ProjectCollectionsSyncState {
+  const normalizedReplicas = replicas.map(normalizeProjectCollectionsState);
+  if (normalizedReplicas.length === 0) {
+    return { collections: [], updatedAt: 0, deletedAt: {} };
+  }
+
+  const mergedDeletedAt: Record<string, number> = {};
+  for (const replica of normalizedReplicas) {
+    for (const [id, deletedTs] of Object.entries(replica.deletedAt)) {
+      mergedDeletedAt[id] = Math.max(mergedDeletedAt[id] ?? 0, deletedTs);
+    }
+  }
+
+  const candidatesById = new Map<string, CollectionMergeCandidate[]>();
+  const coOccurringLiveIds = new Map<string, Set<string>>();
+
+  for (const replica of normalizedReplicas) {
+    const replicaTs = effectiveReplicaUpdatedAt(replica);
+    const liveIdsInReplica: string[] = [];
+
+    for (const collection of replica.collections) {
+      const colTs = effectiveCollectionUpdatedAt(collection, replicaTs);
+      const deletedTs = mergedDeletedAt[collection.id] ?? 0;
+      if (colTs <= deletedTs) continue;
+
+      liveIdsInReplica.push(collection.id);
+      const bucket = candidatesById.get(collection.id);
+      const candidate: CollectionMergeCandidate = {
+        collection,
+        effectiveUpdatedAt: colTs,
+      };
+      if (bucket) {
+        bucket.push(candidate);
+      } else {
+        candidatesById.set(collection.id, [candidate]);
+      }
+    }
+
+    for (const id of liveIdsInReplica) {
+      let peers = coOccurringLiveIds.get(id);
+      if (!peers) {
+        peers = new Set<string>();
+        coOccurringLiveIds.set(id, peers);
+      }
+      for (const otherId of liveIdsInReplica) {
+        if (otherId !== id) peers.add(otherId);
+      }
+    }
+  }
+
+  const resolvedById = new Map<string, CollectionMergeCandidate>();
+  for (const [id, candidates] of candidatesById) {
+    const sorted = [...candidates].sort(compareCollectionCandidates);
+    const winner = sorted[0]!;
+    const mergedKeys = [...winner.collection.projectKeys];
+    const seenKeys = new Set(mergedKeys);
+
+    // On exact timestamp ties (such as legacy migrations), union projects symmetrically.
+    for (const candidate of sorted.slice(1)) {
+      if (candidate.effectiveUpdatedAt !== winner.effectiveUpdatedAt) break;
+      for (const key of candidate.collection.projectKeys) {
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        mergedKeys.push(key);
+      }
+    }
+
+    resolvedById.set(id, {
+      effectiveUpdatedAt: winner.effectiveUpdatedAt,
+      collection: {
+        ...winner.collection,
+        updatedAt: winner.effectiveUpdatedAt,
+        projectKeys: mergedKeys,
+      },
+    });
+  }
+
+  // Merge same-name collections with distinct IDs only if they never co-occurred on one device.
+  const idRemap = new Map<string, string>();
+  const resolvedByName = new Map<string, CollectionMergeCandidate[]>();
+  for (const candidate of resolvedById.values()) {
+    const nameKey = normalizeCollectionNameKey(candidate.collection.name);
+    const group = resolvedByName.get(nameKey);
+    if (group) {
+      group.push(candidate);
+    } else {
+      resolvedByName.set(nameKey, [candidate]);
+    }
+  }
+
+  const consolidated = new Map<string, CollectionMergeCandidate>();
+  for (const group of resolvedByName.values()) {
+    if (group.length <= 1) {
+      for (const candidate of group) {
+        consolidated.set(candidate.collection.id, candidate);
+      }
+      continue;
+    }
+    const anyCoOccur = group.some((candidate) => {
+      const peers = coOccurringLiveIds.get(candidate.collection.id);
+      return group.some((other) => other !== candidate && peers?.has(other.collection.id));
+    });
+    if (anyCoOccur) {
+      for (const candidate of group) {
+        consolidated.set(candidate.collection.id, candidate);
+      }
+      continue;
+    }
+
+    const sorted = [...group].sort(compareCollectionCandidates);
+    const winner = sorted[0]!;
+    const mergedKeys = [...winner.collection.projectKeys];
+    const seenKeys = new Set(mergedKeys);
+    for (const loser of sorted.slice(1)) {
+      for (const key of loser.collection.projectKeys) {
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        mergedKeys.push(key);
+      }
+      idRemap.set(loser.collection.id, winner.collection.id);
+      const tombstoneTs = Math.max(winner.effectiveUpdatedAt, loser.effectiveUpdatedAt);
+      mergedDeletedAt[loser.collection.id] = Math.max(
+        mergedDeletedAt[loser.collection.id] ?? 0,
+        tombstoneTs,
+      );
+    }
+    consolidated.set(winner.collection.id, {
+      effectiveUpdatedAt: winner.effectiveUpdatedAt,
+      collection: {
+        ...winner.collection,
+        updatedAt: winner.effectiveUpdatedAt,
+        projectKeys: mergedKeys,
+      },
+    });
+  }
+
+  // Order surviving collections deterministically from the newest replica first.
+  const rankedReplicas = normalizedReplicas
+    .map((replica) => ({
+      replica,
+      effectiveTs: effectiveReplicaUpdatedAt(replica),
+      liveCount: replica.collections.filter((collection) =>
+        consolidated.has(idRemap.get(collection.id) ?? collection.id),
+      ).length,
+      signature: replicaOrderSignature(replica),
+    }))
+    .sort((left, right) => {
+      if (left.effectiveTs !== right.effectiveTs) return right.effectiveTs - left.effectiveTs;
+      if (left.liveCount !== right.liveCount) return right.liveCount - left.liveCount;
+      return left.signature.localeCompare(right.signature);
+    });
+
+  const orderedIds: string[] = [];
+  const seenOrderedIds = new Set<string>();
+  for (const ranked of rankedReplicas) {
+    for (const entry of ranked.replica.collections) {
+      const canonicalId = idRemap.get(entry.id) ?? entry.id;
+      if (!consolidated.has(canonicalId) || seenOrderedIds.has(canonicalId)) continue;
+      seenOrderedIds.add(canonicalId);
+      orderedIds.push(canonicalId);
+    }
+  }
+  for (const id of consolidated.keys()) {
+    if (!seenOrderedIds.has(id)) {
+      seenOrderedIds.add(id);
+      orderedIds.push(id);
+    }
+  }
+
+  const orderedCandidates = orderedIds
+    .slice(0, MAX_SIDEBAR_PROJECT_COLLECTIONS)
+    .map((id, index) => ({ candidate: consolidated.get(id)!, orderIndex: index }));
+
+  // Enforce single-parent project membership by preferring the most recently updated collection.
+  const claimedProjectKeys = new Set<string>();
+  const filteredKeysById = new Map<string, string[]>();
+  const ownershipPriority = [...orderedCandidates].sort((left, right) => {
+    if (left.candidate.effectiveUpdatedAt !== right.candidate.effectiveUpdatedAt) {
+      return right.candidate.effectiveUpdatedAt - left.candidate.effectiveUpdatedAt;
+    }
+    return left.orderIndex - right.orderIndex;
+  });
+
+  for (const { candidate } of ownershipPriority) {
+    const kept: string[] = [];
+    for (const key of candidate.collection.projectKeys) {
+      if (claimedProjectKeys.has(key)) continue;
+      claimedProjectKeys.add(key);
+      kept.push(key);
+    }
+    filteredKeysById.set(candidate.collection.id, kept);
+  }
+
+  const collections: SidebarProjectCollection[] = orderedCandidates.map(({ candidate }) => ({
+    id: candidate.collection.id,
+    name: candidate.collection.name,
+    ...(candidate.collection.color !== undefined ? { color: candidate.collection.color } : {}),
+    ...(candidate.collection.icon !== undefined ? { icon: candidate.collection.icon } : {}),
+    ...(candidate.collection.updatedAt !== undefined
+      ? { updatedAt: candidate.collection.updatedAt }
+      : {}),
+    projectKeys: filteredKeysById.get(candidate.collection.id) ?? [],
+  }));
+
+  const prunedDeletedAt = normalizeTombstones(mergedDeletedAt);
+  const maxReplicaTs = normalizedReplicas.reduce(
+    (maxTs, replica) => Math.max(maxTs, effectiveReplicaUpdatedAt(replica)),
+    0,
+  );
+  const maxLiveOrTombstoneTs = Math.max(
+    maxReplicaTs,
+    ...collections.map((collection) => collection.updatedAt ?? 0),
+    ...Object.values(prunedDeletedAt),
+  );
+
+  return {
+    collections,
+    updatedAt: maxLiveOrTombstoneTs,
+    deletedAt: prunedDeletedAt,
+  };
+}
+
+function stampCollectionChanges(
+  before: readonly SidebarProjectCollection[],
+  after: readonly SidebarProjectCollection[],
+  timestamp: number,
+  alwaysStampIds: ReadonlySet<string>,
+): SidebarProjectCollection[] {
+  const beforeById = new Map(before.map((collection) => [collection.id, collection] as const));
+  return after.map((collection) => {
+    const previous = beforeById.get(collection.id);
+    const changed =
+      alwaysStampIds.has(collection.id) ||
+      previous === undefined ||
+      !areCollectionsEqual([previous], [collection]);
+    return changed ? { ...collection, updatedAt: timestamp } : collection;
+  });
+}
+
+export function createProjectCollectionState(
+  state: ProjectCollectionsSyncState,
+  input: Parameters<typeof createProjectCollection>[1],
+  now: number,
+): ProjectCollectionsSyncState {
+  const normalized = normalizeProjectCollectionsState(state);
+  const nextCollections = createProjectCollection(normalized.collections, input);
+  if (areCollectionsEqual(normalized.collections, nextCollections)) return normalized;
+  const nextDeletedAt = { ...normalized.deletedAt };
+  delete nextDeletedAt[input.id.trim()];
+  return {
+    collections: stampCollectionChanges(
+      normalized.collections,
+      nextCollections,
+      now,
+      new Set([input.id.trim()]),
+    ),
+    updatedAt: now,
+    deletedAt: normalizeTombstones(nextDeletedAt),
+  };
+}
+
+export function updateProjectCollectionState(
+  state: ProjectCollectionsSyncState,
+  collectionId: string,
+  patch: Parameters<typeof updateProjectCollection>[2],
+  now: number,
+): ProjectCollectionsSyncState {
+  const normalized = normalizeProjectCollectionsState(state);
+  const nextCollections = updateProjectCollection(normalized.collections, collectionId, patch);
+  const stamped = stampCollectionChanges(
+    normalized.collections,
+    nextCollections,
+    now,
+    new Set([collectionId]),
+  );
+  return {
+    collections: stamped,
+    updatedAt: now,
+    deletedAt: normalized.deletedAt,
+  };
+}
+
+export function deleteProjectCollectionState(
+  state: ProjectCollectionsSyncState,
+  collectionId: string,
+  now: number,
+): ProjectCollectionsSyncState {
+  const normalized = normalizeProjectCollectionsState(state);
+  const trimmedId = collectionId.trim();
+  const nextCollections = deleteProjectCollection(normalized.collections, trimmedId);
+  return {
+    collections: nextCollections,
+    updatedAt: now,
+    deletedAt: normalizeTombstones({ ...normalized.deletedAt, [trimmedId]: now }),
+  };
+}
+
+export function assignProjectToCollectionState(
+  state: ProjectCollectionsSyncState,
+  projectKey: string,
+  targetCollectionId: string | null,
+  now: number,
+): ProjectCollectionsSyncState {
+  const normalized = normalizeProjectCollectionsState(state);
+  const nextCollections = assignProjectToCollection(
+    normalized.collections,
+    projectKey,
+    targetCollectionId,
+  );
+  if (areCollectionsEqual(normalized.collections, nextCollections)) return normalized;
+  return {
+    collections: stampCollectionChanges(
+      normalized.collections,
+      nextCollections,
+      now,
+      new Set<string>(),
+    ),
+    updatedAt: now,
+    deletedAt: normalized.deletedAt,
+  };
+}
+
+export function moveProjectCollectionState(
+  state: ProjectCollectionsSyncState,
+  collectionId: string,
+  direction: "up" | "down",
+  now: number,
+): ProjectCollectionsSyncState {
+  const normalized = normalizeProjectCollectionsState(state);
+  const nextCollections = moveProjectCollection(normalized.collections, collectionId, direction);
+  if (areCollectionsEqual(normalized.collections, nextCollections)) return normalized;
+  return {
+    collections: nextCollections,
+    updatedAt: now,
+    deletedAt: normalized.deletedAt,
+  };
+}
+
+export function moveProjectInCollectionState(
+  state: ProjectCollectionsSyncState,
+  collectionId: string,
+  projectKey: string,
+  direction: "up" | "down",
+  now: number,
+  visibleProjectKeys?: ReadonlyArray<string>,
+): ProjectCollectionsSyncState {
+  const normalized = normalizeProjectCollectionsState(state);
+  const nextCollections = moveProjectInCollection(
+    normalized.collections,
+    collectionId,
+    projectKey,
+    direction,
+    visibleProjectKeys,
+  );
+  if (areCollectionsEqual(normalized.collections, nextCollections)) return normalized;
+  return {
+    collections: stampCollectionChanges(
+      normalized.collections,
+      nextCollections,
+      now,
+      new Set([collectionId]),
+    ),
+    updatedAt: now,
+    deletedAt: normalized.deletedAt,
+  };
+}
+
 export function removeCollectionScopeKeys(
   scopeKeys: ReadonlyArray<string>,
   collectionId: string,
@@ -349,6 +929,10 @@ export function buildSidebarFolderTree<
     return input.folders.map((folder) => ({ kind: "project", folder }));
   }
 
+  const folderByProjectKey = new Map(
+    input.folders.map((folder) => [folder.group.projectKey, folder] as const),
+  );
+
   if (input.activeCollectionId !== null) {
     const active = input.collections.find(
       (collection) => collection.id === input.activeCollectionId,
@@ -356,8 +940,16 @@ export function buildSidebarFolderTree<
     if (!active) {
       return input.folders.map((folder) => ({ kind: "project", folder }));
     }
-    const memberSet = new Set(active.projectKeys);
-    const matching = input.folders.filter((folder) => memberSet.has(folder.group.projectKey));
+    const matching: TFolder[] = [];
+    const seen = new Set<string>();
+    for (const key of active.projectKeys) {
+      if (seen.has(key)) continue;
+      const folder = folderByProjectKey.get(key);
+      if (folder) {
+        seen.add(key);
+        matching.push(folder);
+      }
+    }
     return [{ kind: "collection", collection: active, folders: matching }];
   }
 
@@ -371,12 +963,13 @@ export function buildSidebarFolderTree<
 
   for (const collection of input.collections) {
     if (selectedSet !== null && !selectedSet.has(collection.id)) continue;
-    const memberSet = new Set(collection.projectKeys);
     const matching: TFolder[] = [];
-    for (const folder of input.folders) {
-      if (memberSet.has(folder.group.projectKey)) {
+    for (const key of collection.projectKeys) {
+      if (consumedProjectKeys.has(key)) continue;
+      const folder = folderByProjectKey.get(key);
+      if (folder) {
         matching.push(folder);
-        consumedProjectKeys.add(folder.group.projectKey);
+        consumedProjectKeys.add(key);
       }
     }
     nodes.push({ kind: "collection", collection, folders: matching });

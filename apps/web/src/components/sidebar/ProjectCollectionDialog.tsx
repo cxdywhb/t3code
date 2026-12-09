@@ -1,11 +1,29 @@
 import {
-  createProjectCollection,
-  deleteProjectCollection,
+  DndContext,
+  type DragEndEvent,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifiers";
+import {
+  SortableContext,
+  arrayMove,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import {
+  createProjectCollectionState,
+  deleteProjectCollectionState,
   findCollectionForProject,
-  moveProjectCollection,
+  moveProjectCollectionState,
   normalizeProjectCollections,
   removeCollectionScopeKeys,
-  updateProjectCollection,
+  updateProjectCollectionState,
 } from "@t3tools/client-runtime/state/project-collections";
 import {
   groupIconFallbacks,
@@ -23,6 +41,8 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   FolderPlusIcon,
+  GripVerticalIcon,
+  ListFilterIcon,
   PencilIcon,
   PlusIcon,
   RotateCcwIcon,
@@ -31,11 +51,11 @@ import {
 import { lazy, Suspense, useId, useState } from "react";
 
 import { cn, randomUUID } from "~/lib/utils";
+import { persistClientSettingsPatch, useClientSettings } from "../../hooks/useSettings";
 import {
-  persistClientSettingsPatch,
-  persistClientSettingsUpdate,
-  useClientSettings,
-} from "../../hooks/useSettings";
+  mutateProjectCollections,
+  useConnectedCollectionSyncCount,
+} from "../../state/projectCollectionsSync";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { PROJECT_ICON_COLORS } from "../../projectIconColors";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
@@ -74,13 +94,100 @@ export function deleteProjectCollectionAndClearScope(collectionId: string) {
   if (nextScopeKeys.length !== uiState.sidebarProjectScopeKeys.length) {
     uiState.setSidebarProjectScopeKeys(nextScopeKeys);
   }
-  return persistClientSettingsUpdate((current) => ({
-    ...current,
-    sidebarProjectCollections: deleteProjectCollection(
-      current.sidebarProjectCollections,
-      collectionId,
-    ),
-  }));
+  return mutateProjectCollections((current, now) =>
+    deleteProjectCollectionState(current, collectionId, now),
+  );
+}
+
+function SortableSelectedProjectRow({
+  group,
+  canReorder,
+  isFirst,
+  isLast,
+  onToggle,
+  onMoveUp,
+  onMoveDown,
+}: {
+  readonly group: SidebarProjectSnapshot;
+  readonly canReorder: boolean;
+  readonly isFirst: boolean;
+  readonly isLast: boolean;
+  readonly onToggle: () => void;
+  readonly onMoveUp: () => void;
+  readonly onMoveDown: () => void;
+}) {
+  const gt = useGT();
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    setActivatorNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: group.projectKey, disabled: !canReorder });
+
+  return (
+    <div
+      ref={setNodeRef}
+      data-testid="collection-selected-project-row"
+      data-project-key={group.projectKey}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      className={cn(
+        "flex items-center gap-1 rounded-md bg-accent/40 pr-1 outline-none transition-colors hover:bg-accent/60",
+        isDragging && "relative z-10 bg-background shadow-md ring-1 ring-border",
+      )}
+    >
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={true}
+        onClick={onToggle}
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md py-1.5 pl-2 pr-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <CheckboxMark checked={true} />
+        <ProjectFavicon
+          project={group}
+          fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
+          className="size-4 shrink-0"
+        />
+        <span className="min-w-0 flex-1 truncate text-sm text-foreground">{group.displayName}</span>
+      </button>
+      {canReorder ? (
+        <span className="flex shrink-0 items-center gap-0.5">
+          <span
+            ref={setActivatorNodeRef}
+            {...attributes}
+            {...listeners}
+            aria-label={gt`Drag to reorder ${{ project: group.displayName }}`}
+            className="flex size-6 cursor-grab touch-none items-center justify-center rounded text-muted-foreground/70 outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing"
+          >
+            <GripVerticalIcon aria-hidden className="size-3.5" />
+          </span>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost-muted"
+            disabled={isFirst}
+            aria-label={gt`Move ${{ project: group.displayName }} up`}
+            onClick={onMoveUp}
+          >
+            <ArrowUpIcon aria-hidden />
+          </Button>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost-muted"
+            disabled={isLast}
+            aria-label={gt`Move ${{ project: group.displayName }} down`}
+            onClick={onMoveDown}
+          >
+            <ArrowDownIcon aria-hidden />
+          </Button>
+        </span>
+      ) : null}
+    </div>
+  );
 }
 
 function ProjectCollectionForm({
@@ -106,7 +213,10 @@ function ProjectCollectionForm({
   const collections = normalizeProjectCollections(rawCollections);
   const allGroups = useSidebarProjectGroups();
   const pickableProjects = pickableProjectGroups(allGroups).filter((group) => !group.isScratch);
-  const pickableKeySet = new Set(pickableProjects.map((group) => group.projectKey));
+  const pickableByKey = new Map(
+    pickableProjects.map((group) => [group.projectKey, group] as const),
+  );
+  const pickableKeySet = new Set(pickableByKey.keys());
 
   const [name, setName] = useState(collection?.name ?? "");
   const [icon, setIcon] = useState<ProjectIconOverride | null>(collection?.icon ?? null);
@@ -115,24 +225,70 @@ function ProjectCollectionForm({
   );
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<readonly string[]>(() =>
-    collection ? [...collection.projectKeys] : [...initialProjectKeys],
+    collection ? [...collection.projectKeys] : [...new Set(initialProjectKeys)],
   );
   const [query, setQuery] = useState("");
+  const [showUnassignedOnly, setShowUnassignedOnly] = useState(false);
+  const [unassignedSnapshotKeys, setUnassignedSnapshotKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [saving, setSaving] = useState(false);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
 
   const selectedKeySet = new Set(selectedKeys);
-  const visibleSelectedCount = pickableProjects.filter((group) =>
-    selectedKeySet.has(group.projectKey),
-  ).length;
-  // Keep keys for projects on offline environments or archived projects intact on edit.
+  const visibleSelectedKeys = selectedKeys.filter((key) => pickableKeySet.has(key));
   const hiddenPreservedKeys = selectedKeys.filter((key) => !pickableKeySet.has(key));
-  const normalizedQuery = query.trim().toLowerCase();
-  const filteredProjects =
-    normalizedQuery.length === 0
-      ? pickableProjects
-      : pickableProjects.filter((group) =>
-          group.displayName.toLowerCase().includes(normalizedQuery),
+  const visibleSelectedGroups = visibleSelectedKeys.map((key) => pickableByKey.get(key)!);
+  const unselectedProjects = pickableProjects.filter(
+    (group) => !selectedKeySet.has(group.projectKey),
+  );
+  const visibleSelectedCount = visibleSelectedKeys.length;
+
+  const isCurrentlyUnassigned = (projectKey: string) => {
+    if (selectedKeySet.has(projectKey)) return false;
+    const owner = findCollectionForProject(collections, projectKey);
+    return owner === null || owner.id === collection?.id;
+  };
+  const unassignedCount = pickableProjects.filter((group) =>
+    isCurrentlyUnassigned(group.projectKey),
+  ).length;
+
+  const handleToggleUnassignedOnly = () => {
+    setShowUnassignedOnly((current) => {
+      const next = !current;
+      if (next) {
+        setUnassignedSnapshotKeys(
+          new Set(
+            pickableProjects
+              .filter((group) => isCurrentlyUnassigned(group.projectKey))
+              .map((group) => group.projectKey),
+          ),
         );
+      } else {
+        setUnassignedSnapshotKeys(new Set());
+      }
+      return next;
+    });
+  };
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const isFiltering = showUnassignedOnly || normalizedQuery.length > 0;
+  const filteredProjects = pickableProjects.filter((group) => {
+    if (
+      showUnassignedOnly &&
+      !isCurrentlyUnassigned(group.projectKey) &&
+      !unassignedSnapshotKeys.has(group.projectKey)
+    ) {
+      return false;
+    }
+    if (normalizedQuery.length > 0 && !group.displayName.toLowerCase().includes(normalizedQuery)) {
+      return false;
+    }
+    return true;
+  });
 
   const trimmedName = name.trim();
   const canSave = !saving && trimmedName.length > 0;
@@ -153,22 +309,46 @@ function ProjectCollectionForm({
             : gt`Default folder`;
 
   const toggleProjectKey = (projectKey: string) => {
-    setSelectedKeys((current) =>
-      current.includes(projectKey)
-        ? current.filter((key) => key !== projectKey)
-        : [...current, projectKey],
-    );
+    setSelectedKeys((current) => {
+      if (current.includes(projectKey)) {
+        return current.filter((key) => key !== projectKey);
+      }
+      const visible = current.filter((key) => pickableKeySet.has(key));
+      const hidden = current.filter((key) => !pickableKeySet.has(key));
+      return [...visible, projectKey, ...hidden];
+    });
+  };
+
+  const moveSelectedProject = (projectKey: string, direction: "up" | "down") => {
+    setSelectedKeys((current) => {
+      const visible = current.filter((key) => pickableKeySet.has(key));
+      const hidden = current.filter((key) => !pickableKeySet.has(key));
+      const index = visible.indexOf(projectKey);
+      if (index === -1) return current;
+      const targetIndex = direction === "up" ? index - 1 : index + 1;
+      if (targetIndex < 0 || targetIndex >= visible.length) return current;
+      return [...arrayMove(visible, index, targetIndex), ...hidden];
+    });
+  };
+
+  const handleSelectedDragEnd = (event: DragEndEvent) => {
+    if (event.over === null || event.active.id === event.over.id) return;
+    const activeKey = String(event.active.id);
+    const overKey = String(event.over.id);
+    setSelectedKeys((current) => {
+      const visible = current.filter((key) => pickableKeySet.has(key));
+      const hidden = current.filter((key) => !pickableKeySet.has(key));
+      const oldIndex = visible.indexOf(activeKey);
+      const newIndex = visible.indexOf(overKey);
+      if (oldIndex === -1 || newIndex === -1) return current;
+      return [...arrayMove(visible, oldIndex, newIndex), ...hidden];
+    });
   };
 
   const handleSubmit = async () => {
     if (!canSave) return;
     setSaving(true);
-    const orderedKeys = [
-      ...pickableProjects
-        .filter((group) => selectedKeySet.has(group.projectKey))
-        .map((group) => group.projectKey),
-      ...hiddenPreservedKeys,
-    ];
+    const orderedKeys = [...visibleSelectedKeys, ...hiddenPreservedKeys];
     if (mode === "create") {
       if (collections.length >= MAX_SIDEBAR_PROJECT_COLLECTIONS) {
         setSaving(false);
@@ -179,16 +359,19 @@ function ProjectCollectionForm({
         return;
       }
       const nextId = randomUUID();
-      const saved = await persistClientSettingsUpdate((current) => ({
-        ...current,
-        sidebarProjectCollections: createProjectCollection(current.sidebarProjectCollections, {
-          id: nextId,
-          name: trimmedName,
-          color: icon ? null : legacyColor,
-          icon,
-          projectKeys: orderedKeys,
-        }),
-      }));
+      const saved = await mutateProjectCollections((current, now) =>
+        createProjectCollectionState(
+          current,
+          {
+            id: nextId,
+            name: trimmedName,
+            color: icon ? null : legacyColor,
+            icon,
+            projectKeys: orderedKeys,
+          },
+          now,
+        ),
+      );
       setSaving(false);
       const created = saved.sidebarProjectCollections.find((entry) => entry.id === nextId);
       if (created) onSaved?.(created);
@@ -201,10 +384,9 @@ function ProjectCollectionForm({
       onClose();
       return;
     }
-    const saved = await persistClientSettingsUpdate((current) => ({
-      ...current,
-      sidebarProjectCollections: updateProjectCollection(
-        current.sidebarProjectCollections,
+    const saved = await mutateProjectCollections((current, now) =>
+      updateProjectCollectionState(
+        current,
         collection.id,
         {
           name: trimmedName,
@@ -212,8 +394,9 @@ function ProjectCollectionForm({
           icon,
           projectKeys: orderedKeys,
         },
+        now,
       ),
-    }));
+    );
     setSaving(false);
     const updated = saved.sidebarProjectCollections.find((entry) => entry.id === collection.id);
     if (updated) onSaved?.(updated);
@@ -332,42 +515,130 @@ function ProjectCollectionForm({
                   )}`}
                 </span>
               </div>
-              {pickableProjects.length > 6 ? (
-                <Input
-                  type="text"
-                  role="searchbox"
-                  size="sm"
-                  value={query}
-                  aria-label={gt`Filter projects`}
-                  placeholder={gt`Filter projects...`}
-                  onChange={(event) => setQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (
-                      event.key !== "Escape" ||
-                      event.nativeEvent.isComposing ||
-                      event.keyCode === 229
-                    )
-                      return;
-                    if (!query && !event.repeat) return;
-                    event.stopPropagation();
-                    setQuery("");
-                  }}
-                />
+              {pickableProjects.length > 0 ? (
+                <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <Input
+                      type="text"
+                      role="searchbox"
+                      size="sm"
+                      value={query}
+                      aria-label={gt`Filter projects`}
+                      placeholder={gt`Filter projects...`}
+                      onChange={(event) => setQuery(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (
+                          event.key !== "Escape" ||
+                          event.nativeEvent.isComposing ||
+                          event.keyCode === 229
+                        )
+                          return;
+                        if (!query && !event.repeat) return;
+                        event.stopPropagation();
+                        setQuery("");
+                      }}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={showUnassignedOnly ? "default" : "outline"}
+                    aria-pressed={showUnassignedOnly}
+                    onClick={handleToggleUnassignedOnly}
+                    className="shrink-0"
+                  >
+                    <ListFilterIcon aria-hidden />
+                    {gt`Unassigned (${{ count: unassignedCount }})`}
+                  </Button>
+                </div>
               ) : null}
-              <div className="h-52 rounded-lg border border-border/70 bg-muted/20">
+              <div className="h-60 rounded-lg border border-border/70 bg-muted/20">
                 <ScrollArea scrollFade>
                   {pickableProjects.length === 0 ? (
                     <p className="px-3 py-8 text-center text-xs text-muted-foreground">
                       <T>Add projects to your workspace to assign them here.</T>
                     </p>
-                  ) : filteredProjects.length === 0 ? (
-                    <p className="px-3 py-8 text-center text-xs text-muted-foreground">
-                      <T>No matching projects.</T>
-                    </p>
+                  ) : isFiltering ? (
+                    filteredProjects.length === 0 ? (
+                      <p className="px-3 py-8 text-center text-xs text-muted-foreground">
+                        {showUnassignedOnly && normalizedQuery.length === 0 ? (
+                          <T>All projects are already assigned to collections.</T>
+                        ) : (
+                          <T>No matching projects.</T>
+                        )}
+                      </p>
+                    ) : (
+                      <div className="flex flex-col gap-0.5 p-1">
+                        {filteredProjects.map((group) => {
+                          const checked = selectedKeySet.has(group.projectKey);
+                          const owner = findCollectionForProject(collections, group.projectKey);
+                          const inOtherCollection =
+                            owner !== null && owner.id !== collection?.id ? owner : null;
+                          return (
+                            <button
+                              key={group.projectKey}
+                              type="button"
+                              role="checkbox"
+                              aria-checked={checked}
+                              onClick={() => toggleProjectKey(group.projectKey)}
+                              className={cn(
+                                "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                                checked && "bg-accent/40",
+                              )}
+                            >
+                              <CheckboxMark checked={checked} />
+                              <ProjectFavicon
+                                project={group}
+                                fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
+                                className="size-4 shrink-0"
+                              />
+                              <span className="min-w-0 flex-1 truncate text-sm text-foreground">
+                                {group.displayName}
+                              </span>
+                              {inOtherCollection ? (
+                                <span className="max-w-32 shrink-0 truncate rounded-sm bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
+                                  {gt`In ${{ collection: inOtherCollection.name }}`}
+                                </span>
+                              ) : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )
                   ) : (
                     <div className="flex flex-col gap-0.5 p-1">
-                      {filteredProjects.map((group) => {
-                        const checked = selectedKeySet.has(group.projectKey);
+                      {visibleSelectedGroups.length > 0 ? (
+                        <DndContext
+                          sensors={sensors}
+                          collisionDetection={closestCenter}
+                          modifiers={[restrictToVerticalAxis, restrictToParentElement]}
+                          onDragEnd={handleSelectedDragEnd}
+                        >
+                          <SortableContext
+                            items={visibleSelectedKeys}
+                            strategy={verticalListSortingStrategy}
+                          >
+                            <div className="flex flex-col gap-0.5">
+                              {visibleSelectedGroups.map((group, index) => (
+                                <SortableSelectedProjectRow
+                                  key={group.projectKey}
+                                  group={group}
+                                  canReorder={visibleSelectedGroups.length > 1}
+                                  isFirst={index === 0}
+                                  isLast={index === visibleSelectedGroups.length - 1}
+                                  onToggle={() => toggleProjectKey(group.projectKey)}
+                                  onMoveUp={() => moveSelectedProject(group.projectKey, "up")}
+                                  onMoveDown={() => moveSelectedProject(group.projectKey, "down")}
+                                />
+                              ))}
+                            </div>
+                          </SortableContext>
+                        </DndContext>
+                      ) : null}
+                      {visibleSelectedGroups.length > 0 && unselectedProjects.length > 0 ? (
+                        <div className="my-1 border-t border-border/50" />
+                      ) : null}
+                      {unselectedProjects.map((group) => {
                         const owner = findCollectionForProject(collections, group.projectKey);
                         const inOtherCollection =
                           owner !== null && owner.id !== collection?.id ? owner : null;
@@ -376,14 +647,11 @@ function ProjectCollectionForm({
                             key={group.projectKey}
                             type="button"
                             role="checkbox"
-                            aria-checked={checked}
+                            aria-checked={false}
                             onClick={() => toggleProjectKey(group.projectKey)}
-                            className={cn(
-                              "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                              checked && "bg-accent/40",
-                            )}
+                            className="flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                           >
-                            <CheckboxMark checked={checked} />
+                            <CheckboxMark checked={false} />
                             <ProjectFavicon
                               project={group}
                               fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
@@ -573,6 +841,7 @@ function ManageProjectCollectionsBody({ onClose }: { readonly onClose: () => voi
   );
   const rawCollections = useClientSettings((settings) => settings.sidebarProjectCollections);
   const collections = normalizeProjectCollections(rawCollections);
+  const connectedSyncCount = useConnectedCollectionSyncCount();
   const projectGroups = useSidebarProjectGroups();
   const projectByKey = new Map(projectGroups.map((group) => [group.projectKey, group] as const));
 
@@ -602,14 +871,9 @@ function ManageProjectCollectionsBody({ onClose }: { readonly onClose: () => voi
     }));
 
   const handleMove = (collectionId: string, direction: "up" | "down") => {
-    void persistClientSettingsUpdate((current) => ({
-      ...current,
-      sidebarProjectCollections: moveProjectCollection(
-        current.sidebarProjectCollections,
-        collectionId,
-        direction,
-      ),
-    }));
+    void mutateProjectCollections((current, now) =>
+      moveProjectCollectionState(current, collectionId, direction, now),
+    );
   };
 
   return (
@@ -686,11 +950,24 @@ function ManageProjectCollectionsBody({ onClose }: { readonly onClose: () => voi
 
           <div className="flex min-h-0 flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-muted-foreground">
-                <T>
-                  Collections (<Var>{collections.length}</Var>)
-                </T>
-              </span>
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-muted-foreground">
+                  <T>
+                    Collections (<Var>{collections.length}</Var>)
+                  </T>
+                </span>
+                {connectedSyncCount > 1 ? (
+                  <span className="rounded-sm bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
+                    {gt`${plural(
+                      { count: connectedSyncCount },
+                      {
+                        one: part`Synced across ${{ count: connectedSyncCount }} environment`,
+                        other: part`Synced across ${{ count: connectedSyncCount }} environments`,
+                      },
+                    )}`}
+                  </span>
+                ) : null}
+              </div>
               <Button
                 type="button"
                 size="xs"

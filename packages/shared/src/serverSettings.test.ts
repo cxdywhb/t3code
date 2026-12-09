@@ -709,4 +709,26 @@ describe("resolveSpeechPostProcessingModelSelection", () => {
         .speechPostProcessingModelSelection,
     ).toBeNull();
   });
+
+  it("replaces sidebarProjectCollections and sidebarProjectCollectionsDeletedAt wholesale", () => {
+    const initial = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      sidebarProjectCollections: [
+        { id: "fe", name: "Frontend", projectKeys: ["repo:web"], updatedAt: 10 },
+      ],
+      sidebarProjectCollectionsUpdatedAt: 10,
+      sidebarProjectCollectionsDeletedAt: { oldA: 5, oldB: 6 },
+    });
+    expect(initial.sidebarProjectCollections).toHaveLength(1);
+    expect(initial.sidebarProjectCollectionsUpdatedAt).toBe(10);
+    expect(initial.sidebarProjectCollectionsDeletedAt).toEqual({ oldA: 5, oldB: 6 });
+
+    const pruned = applyServerSettingsPatch(initial, {
+      sidebarProjectCollections: [],
+      sidebarProjectCollectionsUpdatedAt: 20,
+      sidebarProjectCollectionsDeletedAt: { fe: 20 },
+    });
+    expect(pruned.sidebarProjectCollections).toEqual([]);
+    expect(pruned.sidebarProjectCollectionsUpdatedAt).toBe(20);
+    expect(pruned.sidebarProjectCollectionsDeletedAt).toEqual({ fe: 20 });
+  });
 });

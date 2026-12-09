@@ -1604,4 +1604,108 @@ describe("sidebar project collections", () => {
       ),
     ).toHaveLength(1);
   });
+
+  it("filters unassigned projects in collection edit dialog, reorders member projects manually, and reorders via folder context menu", async () => {
+    using stack = new DisposableStack();
+    const aura = project("aura");
+    const web = project("web");
+    const api = project("api");
+    const docs = project("docs");
+    setupCollectionMocks(stack, {
+      projects: [aura, web, api, docs],
+      threads: [],
+      boringSidebar: true,
+      collections: [
+        {
+          id: "fe",
+          name: "Frontend",
+          color: "blue",
+          projectKeys: ["local:/projects/aura", "local:/projects/web"],
+        },
+        {
+          id: "be",
+          name: "Backend",
+          color: "emerald",
+          projectKeys: ["local:/projects/api"],
+        },
+      ],
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    const readFrontendOrder = () =>
+      [
+        ...screen.container.querySelectorAll(
+          '[data-testid="sidebar-project-folder"][data-nested-in-collection="true"]',
+        ),
+      ]
+        .slice(0, 3)
+        .map(
+          (node) =>
+            node.querySelector("[data-sidebar-row]")?.getAttribute("data-sidebar-row") ?? "",
+        );
+
+    // Open Edit collection dialog for Frontend.
+    const frontendCollection = screen.getByTestId("sidebar-project-collection").first();
+    await userEvent.click(frontendCollection.getByRole("button", { name: /^Frontend/ }), {
+      button: "right",
+    });
+    await userEvent.click(page.getByRole("menuitem", { name: "Edit collection…" }));
+
+    const dialog = page.getByRole("dialog", { name: "Edit project collection" });
+    await expect.element(dialog).toBeVisible();
+
+    // Only "docs" is unassigned (aura/web belong to Frontend, api belongs to Backend).
+    const unassignedToggle = dialog.getByRole("button", { name: "Unassigned (1)" });
+    await expect.element(unassignedToggle).toBeVisible();
+    await userEvent.click(unassignedToggle);
+    await expect.element(unassignedToggle).toHaveAttribute("aria-pressed", "true");
+    await expect.element(dialog.getByRole("checkbox", { name: "docs" })).toBeVisible();
+    await expect.element(dialog.getByRole("checkbox", { name: "api" })).not.toBeInTheDocument();
+    await expect.element(dialog.getByRole("checkbox", { name: "aura" })).not.toBeInTheDocument();
+
+    // Toggling "docs" on keeps it visible in the filtered list so it can be unchecked again.
+    await userEvent.click(dialog.getByRole("checkbox", { name: "docs" }));
+    await expect
+      .element(dialog.getByRole("checkbox", { name: "docs" }))
+      .toHaveAttribute("aria-checked", "true");
+
+    // Turning off the Unassigned filter reveals selected rows pinned at the top with reorder controls.
+    await userEvent.click(dialog.getByRole("button", { name: "Unassigned (0)" }));
+    const moveWebUp = dialog.getByRole("button", { name: "Move web up" });
+    await expect.element(moveWebUp).toBeVisible();
+    await userEvent.click(moveWebUp);
+
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await expect.element(dialog).not.toBeInTheDocument();
+
+    expect(readFrontendOrder()).toEqual([
+      "folder:local:/projects/web",
+      "folder:local:/projects/aura",
+      "folder:local:/projects/docs",
+    ]);
+
+    // Also verify direct folder context menu reordering moves "docs" up before "aura".
+    const docsFolderButton = screen.container.querySelector(
+      '[data-sidebar-row="folder:local:/projects/docs"]',
+    );
+    expect(docsFolderButton).not.toBeNull();
+    await userEvent.click(docsFolderButton!, { button: "right" });
+    const collectionSubmenu = page.getByRole("menuitem", { name: "Collection (Frontend)" });
+    await expect.element(collectionSubmenu).toBeVisible();
+    await userEvent.hover(collectionSubmenu);
+    const moveInCollectionUp = page.getByRole("menuitem", { name: "Move up in collection" });
+    await expect.element(moveInCollectionUp).toBeVisible();
+    await userEvent.click(moveInCollectionUp);
+
+    expect(readFrontendOrder()).toEqual([
+      "folder:local:/projects/web",
+      "folder:local:/projects/docs",
+      "folder:local:/projects/aura",
+    ]);
+  });
 });
