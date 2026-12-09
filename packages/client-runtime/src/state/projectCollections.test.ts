@@ -20,11 +20,13 @@ function makeCollection(
   name: string,
   projectKeys: readonly string[] = [],
   color?: SidebarProjectCollection["color"],
+  icon?: SidebarProjectCollection["icon"],
 ): SidebarProjectCollection {
   return {
     id,
     name,
     ...(color !== undefined ? { color } : {}),
+    ...(icon !== undefined ? { icon } : {}),
     projectKeys: [...projectKeys],
   };
 }
@@ -83,6 +85,28 @@ describe("projectCollections", () => {
     const deleted = deleteProjectCollection(reordered, "be");
     expect(deleted.map((c) => c.id)).toEqual(["fe", "rn"]);
     expect(findCollectionForProject(deleted, "web")).toBeNull();
+
+    const withIcon = createProjectCollection(deleted, {
+      id: "icons",
+      name: "Icons",
+      icon: { kind: "emoji", emoji: "🚀" },
+      projectKeys: [],
+    });
+    expect(withIcon.at(-1)?.icon).toEqual({ kind: "emoji", emoji: "🚀" });
+
+    const withLucideIcon = updateProjectCollection(withIcon, "icons", {
+      icon: { kind: "lucide", name: "rocket", color: "orange" },
+    });
+    expect(withLucideIcon.at(-1)?.icon).toEqual({
+      kind: "lucide",
+      name: "rocket",
+      color: "orange",
+    });
+
+    const clearedIcon = updateProjectCollection(withLucideIcon, "icons", {
+      icon: null,
+    });
+    expect(clearedIcon.at(-1)?.icon).toBeUndefined();
   });
 
   it("resolves collection scopes cleanly and preserves empty collection scopes", () => {

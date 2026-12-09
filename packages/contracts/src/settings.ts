@@ -44,7 +44,12 @@ import {
   ProviderOptionSelections,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { ProjectIconColor, ProjectScript, type ProjectMutation } from "./project.ts";
+import {
+  ProjectIconColor,
+  ProjectIconOverride,
+  ProjectScript,
+  type ProjectMutation,
+} from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
 import {
@@ -111,6 +116,7 @@ export const SidebarProjectCollection = Schema.Struct({
   id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_SIDEBAR_PROJECT_COLLECTION_NAME_LENGTH)),
   color: Schema.optionalKey(ProjectIconColor),
+  icon: Schema.optionalKey(ProjectIconOverride),
   projectKeys: Schema.Array(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),

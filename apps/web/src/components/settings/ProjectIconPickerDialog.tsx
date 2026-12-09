@@ -2,7 +2,7 @@ import { deriveProjectIdentity } from "../../projectIdentity";
 import { ProjectMonogram } from "../ProjectMonogram";
 import type { ProjectIconColor, ProjectIconOverride } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import { createElement, useState } from "react";
+import { createElement, type ReactNode, useState } from "react";
 import {
   filterProjectIconNames,
   firstEmoji,
@@ -47,12 +47,20 @@ export function ProjectIconPickerDialog({
   open,
   onOpenChange,
   onSelect,
+  title,
+  defaultIconName,
+  defaultColor,
+  onReset,
 }: {
   readonly current: ProjectIconOverride | null;
   readonly projectName: string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onSelect: (icon: ProjectIconOverride) => void;
+  readonly title?: ReactNode | undefined;
+  readonly defaultIconName?: string | undefined;
+  readonly defaultColor?: ProjectIconColor | undefined;
+  readonly onReset?: (() => void) | undefined;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -61,6 +69,10 @@ export function ProjectIconPickerDialog({
         <ProjectIconPickerBody
           current={current}
           projectName={projectName}
+          title={title}
+          defaultIconName={defaultIconName}
+          defaultColor={defaultColor}
+          onReset={onReset}
           onClose={() => onOpenChange(false)}
           onSelect={onSelect}
         />
@@ -72,11 +84,19 @@ export function ProjectIconPickerDialog({
 function ProjectIconPickerBody({
   current,
   projectName,
+  title,
+  defaultIconName = DEFAULT_ICON,
+  defaultColor,
+  onReset,
   onClose,
   onSelect,
 }: {
   readonly current: ProjectIconOverride | null;
   readonly projectName: string;
+  readonly title?: ReactNode | undefined;
+  readonly defaultIconName?: string | undefined;
+  readonly defaultColor?: ProjectIconColor | undefined;
+  readonly onReset?: (() => void) | undefined;
   readonly onClose: () => void;
   readonly onSelect: (icon: ProjectIconOverride) => void;
 }) {
@@ -85,10 +105,10 @@ function ProjectIconPickerBody({
   const automatic = deriveProjectIdentity(projectName);
   const [mode, setMode] = useState<ProjectIconOverride["kind"]>(current?.kind ?? "lucide");
   const [iconName, setIconName] = useState<string>(
-    current?.kind === "lucide" ? current.name : DEFAULT_ICON,
+    current?.kind === "lucide" ? current.name : defaultIconName,
   );
   const [color, setColor] = useState<ProjectIconColor>(
-    current && current.kind !== "emoji" ? current.color : automatic.color,
+    current && current.kind !== "emoji" ? current.color : (defaultColor ?? automatic.color),
   );
   const [letters, setLetters] = useState(
     current?.kind === "monogram" ? current.text : automatic.monogram,
@@ -116,9 +136,7 @@ function ProjectIconPickerBody({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>
-          <T>Choose project icon</T>
-        </DialogTitle>
+        <DialogTitle>{title ?? <T>Choose project icon</T>}</DialogTitle>
         <DialogDescription>
           <T>Choose an icon, emoji, or monogram.</T>
         </DialogDescription>
@@ -287,10 +305,24 @@ function ProjectIconPickerBody({
         )}
       </DialogPanel>
       <DialogFooter>
-        <Button variant="outline" onClick={onClose}>
+        {onReset ? (
+          <div className="mr-auto">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                onReset();
+                onClose();
+              }}
+            >
+              <T>Reset</T>
+            </Button>
+          </div>
+        ) : null}
+        <Button type="button" variant="outline" onClick={onClose}>
           <T>Cancel</T>
         </Button>
-        <Button onClick={save} disabled={mode === "monogram" && !validMonogram}>
+        <Button type="button" onClick={save} disabled={mode === "monogram" && !validMonogram}>
           <T>Save icon</T>
         </Button>
       </DialogFooter>

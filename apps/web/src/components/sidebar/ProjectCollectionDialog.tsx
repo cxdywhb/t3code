@@ -15,19 +15,20 @@ import {
   MAX_SIDEBAR_PROJECT_COLLECTION_NAME_LENGTH,
   MAX_SIDEBAR_PROJECT_COLLECTIONS,
   type ProjectIconColor,
+  type ProjectIconOverride,
   type SidebarProjectCollection,
 } from "@t3tools/contracts";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
-  FolderIcon,
   FolderPlusIcon,
   PencilIcon,
   PlusIcon,
+  RotateCcwIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useId, useState } from "react";
+import { lazy, Suspense, useId, useState } from "react";
 
 import { cn, randomUUID } from "~/lib/utils";
 import {
@@ -36,7 +37,7 @@ import {
   useClientSettings,
 } from "../../hooks/useSettings";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
-import { PROJECT_ICON_COLORS, projectIconColorClassName } from "../../projectIconColors";
+import { PROJECT_ICON_COLORS } from "../../projectIconColors";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useUiStateStore } from "../../uiStateStore";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -55,9 +56,17 @@ import {
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { ScrollArea } from "../ui/scroll-area";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Switch } from "../ui/switch";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
+import { ProjectCollectionIcon } from "./ProjectCollectionIcon";
+
+const ProjectIconPickerDialog = lazy(() =>
+  import("../settings/ProjectIconPickerDialog").then((module) => ({
+    default: module.ProjectIconPickerDialog,
+  })),
+);
 
 export function deleteProjectCollectionAndClearScope(collectionId: string) {
   const uiState = useUiStateStore.getState();
@@ -100,7 +109,11 @@ function ProjectCollectionForm({
   const pickableKeySet = new Set(pickableProjects.map((group) => group.projectKey));
 
   const [name, setName] = useState(collection?.name ?? "");
-  const [color, setColor] = useState<ProjectIconColor | null>(collection?.color ?? null);
+  const [icon, setIcon] = useState<ProjectIconOverride | null>(collection?.icon ?? null);
+  const [legacyColor, setLegacyColor] = useState<ProjectIconColor | null>(
+    collection?.icon ? null : (collection?.color ?? null),
+  );
+  const [iconPickerOpen, setIconPickerOpen] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<readonly string[]>(() =>
     collection ? [...collection.projectKeys] : [...initialProjectKeys],
   );
@@ -123,7 +136,21 @@ function ProjectCollectionForm({
 
   const trimmedName = name.trim();
   const canSave = !saving && trimmedName.length > 0;
-  const previewColorClass = color ? projectIconColorClassName(color) : "text-muted-foreground";
+  const hasCustomIcon = icon !== null || legacyColor !== null;
+  const colorLabel = (value: ProjectIconColor) => {
+    const matched = PROJECT_ICON_COLORS.find((option) => option.value === value);
+    return matched ? m(matched.label) : value;
+  };
+  const iconSummary =
+    icon?.kind === "lucide"
+      ? `${icon.name} · ${colorLabel(icon.color)}`
+      : icon?.kind === "monogram"
+        ? `${icon.text} · ${colorLabel(icon.color)}`
+        : icon?.kind === "emoji"
+          ? `${icon.emoji} ${gt`Emoji`}`
+          : legacyColor !== null
+            ? colorLabel(legacyColor)
+            : gt`Default folder`;
 
   const toggleProjectKey = (projectKey: string) => {
     setSelectedKeys((current) =>
@@ -157,7 +184,8 @@ function ProjectCollectionForm({
         sidebarProjectCollections: createProjectCollection(current.sidebarProjectCollections, {
           id: nextId,
           name: trimmedName,
-          color,
+          color: icon ? null : legacyColor,
+          icon,
           projectKeys: orderedKeys,
         }),
       }));
@@ -180,7 +208,8 @@ function ProjectCollectionForm({
         collection.id,
         {
           name: trimmedName,
-          color,
+          color: icon ? null : legacyColor,
+          icon,
           projectKeys: orderedKeys,
         },
       ),
@@ -201,236 +230,273 @@ function ProjectCollectionForm({
   };
 
   return (
-    <form
-      className="flex min-h-0 flex-col"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void handleSubmit();
-      }}
-    >
-      <DialogHeader>
-        <DialogTitle>
-          {mode === "create" ? <T>New project collection</T> : <T>Edit project collection</T>}
-        </DialogTitle>
-        <DialogDescription>
-          <T>Group related projects together without moving folders or threads.</T>
-        </DialogDescription>
-      </DialogHeader>
-      <DialogPanel className="flex min-h-0 flex-col">
-        <div className="flex min-h-0 flex-col gap-4">
-          <div className="grid gap-1.5">
-            <Label htmlFor={nameId}>
-              <T>Name</T>
-            </Label>
-            <div className="flex items-center gap-2">
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-muted/40">
-                <FolderIcon aria-hidden className={cn("size-4", previewColorClass)} />
-              </span>
-              <div className="min-w-0 flex-1">
-                <Input
-                  id={nameId}
-                  value={name}
-                  maxLength={MAX_SIDEBAR_PROJECT_COLLECTION_NAME_LENGTH}
-                  placeholder={gt`e.g. Frontend, Mobile, Work`}
-                  onChange={(event) => setName(event.target.value)}
-                  disabled={saving}
-                  required
-                  autoFocus
-                />
+    <>
+      <form
+        className="flex min-h-0 flex-col"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void handleSubmit();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {mode === "create" ? <T>New project collection</T> : <T>Edit project collection</T>}
+          </DialogTitle>
+          <DialogDescription>
+            <T>Group related projects together without moving folders or threads.</T>
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel className="flex min-h-0 flex-col">
+          <div className="flex min-h-0 flex-col gap-4">
+            <div className="grid gap-1.5">
+              <Label htmlFor={nameId}>
+                <T>Name</T>
+              </Label>
+              <div className="flex items-center gap-2">
+                <SharedTooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      disabled={saving}
+                      aria-label={gt`Choose collection icon`}
+                      onClick={() => setIconPickerOpen(true)}
+                      className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border bg-muted/40 outline-none transition-colors hover:border-foreground/30 hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                    />
+                  }
+                  label={<T>Choose icon</T>}
+                >
+                  <ProjectCollectionIcon icon={icon} color={legacyColor} className="size-4" />
+                </SharedTooltipTrigger>
+                <div className="min-w-0 flex-1">
+                  <Input
+                    id={nameId}
+                    value={name}
+                    maxLength={MAX_SIDEBAR_PROJECT_COLLECTION_NAME_LENGTH}
+                    placeholder={gt`e.g. Frontend, Mobile, Work`}
+                    onChange={(event) => setName(event.target.value)}
+                    disabled={saving}
+                    required
+                    autoFocus
+                  />
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="grid gap-2">
-            <span className="text-xs font-medium text-muted-foreground">
-              <T>Folder color</T>
-            </span>
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label={gt`Folder color`}>
-              <button
-                type="button"
-                aria-label={gt`Default color`}
-                aria-pressed={color === null}
-                className={cn(
-                  "flex size-6 cursor-pointer items-center justify-center rounded-full border border-transparent outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                  color === null && "border-foreground/64",
-                )}
-                onClick={() => setColor(null)}
-              >
-                <span className="size-4 rounded-full border border-border bg-muted-foreground/30" />
-              </button>
-              {PROJECT_ICON_COLORS.map((option) => (
-                <button
-                  key={option.value}
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-foreground">
+                  <T>Collection icon</T>
+                </div>
+                <div className="truncate text-xs text-muted-foreground">{iconSummary}</div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {hasCustomIcon ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost-muted"
+                    disabled={saving}
+                    onClick={() => {
+                      setIcon(null);
+                      setLegacyColor(null);
+                    }}
+                  >
+                    <RotateCcwIcon aria-hidden />
+                    <T>Reset</T>
+                  </Button>
+                ) : null}
+                <Button
                   type="button"
-                  aria-label={m(option.label)}
-                  aria-pressed={color === option.value}
-                  className={cn(
-                    "flex size-6 cursor-pointer items-center justify-center rounded-full border border-transparent outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                    color === option.value && "border-foreground/64",
-                  )}
-                  onClick={() => setColor(option.value)}
+                  size="xs"
+                  variant="outline"
+                  disabled={saving}
+                  onClick={() => setIconPickerOpen(true)}
                 >
-                  <span className={cn("size-4 rounded-full", option.swatchClassName)} />
-                </button>
-              ))}
+                  <T>Choose icon</T>
+                </Button>
+              </div>
             </div>
-          </div>
 
-          <div className="flex min-h-0 flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-muted-foreground">
-                <T>Projects</T>
-              </span>
-              <span className="text-xs tabular-nums text-muted-foreground">
-                {gt`${plural(
-                  { count: visibleSelectedCount },
-                  {
-                    one: part`${{ count: visibleSelectedCount }} selected`,
-                    other: part`${{ count: visibleSelectedCount }} selected`,
-                  },
-                )}`}
-              </span>
-            </div>
-            {pickableProjects.length > 6 ? (
-              <Input
-                type="text"
-                role="searchbox"
-                size="sm"
-                value={query}
-                aria-label={gt`Filter projects`}
-                placeholder={gt`Filter projects...`}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (
-                    event.key !== "Escape" ||
-                    event.nativeEvent.isComposing ||
-                    event.keyCode === 229
-                  )
-                    return;
-                  if (!query && !event.repeat) return;
-                  event.stopPropagation();
-                  setQuery("");
-                }}
-              />
-            ) : null}
-            <div className="h-52 rounded-lg border border-border/70 bg-muted/20">
-              <ScrollArea scrollFade>
-                {pickableProjects.length === 0 ? (
-                  <p className="px-3 py-8 text-center text-xs text-muted-foreground">
-                    <T>Add projects to your workspace to assign them here.</T>
-                  </p>
-                ) : filteredProjects.length === 0 ? (
-                  <p className="px-3 py-8 text-center text-xs text-muted-foreground">
-                    <T>No matching projects.</T>
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-0.5 p-1">
-                    {filteredProjects.map((group) => {
-                      const checked = selectedKeySet.has(group.projectKey);
-                      const owner = findCollectionForProject(collections, group.projectKey);
-                      const inOtherCollection =
-                        owner !== null && owner.id !== collection?.id ? owner : null;
-                      return (
-                        <button
-                          key={group.projectKey}
-                          type="button"
-                          role="checkbox"
-                          aria-checked={checked}
-                          onClick={() => toggleProjectKey(group.projectKey)}
-                          className={cn(
-                            "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                            checked && "bg-accent/40",
-                          )}
-                        >
-                          <CheckboxMark checked={checked} />
-                          <ProjectFavicon
-                            project={group}
-                            fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
-                            className="size-4 shrink-0"
-                          />
-                          <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-                            {group.displayName}
-                          </span>
-                          {inOtherCollection ? (
-                            <span className="max-w-32 shrink-0 truncate rounded-sm bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
-                              {gt`In ${{ collection: inOtherCollection.name }}`}
+            <div className="flex min-h-0 flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted-foreground">
+                  <T>Projects</T>
+                </span>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {gt`${plural(
+                    { count: visibleSelectedCount },
+                    {
+                      one: part`${{ count: visibleSelectedCount }} selected`,
+                      other: part`${{ count: visibleSelectedCount }} selected`,
+                    },
+                  )}`}
+                </span>
+              </div>
+              {pickableProjects.length > 6 ? (
+                <Input
+                  type="text"
+                  role="searchbox"
+                  size="sm"
+                  value={query}
+                  aria-label={gt`Filter projects`}
+                  placeholder={gt`Filter projects...`}
+                  onChange={(event) => setQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key !== "Escape" ||
+                      event.nativeEvent.isComposing ||
+                      event.keyCode === 229
+                    )
+                      return;
+                    if (!query && !event.repeat) return;
+                    event.stopPropagation();
+                    setQuery("");
+                  }}
+                />
+              ) : null}
+              <div className="h-52 rounded-lg border border-border/70 bg-muted/20">
+                <ScrollArea scrollFade>
+                  {pickableProjects.length === 0 ? (
+                    <p className="px-3 py-8 text-center text-xs text-muted-foreground">
+                      <T>Add projects to your workspace to assign them here.</T>
+                    </p>
+                  ) : filteredProjects.length === 0 ? (
+                    <p className="px-3 py-8 text-center text-xs text-muted-foreground">
+                      <T>No matching projects.</T>
+                    </p>
+                  ) : (
+                    <div className="flex flex-col gap-0.5 p-1">
+                      {filteredProjects.map((group) => {
+                        const checked = selectedKeySet.has(group.projectKey);
+                        const owner = findCollectionForProject(collections, group.projectKey);
+                        const inOtherCollection =
+                          owner !== null && owner.id !== collection?.id ? owner : null;
+                        return (
+                          <button
+                            key={group.projectKey}
+                            type="button"
+                            role="checkbox"
+                            aria-checked={checked}
+                            onClick={() => toggleProjectKey(group.projectKey)}
+                            className={cn(
+                              "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                              checked && "bg-accent/40",
+                            )}
+                          >
+                            <CheckboxMark checked={checked} />
+                            <ProjectFavicon
+                              project={group}
+                              fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
+                              className="size-4 shrink-0"
+                            />
+                            <span className="min-w-0 flex-1 truncate text-sm text-foreground">
+                              {group.displayName}
                             </span>
-                          ) : null}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </ScrollArea>
+                            {inOtherCollection ? (
+                              <span className="max-w-32 shrink-0 truncate rounded-sm bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
+                                {gt`In ${{ collection: inOtherCollection.name }}`}
+                              </span>
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </ScrollArea>
+              </div>
+              {hiddenPreservedKeys.length > 0 ? (
+                <p className="text-2xs text-muted-foreground">
+                  {gt`${plural(
+                    { count: hiddenPreservedKeys.length },
+                    {
+                      one: part`${{ count: hiddenPreservedKeys.length }} archived or offline project in this collection will be kept.`,
+                      other: part`${{ count: hiddenPreservedKeys.length }} archived or offline projects in this collection will be kept.`,
+                    },
+                  )}`}
+                </p>
+              ) : null}
             </div>
-            {hiddenPreservedKeys.length > 0 ? (
-              <p className="text-2xs text-muted-foreground">
-                {gt`${plural(
-                  { count: hiddenPreservedKeys.length },
-                  {
-                    one: part`${{ count: hiddenPreservedKeys.length }} archived or offline project in this collection will be kept.`,
-                    other: part`${{ count: hiddenPreservedKeys.length }} archived or offline projects in this collection will be kept.`,
-                  },
-                )}`}
-              </p>
-            ) : null}
-          </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/35 px-3 py-2 text-xs text-muted-foreground">
-            <span className="min-w-0 flex-1 leading-relaxed">
-              {boringSidebarEnabled ? (
-                <T>
-                  Project folders mode is active: this collection appears as a collapsible folder
-                  above its projects in the sidebar.
-                </T>
-              ) : (
-                <T>
-                  Inbox mode is active: collections filter threads from the project picker. Enable
-                  Project folders to view them as a nested tree.
-                </T>
-              )}
-            </span>
-            {!boringSidebarEnabled ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/35 px-3 py-2 text-xs text-muted-foreground">
+              <span className="min-w-0 flex-1 leading-relaxed">
+                {boringSidebarEnabled ? (
+                  <T>
+                    Project folders mode is active: this collection appears as a collapsible folder
+                    above its projects in the sidebar.
+                  </T>
+                ) : (
+                  <T>
+                    Inbox mode is active: collections filter threads from the project picker. Enable
+                    Project folders to view them as a nested tree.
+                  </T>
+                )}
+              </span>
+              {!boringSidebarEnabled ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => void persistClientSettingsPatch({ boringSidebarEnabled: true })}
+                >
+                  <T>Use Project folders</T>
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        </DialogPanel>
+        <DialogFooter>
+          {mode === "edit" && collection ? (
+            <div className="mr-auto">
               <Button
                 type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => void persistClientSettingsPatch({ boringSidebarEnabled: true })}
+                variant="destructive-outline"
+                disabled={saving}
+                onClick={() => void handleDelete()}
               >
-                <T>Use Project folders</T>
+                <Trash2Icon aria-hidden />
+                <T>Delete</T>
               </Button>
-            ) : null}
-          </div>
-        </div>
-      </DialogPanel>
-      <DialogFooter>
-        {mode === "edit" && collection ? (
-          <div className="mr-auto">
-            <Button
-              type="button"
-              variant="destructive-outline"
-              disabled={saving}
-              onClick={() => void handleDelete()}
-            >
-              <Trash2Icon aria-hidden />
-              <T>Delete</T>
-            </Button>
-          </div>
-        ) : null}
-        <DialogClose render={<Button type="button" variant="outline" />}>
-          <T>Cancel</T>
-        </DialogClose>
-        <Button type="submit" disabled={!canSave}>
-          {mode === "create" ? (
-            <T>Create</T>
-          ) : saving ? (
-            <T>Saving…</T>
-          ) : (
-            <T context="verb, saves collection changes">Save</T>
-          )}
-        </Button>
-      </DialogFooter>
-    </form>
+            </div>
+          ) : null}
+          <DialogClose render={<Button type="button" variant="outline" />}>
+            <T>Cancel</T>
+          </DialogClose>
+          <Button type="submit" disabled={!canSave}>
+            {mode === "create" ? (
+              <T>Create</T>
+            ) : saving ? (
+              <T>Saving…</T>
+            ) : (
+              <T context="verb, saves collection changes">Save</T>
+            )}
+          </Button>
+        </DialogFooter>
+      </form>
+      {iconPickerOpen ? (
+        <Suspense fallback={null}>
+          <ProjectIconPickerDialog
+            current={icon}
+            projectName={trimmedName || collection?.name || gt`Collection`}
+            title={<T>Choose collection icon</T>}
+            defaultColor={legacyColor ?? undefined}
+            open
+            onOpenChange={setIconPickerOpen}
+            onSelect={(nextIcon) => {
+              setIcon(nextIcon);
+              setLegacyColor(null);
+            }}
+            onReset={
+              hasCustomIcon
+                ? () => {
+                    setIcon(null);
+                    setLegacyColor(null);
+                  }
+                : undefined
+            }
+          />
+        </Suspense>
+      ) : null}
+    </>
   );
 }
 
@@ -665,15 +731,16 @@ function ManageProjectCollectionsBody({ onClose }: { readonly onClose: () => voi
                         const found = projectByKey.get(key);
                         return found && !found.archived ? [found] : [];
                       });
-                      const colorClass = collection.color
-                        ? projectIconColorClassName(collection.color)
-                        : "text-muted-foreground";
                       return (
                         <div
                           key={collection.id}
                           className="flex items-center gap-2.5 px-3 py-2.5 transition-colors hover:bg-muted/30"
                         >
-                          <FolderIcon aria-hidden className={cn("size-4 shrink-0", colorClass)} />
+                          <ProjectCollectionIcon
+                            icon={collection.icon}
+                            color={collection.color}
+                            className="size-4"
+                          />
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-sm font-medium text-foreground">
                               {collection.name}

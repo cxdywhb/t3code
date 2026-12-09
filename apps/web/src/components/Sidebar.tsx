@@ -180,7 +180,7 @@ import { registerAdvanceToNextThread } from "../advanceToNextThread";
 import { registerSettleAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
 import { persistClientSettingsUpdate, useClientSettings } from "../hooks/useSettings";
-import { projectIconColorClassName } from "../projectIconColors";
+import { ProjectCollectionIcon } from "./sidebar/ProjectCollectionIcon";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
@@ -4068,13 +4068,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     }
                   >
                     {activeCollection !== null ? (
-                      <FolderIcon
-                        className={cn(
-                          "size-4",
-                          activeCollection.color
-                            ? projectIconColorClassName(activeCollection.color)
-                            : undefined,
-                        )}
+                      <ProjectCollectionIcon
+                        icon={activeCollection.icon}
+                        color={activeCollection.color}
+                        className="size-4"
+                        defaultColorClassName="text-current"
                       />
                     ) : scopedProjectGroups.length > 1 ? (
                       <span className="flex shrink-0">
@@ -4226,9 +4224,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           : null;
                         if (collection) {
                           const isSelected = projectScopeKeys.includes(item.value);
-                          const colorClass = collection.color
-                            ? projectIconColorClassName(collection.color)
-                            : "text-muted-foreground";
                           const activeMemberCount = collection.projectKeys.filter((key) => {
                             const member = projectGroupByScopeKey.get(key);
                             return member !== undefined && !member.archived;
@@ -4252,7 +4247,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               }}
                             >
                               <ProjectScopeRowIcon isSelected={isSelected}>
-                                <FolderIcon className={cn("size-4 shrink-0", colorClass)} />
+                                <ProjectCollectionIcon
+                                  icon={collection.icon}
+                                  color={collection.color}
+                                  className="size-4"
+                                />
                               </ProjectScopeRowIcon>
                               <span className="min-w-0 flex-1 truncate text-sm font-medium">
                                 {collection.name}
@@ -4430,14 +4429,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 data-testid="sidebar-active-collection-banner"
                 className="mt-1.5 flex items-center gap-2 rounded-md border border-sidebar-border/70 bg-sidebar-control-surface px-2 py-1 text-xs"
               >
-                <FolderIcon
-                  aria-hidden
-                  className={cn(
-                    "size-3.5 shrink-0",
-                    activeCollection.color
-                      ? projectIconColorClassName(activeCollection.color)
-                      : "text-sidebar-muted-foreground",
-                  )}
+                <ProjectCollectionIcon
+                  icon={activeCollection.icon}
+                  color={activeCollection.color}
+                  className="size-3.5"
+                  defaultColorClassName="text-sidebar-muted-foreground"
                 />
                 <span className="min-w-0 flex-1 truncate font-medium text-sidebar-foreground">
                   {activeCollection.name}

@@ -2,6 +2,7 @@ import {
   MAX_SIDEBAR_PROJECT_COLLECTION_NAME_LENGTH,
   MAX_SIDEBAR_PROJECT_COLLECTIONS,
   type ProjectIconColor,
+  type ProjectIconOverride,
   type SidebarProjectCollection,
 } from "@t3tools/contracts";
 
@@ -73,6 +74,7 @@ export function normalizeProjectCollections(
       id,
       name,
       ...(entry.color !== undefined ? { color: entry.color } : {}),
+      ...(entry.icon !== undefined ? { icon: entry.icon } : {}),
       projectKeys,
     });
   }
@@ -100,6 +102,7 @@ export function createProjectCollection(
     readonly id: string;
     readonly name: string;
     readonly color?: ProjectIconColor | null | undefined;
+    readonly icon?: ProjectIconOverride | null | undefined;
     readonly projectKeys?: ReadonlyArray<string> | undefined;
   },
 ): SidebarProjectCollection[] {
@@ -127,6 +130,7 @@ export function createProjectCollection(
       id,
       name,
       ...(input.color != null ? { color: input.color } : {}),
+      ...(input.icon != null ? { icon: input.icon } : {}),
       projectKeys: [...claimed],
     },
   ];
@@ -138,6 +142,7 @@ export function updateProjectCollection(
   patch: {
     readonly name?: string | undefined;
     readonly color?: ProjectIconColor | null | undefined;
+    readonly icon?: ProjectIconOverride | null | undefined;
     readonly projectKeys?: ReadonlyArray<string> | undefined;
   },
 ): SidebarProjectCollection[] {
@@ -150,6 +155,8 @@ export function updateProjectCollection(
 
   const nextColor =
     patch.color === null ? undefined : patch.color !== undefined ? patch.color : existing.color;
+  const nextIcon =
+    patch.icon === null ? undefined : patch.icon !== undefined ? patch.icon : existing.icon;
   const nextKeys =
     patch.projectKeys !== undefined ? sanitizeProjectKeys(patch.projectKeys) : existing.projectKeys;
   const claimedByTarget = new Set(nextKeys);
@@ -160,6 +167,7 @@ export function updateProjectCollection(
         id: collection.id,
         name: nextName,
         ...(nextColor !== undefined ? { color: nextColor } : {}),
+        ...(nextIcon !== undefined ? { icon: nextIcon } : {}),
         projectKeys: nextKeys,
       };
     }

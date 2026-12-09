@@ -23981,8 +23981,6 @@
   "4ae0fd11f7858501": "folders groups nested tree collections organize projects subprojects sidebar",
   "9b6315eef6c3aa7f": "Maximum number of project collections reached",
   "3a69b69fd0e6a989": "e.g. Frontend, Mobile, Work",
-  "d07999e9e576dd8a": "Folder color",
-  "764401b752ff9b17": "Default color",
   "216e31aa2e6a06b0": "Filter projects",
   "6218ca35ba8ce98b": "Filter projects...",
   "9f9349e928b31dd4": ["In ", ["collection"]],
@@ -24014,7 +24012,6 @@
   "404958c9fc584b8a": "New project collection",
   "39abcc9314fa46bb": "Edit project collection",
   "e091544a4f50b3ed": "Group related projects together without moving folders or threads.",
-  "e2691b4720b28060": "Folder color",
   "3a16e63273d7d383": "Projects",
   "312f8191089d7310": "Add projects to your workspace to assign them here.",
   "f73254212aefaf61": "Project folders mode is active: this collection appears as a collapsible folder above its projects in the sidebar.",
@@ -24049,5 +24046,10 @@
   "3e794cd0c8dcd89d": ["Collection options for ", ["collection"]],
   "7ca68cbc7f1b670a": "Collection options",
   "183c5755cb49ffb5": "No projects in collection",
-  "2b9bc0c6a51dc3e9": "No active threads"
+  "2b9bc0c6a51dc3e9": "No active threads",
+  "99787fcc8906b220": "Emoji",
+  "4fc83d1c1f8d08dc": "Default folder",
+  "0a371bc18e0e00ad": "Choose collection icon",
+  "4bfe97b60b5af098": "Collection icon",
+  "e3807efeed689895": "Choose collection icon"
 }

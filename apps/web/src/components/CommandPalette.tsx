@@ -129,7 +129,7 @@ import {
   projectCollectionScopeKey,
 } from "@t3tools/client-runtime/state/project-collections";
 import { useClientSettings } from "../hooks/useSettings";
-import { projectIconColorClassName } from "../projectIconColors";
+import { ProjectCollectionIcon } from "./sidebar/ProjectCollectionIcon";
 import { useUiStateStore } from "../uiStateStore";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
@@ -1874,11 +1874,11 @@ function OpenCommandPaletteDialog(props: {
       title: gt`Filter sidebar: ${{ collection: collection.name }}`,
       description: gt`Show only projects in this collection`,
       icon: (
-        <FolderIcon
-          className={cn(
-            ITEM_ICON_CLASS,
-            collection.color ? projectIconColorClassName(collection.color) : undefined,
-          )}
+        <ProjectCollectionIcon
+          icon={collection.icon}
+          color={collection.color}
+          className={ITEM_ICON_CLASS}
+          defaultColorClassName="text-current"
         />
       ),
       run: async () => {

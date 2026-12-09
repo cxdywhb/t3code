@@ -1582,10 +1582,22 @@ describe("sidebar project collections", () => {
     const dialog = page.getByRole("dialog", { name: "New project collection" });
     await expect.element(dialog).toBeVisible();
     await userEvent.fill(dialog.getByRole("textbox", { name: "Name" }), "Frontend");
+    await userEvent.click(dialog.getByRole("button", { name: "Choose collection icon" }));
+
+    const iconDialog = page.getByRole("dialog", { name: "Choose collection icon" });
+    await expect.element(iconDialog).toBeVisible();
+    await userEvent.click(iconDialog.getByRole("button", { name: "Emoji" }));
+    await userEvent.click(iconDialog.getByRole("button", { name: "Rocket" }));
+    await userEvent.click(iconDialog.getByRole("button", { name: "Save icon" }));
+
+    await expect.element(iconDialog).not.toBeInTheDocument();
+    await expect.element(dialog).toBeVisible();
     await userEvent.click(dialog.getByRole("button", { name: "Create" }));
 
     await expect.element(dialog).not.toBeInTheDocument();
-    await expect.element(screen.getByTestId("sidebar-project-collection")).toBeVisible();
+    const collectionHeader = screen.getByTestId("sidebar-project-collection");
+    await expect.element(collectionHeader).toBeVisible();
+    expect(collectionHeader.element().textContent).toContain("🚀");
     expect(
       screen.container.querySelectorAll(
         '[data-testid="sidebar-project-folder"][data-nested-in-collection="true"]',

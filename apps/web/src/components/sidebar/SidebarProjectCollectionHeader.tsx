@@ -1,17 +1,17 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ContextMenuSource, SidebarProjectCollection } from "@t3tools/contracts";
-import { ChevronDownIcon, FolderIcon, FolderOpenIcon, MoreHorizontalIcon } from "lucide-react";
+import { ChevronDownIcon, MoreHorizontalIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { memo } from "react";
 
 import { cn } from "~/lib/utils";
 import { contextMenuSourceOf } from "../../contextMenuSource";
-import { projectIconColorClassName } from "../../projectIconColors";
 import { useUiStateStore } from "../../uiStateStore";
 import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../Sidebar.logic";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { ProjectCollectionIcon } from "./ProjectCollectionIcon";
 
 const COLLECTION_DOT_CLASS_NAME = {
   attention: "bg-warning",
@@ -65,9 +65,6 @@ export const SidebarProjectCollectionHeader = memo(function SidebarProjectCollec
     : null;
   const trailingCount = collapsed ? hiddenThreads.length : projectCount;
   const hasCount = trailingCount > 0;
-  const iconColorClass = collection.color
-    ? projectIconColorClassName(collection.color)
-    : "text-sidebar-foreground/70";
 
   return (
     <li
@@ -90,11 +87,13 @@ export const SidebarProjectCollectionHeader = memo(function SidebarProjectCollec
         }}
         className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        {collapsed ? (
-          <FolderIcon aria-hidden className={cn("size-4 shrink-0", iconColorClass)} />
-        ) : (
-          <FolderOpenIcon aria-hidden className={cn("size-4 shrink-0", iconColorClass)} />
-        )}
+        <ProjectCollectionIcon
+          icon={collection.icon}
+          color={collection.color}
+          open={!collapsed}
+          className="size-4"
+          defaultColorClassName="text-sidebar-foreground/70"
+        />
         <span className="min-w-0 flex-1 truncate text-sm font-semibold text-sidebar-foreground">
           {collection.name}
         </span>
