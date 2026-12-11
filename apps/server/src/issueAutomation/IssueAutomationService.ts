@@ -136,6 +136,7 @@ import type {
   PlatformIssueSummary,
 } from "./plugin/IssuePlatformPlugin.ts";
 import * as PluginRegistry from "./plugin/PluginRegistry.ts";
+import { repairBuildInstructions, resolveRepairBuild } from "./repairBuild.ts";
 
 const MODEL_INACTIVITY_TIMEOUT_MS = 25 * 60 * 1000;
 const MISSING_FINAL_REPORT = "missingFinalReport";
@@ -266,6 +267,7 @@ function buildDiagnosisPrompt(input: {
     "3. `## 修复方案与改动说明`：列出实际修改的文件及核心逻辑变更（只读模式下给出具体修改建议代码）；",
     "4. `## 验证结果`：说明编译、类型检查或单元测试的执行情况与结论。",
     "",
+    ...(input.actionMode === "auto_resolve" ? [repairBuildInstructions(input.detail), ""] : []),
     ISSUE_AUTOMATION_COMMENT_INSTRUCTIONS,
   ]
     .filter((line) => line !== undefined)
@@ -1528,7 +1530,11 @@ const make = Effect.gen(function* () {
   );
 
   const resolveCommittedRepair = Effect.fn("IssueAutomationService.resolveCommittedRepair")(
-    function* (task: IssueAutomationTask, sync: IssueAutomationWorkspaceSync) {
+    function* (
+      task: IssueAutomationTask,
+      sync: IssueAutomationWorkspaceSync,
+      manual?: { buildId: string; comment?: string; instanceKey?: string },
+    ) {
       if (
         task.actionMode !== "auto_resolve" ||
         !sync.resolveAfterCommit ||
@@ -1548,6 +1554,7 @@ const make = Effect.gen(function* () {
             task.connectorId,
             task.scopeId,
             task,
+            manual?.instanceKey,
           );
           const detail = yield* plugin.getIssueDetail({
             credentials,
@@ -1565,14 +1572,26 @@ const make = Effect.gen(function* () {
               operation: "resolveCommittedRepair",
               detail: "连接器缺少标记已解决的权限。",
             });
-          const comment = formatIssueAutomationWriteBackComment(task.diagnosisReport ?? "");
+          const selection = manual
+            ? {
+                build: detail.availableBuilds.find((build) => build.id === manual.buildId),
+                error: "所选版本已变更。",
+              }
+            : resolveRepairBuild(detail, task.diagnosisReport ?? "");
+          if (!selection.build)
+            return yield* new IssueAutomationError({
+              operation: "resolveCommittedRepair",
+              detail: `${selection.error}请在缺陷状态菜单中选择解决版本，或更新禅道版本后重试。`,
+            });
+          const comment =
+            manual?.comment || formatIssueAutomationWriteBackComment(task.diagnosisReport ?? "");
           const response = yield* plugin.writeBack({
             credentials,
             action: {
               kind: "resolve",
               issueKey: task.issueKey,
               resolution: "fixed",
-              resolvedBuild: detail.openedBuild || "trunk",
+              resolvedBuild: selection.build.id,
               comment,
             },
           });
@@ -1584,7 +1603,7 @@ const make = Effect.gen(function* () {
           return {
             issueStatus: "resolved",
             commentSyncedAt: yield* nowIso,
-            message: "代码已提交，修复报告已写回禅道，问题已标记为「已解决」。",
+            message: `代码已提交，修复报告已写回禅道，问题已标记为「已解决」，解决版本为「${selection.build.name}」。`,
           };
         }),
       );
@@ -4546,6 +4565,41 @@ const make = Effect.gen(function* () {
         operation: "writeBack",
         detail: "任务与当前连接或缺陷不匹配。",
       });
+    if (
+      linkedTask?.stage === "writing_back" &&
+      linkedTask.workspaceSync?.resolveAfterCommit &&
+      input.action.kind === "resolve"
+    )
+      return yield* new IssueAutomationError({
+        operation: "writeBack",
+        detail: "任务已有同步操作正在进行。",
+      });
+    if (
+      linkedTask?.stage === "needs_human" &&
+      linkedTask.actionMode === "auto_resolve" &&
+      linkedTask.workspaceSync?.resolveAfterCommit &&
+      linkedTask.workspaceSync.status === "committed" &&
+      input.action.kind === "resolve" &&
+      input.action.resolution === "fixed" &&
+      input.action.resolvedBuild
+    ) {
+      const sync = linkedTask.workspaceSync;
+      const manual = {
+        buildId: input.action.resolvedBuild,
+        ...(input.instanceKey ? { instanceKey: input.instanceKey } : {}),
+        ...(input.action.comment ? { comment: input.action.comment } : {}),
+      };
+      const result = yield* withRepairClaim(
+        linkedTask.id,
+        resolveCommittedRepair(linkedTask, sync, manual),
+      );
+      if (result.stage !== "completed")
+        return yield* new IssueAutomationError({
+          operation: "writeBack",
+          detail: result.lastError ?? "禅道写回未完成。",
+        });
+      return { ok: true };
+    }
     const { connector, plugin, credentials } = yield* readConnectorCredentials(
       input.connectorId,
       input.action.kind === "create" ? input.action.scopeId : linkedTask?.scopeId,
@@ -4557,12 +4611,20 @@ const make = Effect.gen(function* () {
         operation: "writeBack",
         detail: "请刷新客户端，确认当前实例后再操作。",
       });
-    if (linkedTask)
-      yield* plugin.getIssueDetail({
+    if (linkedTask) {
+      const detail = yield* plugin.getIssueDetail({
         credentials,
         scopeId: linkedTask.scopeId,
         issueKey: linkedTask.issueKey,
       });
+      if (
+        input.action.kind === "resolve" &&
+        linkedTask.workspaceSync?.resolveAfterCommit &&
+        linkedTask.stateSyncedAt &&
+        (detail.status === "resolved" || detail.status === "closed")
+      )
+        return { ok: true };
+    }
     if (
       (linkedTask?.actionMode === "auto_resolve" || linkedTask?.execution?.requiresWorkspaceSync) &&
       input.action.kind === "resolve" &&

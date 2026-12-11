@@ -63,6 +63,7 @@ import * as IssueAutomationService from "./IssueAutomationService.ts";
 import { resolveTargetRepositories } from "./MultiRepoRouter.ts";
 import type { IssuePlatformPlugin, PlatformIssueDetail } from "./plugin/IssuePlatformPlugin.ts";
 import * as PluginRegistry from "./plugin/PluginRegistry.ts";
+import { resolveRepairBuild } from "./repairBuild.ts";
 
 describe("ZenTaoClient helpers", () => {
   it("normalizes page URLs and controller suffixes to the ZenTao root", () => {
@@ -114,6 +115,34 @@ describe("ZenTaoClient helpers", () => {
     ]);
     expect(sorted.map((s) => s.id)).toEqual(["105", "83", "22", "9"]);
   });
+});
+
+it("matches only a unique release build for the repaired platforms", () => {
+  const detail = {
+    openedBuild: "12,27",
+    availableBuilds: [
+      { id: "12", name: "固件1" },
+      { id: "27", name: "米家170，穿戴45" },
+      { id: "83", name: "米家171, 穿戴46" },
+      { id: "90", name: "米家175，穿戴45" },
+    ],
+  };
+  const report = (home: string, wear: string) =>
+    `发布版本：固件1 → =\n发布版本：米家170 → ${home}\n发布版本：穿戴45 → ${wear}`;
+  expect(resolveRepairBuild(detail, report("+1", "+1")).build?.id).toBe("83");
+  expect(resolveRepairBuild(detail, report("米家175", "=")).build?.id).toBe("90");
+  expect(resolveRepairBuild(detail, report("+1", "待确认")).build).toBeUndefined();
+  expect(resolveRepairBuild(detail, report("+1", "=")).build).toBeUndefined();
+  expect(resolveRepairBuild(detail, "").build).toBeUndefined();
+  expect(
+    resolveRepairBuild(
+      {
+        ...detail,
+        availableBuilds: [...detail.availableBuilds, { id: "99", name: "米家171，穿戴46" }],
+      },
+      report("+1", "+1"),
+    ).build,
+  ).toBeUndefined();
 });
 
 describe("MultiRepoRouter", () => {
@@ -261,7 +290,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     let holdWriteBack = false;
     const writeStarted = yield* Deferred.make<void>();
     const releaseWrite = yield* Deferred.make<void>();
-    const autoResolveIssues = ["2860", "2861", "2862", "2863", "2864", "2865", "2866"];
+    const autoResolveIssues = ["2860", "2861", "2862", "2863", "2864", "2865", "2866", "2867"];
     let repairWaitTimedOut = false;
     const timeoutRunId = RunId.make("run:issue-2846:timeout");
     let failedModelRun: OrchestrationV2Run | undefined;
@@ -525,6 +554,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     });
     const repairReport = [
       "Applied and tested the repair",
+      "发布版本：v1.1.9 → +1",
       "",
       "## 禅道评论",
       "问题原因：保存记录后，列表仍显示旧数据。",
@@ -703,7 +733,12 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
                           ? "米家反馈日志，反馈 ID 4120"
                           : detail.stepsMarkdown,
                     statusLabel: "激活",
-                    availableBuilds: [{ id: "7", name: "v1.2.0" }],
+                    openedBuild: "2",
+                    availableBuilds: [
+                      { id: "2", name: "v1.1.9" },
+                      { id: "7", name: "v1.2.0" },
+                      ...(issueKey === "2867" ? [] : [{ id: "62", name: "v1.1.10" }]),
+                    ],
                   }
                 : detail,
             );
@@ -1706,6 +1741,20 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         "Failure",
       );
       expect((yield* repository.getTask(autoMain.id))?.stage).toBe("writing_back");
+      expect(
+        (yield* Effect.result(
+          service.writeBack({
+            connectorId: connector.id,
+            action: {
+              kind: "resolve",
+              taskId: autoMain.id,
+              issueKey: "2860",
+              resolution: "fixed",
+              resolvedBuild: "7",
+            },
+          }),
+        ))._tag,
+      ).toBe("Failure");
       yield* Deferred.succeed(releaseWrite, undefined);
       yield* Fiber.join(writing);
       holdWriteBack = false;
@@ -1736,7 +1785,36 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         workspaceSync: { status: "committed" },
         issueStatus: "resolved",
       });
-      expect(writeBacks.at(-1)).toMatchObject({ kind: "resolve", issueKey: "2862" });
+      expect(writeBacks.at(-1)).toMatchObject({
+        kind: "resolve",
+        issueKey: "2862",
+        resolvedBuild: "62",
+      });
+      writeBacks.length = 0;
+      const unknownBuild = (yield* autoResolve("2867")).tasks[0]!;
+      yield* whenSettled(unknownBuild.id);
+      expect(yield* repository.getTask(unknownBuild.id)).toMatchObject({
+        stage: "needs_human",
+        workspaceSync: { status: "committed" },
+        stateSyncedAt: null,
+        lastError: expect.stringContaining("v1.1.10"),
+      });
+      expect(writeBacks).toHaveLength(0);
+      yield* service.writeBack({
+        connectorId: connector.id,
+        action: {
+          kind: "resolve",
+          taskId: unknownBuild.id,
+          issueKey: "2867",
+          resolution: "fixed",
+          resolvedBuild: "7",
+        },
+      });
+      expect(yield* repository.getTask(unknownBuild.id)).toMatchObject({
+        stage: "completed",
+        issueStatus: "resolved",
+      });
+      expect(writeBacks).toMatchObject([{ kind: "resolve", resolvedBuild: "7" }]);
       writeBacks.length = 0;
       const localOnly = (yield* autoResolve("2863", false)).tasks[0]!;
       yield* whenSettled(localOnly.id);
