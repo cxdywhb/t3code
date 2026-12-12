@@ -165,6 +165,8 @@ import Migration0148 from "./Migrations/148_WorkflowRunResultPreviews.ts";
 import Migration0149 from "./Migrations/149_DropCommandReceiptSequenceIndex.ts";
 
 import Migration0150 from "./Migrations/150_StripStoredToolOutputImageBytes.ts";
+import Migration0151 from "./Migrations/151_RefreshLinkLabelSearchText.ts";
+import Migration0152 from "./Migrations/152_ScheduledTaskGateScript.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -318,6 +320,8 @@ const migrationEntries = [
   [148, "WorkflowRunResultPreviews", Migration0148],
   [149, "DropCommandReceiptSequenceIndex", Migration0149],
   [150, "StripStoredToolOutputImageBytes", Migration0150],
+  [151, "RefreshLinkLabelSearchText", Migration0151],
+  [152, "ScheduledTaskGateScript", Migration0152],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -469,6 +473,8 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
            OR (migration_id = 131 AND name = 'WorkflowRunResultPreviews')
            OR (migration_id = 132 AND name = 'DropCommandReceiptSequenceIndex')
            OR (migration_id = 133 AND name = 'StripStoredToolOutputImageBytes')
+           OR (migration_id = 134 AND name = 'RefreshLinkLabelSearchText')
+           OR (migration_id = 135 AND name = 'ScheduledTaskGateScript')
            OR (migration_id = 126 AND name = 'IssueAutomationWorkspaceSync')
            OR (migration_id = 127 AND name = 'IssueAutomationThreadTitles')
            OR (migration_id = 128 AND name = 'IssueAutomationOutcomes')

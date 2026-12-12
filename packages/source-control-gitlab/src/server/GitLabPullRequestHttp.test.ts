@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { DEFAULT_SERVER_SETTINGS, PositiveInt } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
@@ -94,6 +95,7 @@ function makeHttpPrHarness(input: {
     Layer.provide(cliSubprocessLayer),
     Layer.provide(httpLayer),
     Layer.provide(credentialsLayer),
+    Layer.provide(NodeCrypto.layerDigest),
   );
   const fullLayer = Layer.mergeAll(
     hostLayer,

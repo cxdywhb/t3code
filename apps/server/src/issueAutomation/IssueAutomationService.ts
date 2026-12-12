@@ -1,5 +1,5 @@
 import * as UserInputAdmission from "../orchestration-v2/UserInputAdmission.ts";
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Worktree evidence staging uses the host filesystem and Git subprocesses.
 import * as NodeCrypto from "node:crypto";
 import { connectorInstanceKey } from "./connectorInstanceKey.ts";
 import { makeEvidenceInputs, pruneIssueEvidence } from "./IssueEvidenceStorage.ts";

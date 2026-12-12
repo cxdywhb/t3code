@@ -52,6 +52,8 @@ const USAGE_OUTPUT = {
   },
 };
 
+const USER_HOME = "/t3-test-user-home";
+
 const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 const setupProbe = Effect.fn("setupProbe")(function* (input: {
@@ -76,7 +78,7 @@ const setupProbe = Effect.fn("setupProbe")(function* (input: {
   const usage = yield* makeAntigravityUsageProbe({
     profileDirectory,
     authMethod: "oauth-personal",
-    environment: { PATH: "/usr/bin:/bin" },
+    environment: { PATH: "/usr/bin:/bin", HOME: USER_HOME },
     executable: Effect.succeed({
       executablePath,
       version: input.version === undefined ? "1.5.22" : input.version,
@@ -134,6 +136,21 @@ describe("Antigravity usage limits", () => {
             windowDurationMins: 300,
           },
         ]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("keeps an unsigned instance isolated from a signed-in user home", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const limits = yield* probeWith({
+          signedIn: false,
+          script: [
+            `[ "$HOME" = ${USER_HOME} ] || { echo 'Error: Please sign in to view account usage.' >&2; exit 1; }`,
+            `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+          ].join("\n"),
+        });
+        expect(limits.unavailable?.reason).toBe("unsupported");
+        expect(limits.windows).toHaveLength(0);
       }).pipe(Effect.scoped),
     );
 
@@ -250,7 +267,6 @@ describe("Antigravity usage limits", () => {
           expect((yield* usage.probe).accountEmailPrefix).toBe("first");
           expect(yield* fs.exists(legacyToken)).toBe(false);
           expect(yield* fs.exists(path.join(profile, "antigravity-oauth-token"))).toBe(true);
-          yield* usage.clear;
           yield* fs.writeFileString(status, '{"email":"second@example.net"}');
           expect((yield* usage.probe).accountEmailPrefix).toBe("second");
           yield* usage.clear;

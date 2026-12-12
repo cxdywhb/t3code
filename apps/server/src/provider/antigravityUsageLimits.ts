@@ -148,10 +148,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       yield* fs.remove(path.join(legacyDirectory, "antigravity-oauth-token"), { force: true });
     }
   }).pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.void));
-  let accountPrefix: string | undefined;
-  const clear = Effect.sync(() => {
-    accountPrefix = undefined;
-  }).pipe(Effect.andThen(removeLegacyCopy));
+  const clear = removeLegacyCopy;
 
   const read = Effect.gen(function* () {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
@@ -161,7 +158,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     }
     yield* removeLegacyCopy;
     if (!(yield* fs.exists(path.join(acpDirectory, "antigravity-oauth-token")))) {
-      accountPrefix = undefined;
       return makeUnavailableUsageLimits({
         checkedAt,
         reason: "unsupported",
@@ -212,16 +208,13 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     if (Number(exitCode) === 0) {
       const limits = antigravityUsageOutputToLimits(stdout.text, checkedAt);
       if (limits.unavailable) return limits;
-      return {
-        limits,
-        readPrefix: readAntigravityAccountPrefix(executable.executablePath, env).pipe(
-          Effect.provideService(FileSystem.FileSystem, fs),
-          Effect.provideService(Path.Path, path),
-        ),
-      };
+      const prefix = yield* readAntigravityAccountPrefix(executable.executablePath, env).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, path),
+      );
+      return prefix ? { ...limits, accountEmailPrefix: prefix } : limits;
     }
     if (/please sign in/i.test(stderr.text)) {
-      accountPrefix = undefined;
       return makeUnavailableUsageLimits({
         checkedAt,
         reason: "unsupported",
@@ -248,17 +241,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   return {
     probe: read.pipe(
       Effect.timeout("30 seconds"),
-      Effect.flatMap((result) => {
-        if (!("readPrefix" in result)) return Effect.succeed(result);
-        if (accountPrefix)
-          return Effect.succeed({ ...result.limits, accountEmailPrefix: accountPrefix });
-        return result.readPrefix.pipe(
-          Effect.map((prefix) => {
-            accountPrefix = prefix;
-            return prefix ? { ...result.limits, accountEmailPrefix: prefix } : result.limits;
-          }),
-        );
-      }),
       Effect.scoped,
       Effect.catch(() =>
         Effect.map(DateTime.now, (now) =>

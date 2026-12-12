@@ -55,7 +55,7 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
-  it.effect.each(["valid", "upstream-126", "upstream-133", "wrong-index", "unknown-id"] as const)(
+  it.effect.each(["valid", "upstream-126", "upstream-135", "wrong-index", "unknown-id"] as const)(
     "reconciles upstream 121 atomically (%s)",
     (scenario) =>
       Effect.gen(function* () {
@@ -75,7 +75,7 @@ describe("runMigrations", () => {
         (119, 'WorkflowRunSubject'), (120, 'PeerLinkReachabilityErrors'), (121, 'AgentFeedbackErrorCode')`;
         if (scenario === "unknown-id")
           yield* sql`INSERT INTO effect_sql_migrations (migration_id,name) VALUES (122,'UnknownMigration')`;
-        if (scenario === "upstream-126" || scenario === "upstream-133") {
+        if (scenario === "upstream-126" || scenario === "upstream-135") {
           yield* WorkflowOpenedRunReceipts;
           yield* WorkflowRunTagIndex;
           yield* PullRequestThreadIndex;
@@ -86,7 +86,7 @@ describe("runMigrations", () => {
             (122,'WorkflowOpenedRunReceipts'), (123,'WorkflowRunTagIndex'),
             (124,'PullRequestThreadIndex'), (125,'WorkflowRunReferenceLookup'), (126,'ScheduledTaskPendingOutcome')`;
         }
-        if (scenario === "upstream-133") {
+        if (scenario === "upstream-135") {
           yield* ScheduledRunPromptIndex;
           yield* RunRestartContinuationIndex;
           yield* PendingSettleScripts;
@@ -102,13 +102,15 @@ describe("runMigrations", () => {
           yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES
             (127,'ScheduledRunPromptIndex'), (128,'RunRestartContinuationIndex'),
             (129,'PendingSettleScripts'), (130,'CleanMessageSearchIndex'), (131,'WorkflowRunResultPreviews'),
-            (132,'DropCommandReceiptSequenceIndex'), (133,'StripStoredToolOutputImageBytes')`;
+            (132,'DropCommandReceiptSequenceIndex'), (133,'StripStoredToolOutputImageBytes'),
+            (134,'RefreshLinkLabelSearchText'), (135,'ScheduledTaskGateScript')`;
+          yield* sql`ALTER TABLE scheduled_tasks ADD COLUMN gate_script TEXT`;
         }
         const before = yield* history;
-        if (scenario === "valid" || scenario === "upstream-126" || scenario === "upstream-133") {
+        if (scenario === "valid" || scenario === "upstream-126" || scenario === "upstream-135") {
           yield* runMigrations();
           assert.deepStrictEqual(yield* history, migrationManifest);
-          if (scenario === "upstream-126" || scenario === "upstream-133") {
+          if (scenario === "upstream-126" || scenario === "upstream-135") {
             assert.deepStrictEqual(yield* sql`SELECT * FROM workflow_opened_run_receipts`, [
               { workflow: "demo", idempotency_key: "original" },
             ]);
@@ -118,7 +120,7 @@ describe("runMigrations", () => {
           name IN ('issue_automation_tasks','pr_review_presets')`,
             2,
           );
-          if (scenario === "upstream-133") {
+          if (scenario === "upstream-135") {
             assert.deepStrictEqual(
               yield* sql`SELECT run_id, preview_json FROM workflow_run_result_previews`,
               [{ run_id: "original", preview_json: '{"ok":true}' }],
@@ -139,12 +141,12 @@ describe("runMigrations", () => {
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("upgrades fork 126 exactly once", () =>
+  it.effect("upgrades fork 150 exactly once", () =>
     Effect.gen(function* () {
-      yield* runMigrations({ toMigrationInclusive: 126 });
+      yield* runMigrations({ toMigrationInclusive: 150 });
       assert.deepStrictEqual(
         yield* runMigrations(),
-        migrationManifest.filter(([id]) => id > 126),
+        migrationManifest.filter(([id]) => id > 150),
       );
       assert.deepStrictEqual(yield* runMigrations(), []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),

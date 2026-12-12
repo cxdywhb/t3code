@@ -1319,7 +1319,7 @@ function RenderedMarkdownSurface({
     <ChunkedMarkdown
       key={revealRequestId}
       revealLine={revealLine}
-      {...splitMarkdown(contents, undefined, { math })}
+      {...splitMarkdown(contents, undefined, { math, mathHtmlBlocks: true })}
       cwd={cwd}
       relativePath={relativePath}
       threadRef={threadRef}

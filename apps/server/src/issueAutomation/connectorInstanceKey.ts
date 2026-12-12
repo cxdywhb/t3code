@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Node crypto derives the persistent connector identifier.
 import * as NodeCrypto from "node:crypto";
 
 export function connectorInstanceKey(connector: {

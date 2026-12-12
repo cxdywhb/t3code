@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - One-shot packaging and GitHub release command.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- One-shot packaging and GitHub release command.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

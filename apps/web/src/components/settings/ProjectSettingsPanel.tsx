@@ -19,7 +19,10 @@ import {
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
 import { mutateProjectCollections } from "../../state/projectCollectionsSync";
 import { ProjectCollectionDialog } from "../sidebar/ProjectCollectionDialog";
-import { derivePhysicalProjectKey } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  derivePhysicalProjectKey,
+  SCRATCH_PROJECT_TITLE,
+} from "@t3tools/client-runtime/state/project-grouping";
 import {
   PROJECT_GROUPING_MODE_LABELS,
   withProjectGroupingOverride,
@@ -53,7 +56,6 @@ import {
   defaultProjectIcon,
   hasDefaultProjectIcon,
   projectGroupTitleNeedsUpdate,
-  SCRATCH_PROJECT_TITLE,
   scopeProjectSettingsGroup,
 } from "./ProjectSettingsPanel.logic";
 import { useSettingsProjectGroups } from "./useSettingsProjectGroups";

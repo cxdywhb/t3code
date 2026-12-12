@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- fingerprint and rotate synchronously so a reconnect cannot interleave with either operation.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- fingerprint and rotate synchronously so a reconnect cannot interleave with either operation.
 import * as NodeCrypto from "node:crypto";
 import * as Schema from "effect/Schema";
 

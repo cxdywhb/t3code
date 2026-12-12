@@ -4,6 +4,7 @@ import {
   applyPullRequestFilterChange,
   parsePullRequestQuery,
   pullRequestMenuFilters,
+  typedAuthorsConflict,
 } from "@t3tools/client-runtime/pull-request-query";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { DEFAULT_SERVER_SETTINGS, resolveOriginOnlyRepositoryIdentity } from "@t3tools/contracts";
@@ -269,8 +270,14 @@ export function PullRequestsScreen(
       ...controls,
       filters: pullRequestMenuFilters(parsePullRequestQuery(typedQuery).filters, controls.filters),
     },
-    onChange: (next) => {
-      const update = applyPullRequestFilterChange(typedQuery, controls.filters, next.filters);
+    hidesAuthor: typedAuthorsConflict(parsePullRequestQuery(typedQuery).filters),
+    onChange: (next, reset) => {
+      const update = applyPullRequestFilterChange(
+        typedQuery,
+        controls.filters,
+        next.filters,
+        reset,
+      );
       listControls.setControls(environmentId, { ...next, filters: update.filters });
       if (update.query !== typedQuery)
         workspace.dispatch({ type: "query", tab: "pullRequests", query: update.query });

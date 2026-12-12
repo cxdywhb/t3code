@@ -229,11 +229,16 @@ const CLEARED_TABLES: ReadonlyArray<string> = [
 const PROVIDER_SESSIONS_TABLE = "orchestration_v2_projection_provider_sessions";
 const FTS5_SHADOW_SUFFIXES = ["_data", "_idx", "_content", "_docsize", "_config"];
 
-// Settled threads stay: they are most of real history, and the UI shows them.
-const rootIsVisible = (sql: SqlClient.SqlClient) => sql`
-  root.deleted_at IS NULL
-  AND json_extract(root.payload_json, '$.deletedAt') IS NULL
-  AND json_extract(root.payload_json, '$.archivedAt') IS NULL`;
+// Settled threads stay: they are most of real history, and the UI shows them. A fork stays listed
+// when its source is archived, so a family is visible while any listed member is (matching
+// isListedThreadLineage: subagents, side chats and workflow steps are never listed).
+const memberIsVisible = (sql: SqlClient.SqlClient) => sql`
+  member.deleted_at IS NULL
+  AND json_extract(member.payload_json, '$.deletedAt') IS NULL
+  AND json_extract(member.payload_json, '$.archivedAt') IS NULL
+  AND json_extract(member.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+  AND json_extract(member.payload_json, '$.lineage.sideChat') IS NOT 1
+  AND json_extract(member.payload_json, '$.lineage.workflowStep') IS NOT 1`;
 
 // One read transaction keeps the copy, and its legacy-thread guard, consistent with concurrent
 // server writes. The server imports V1 threads at boot, and the copy keeps only threads with V2
@@ -247,10 +252,13 @@ const copySourceSlice = Effect.fn("copyDevDbSourceSlice")(function* (sourcePath:
       const schema = yield* sql<{ type: string; name: string; sql: string }>`
         SELECT type, name, sql FROM src.sqlite_master
         WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'`;
-      const threadColumns = yield* sql<{ name: string; notnull: number }>`
-        SELECT m.name, c."notnull" FROM src.sqlite_master m, pragma_table_info(m.name, 'src') c
-        WHERE m.type = 'table' AND c.name = 'thread_id'`;
-      const threadIdNullable = new Map(threadColumns.map((row) => [row.name, row.notnull === 0]));
+      // table_info omits generated columns, which SELECT * returns but INSERT cannot write.
+      const columns = yield* sql<{ name: string; writable: string; threadNotNull: number | null }>`
+        SELECT m.name, group_concat('"' || replace(c.name, '"', '""') || '"', ', ' ORDER BY c.cid) AS writable,
+          max(CASE WHEN c.name = 'thread_id' THEN c."notnull" END) AS threadNotNull
+        FROM src.sqlite_master m, pragma_table_info(m.name, 'src') c
+        WHERE m.type = 'table' GROUP BY m.name`;
+      const columnsByTable = new Map(columns.map((row) => [row.name, row]));
       // FTS5 makes its own shadow tables and contentless rows cannot be copied:
       // create the virtual table, skip its shadow tables and rows, and rebuild the
       // index once the messages and triggers are in.
@@ -307,22 +315,26 @@ const copySourceSlice = Effect.fn("copyDevDbSourceSlice")(function* (sourcePath:
           SELECT family.thread_id FROM src.orchestration_v2_projection_threads family
           JOIN src.orchestration_v2_projection_threads root ON root.thread_id =
             COALESCE(json_extract(family.payload_json, '$.lineage.rootThreadId'), family.thread_id)
-          WHERE ${rootIsVisible(sql)}`;
+          WHERE root.thread_id IN (
+            SELECT COALESCE(json_extract(member.payload_json, '$.lineage.rootThreadId'), member.thread_id)
+            FROM src.orchestration_v2_projection_threads member
+            WHERE ${memberIsVisible(sql)})`;
       }
       for (const { name } of tables) {
         if (cleared.has(name) || virtualTables.includes(name)) continue;
-        const nullable = threadIdNullable.get(name);
+        const { writable, threadNotNull } = columnsByTable.get(name)!;
         const filter = !filtered
           ? ""
           : name === "orchestration_events"
             ? // Two ranges let SQLite seek the (aggregate_kind, stream_id) index instead of scanning.
               `WHERE (aggregate_kind = 'thread' AND stream_id IN (SELECT thread_id FROM copied_threads))
                 OR aggregate_kind < 'thread' OR aggregate_kind > 'thread'`
-            : nullable === undefined || name === PROVIDER_SESSIONS_TABLE
+            : threadNotNull === null || name === PROVIDER_SESSIONS_TABLE
               ? ""
-              : `WHERE thread_id IN (SELECT thread_id FROM copied_threads)${nullable ? " OR thread_id IS NULL" : ""}`;
-        yield* sql.unsafe(`INSERT INTO main."${name}" SELECT * FROM src."${name}" ${filter}`)
-          .unprepared;
+              : `WHERE thread_id IN (SELECT thread_id FROM copied_threads)${threadNotNull === 0 ? " OR thread_id IS NULL" : ""}`;
+        yield* sql.unsafe(
+          `INSERT INTO main."${name}" (${writable}) SELECT ${writable} FROM src."${name}" ${filter}`,
+        ).unprepared;
       }
       yield* sql`DELETE FROM main.sqlite_sequence`;
       yield* sql`INSERT INTO main.sqlite_sequence SELECT name, seq FROM src.sqlite_sequence`;
@@ -479,7 +491,10 @@ const pruneSnapshot = Effect.fn("pruneDevDbSnapshot")(function* (input: RunMigra
     SELECT f.root_id, root.project_id, MAX(f.updated_at) AS updated_at, COUNT(*) AS size
     FROM thread_families f
     JOIN orchestration_v2_projection_threads root ON root.thread_id = f.root_id
-    WHERE ${rootIsVisible(sql)}
+    WHERE f.root_id IN (
+      SELECT visible.root_id FROM thread_families visible
+      JOIN orchestration_v2_projection_threads member ON member.thread_id = visible.thread_id
+      WHERE ${memberIsVisible(sql)})
     GROUP BY f.root_id, root.project_id
     HAVING SUM(f.thread_id IN (SELECT thread_id FROM live_threads)) = 0`;
 

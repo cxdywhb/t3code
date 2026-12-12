@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Test release files in an isolated temporary directory.
+// oxlint-disable effecttsgo/node-builtin-import -- Test release files in an isolated temporary directory.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
