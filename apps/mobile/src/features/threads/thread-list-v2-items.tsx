@@ -554,6 +554,15 @@ const ThreadListV2ProjectFolderHeader = memo(function ThreadListV2ProjectFolderH
           : dot === "working"
             ? gt`${{ project: title }}, working`
             : title;
+  const chevron = (
+    <SymbolView
+      name="chevron.down"
+      size={12}
+      tintColorClassName={mutedTint}
+      type="monochrome"
+      style={{ transform: [{ rotate: collapsed ? "-90deg" : "0deg" }] }}
+    />
+  );
   return (
     <View
       className={cn(
@@ -569,7 +578,10 @@ const ThreadListV2ProjectFolderHeader = memo(function ThreadListV2ProjectFolderH
         className="min-h-10 flex-1 flex-row items-center gap-2 pr-2"
         disabled={disabled}
         onPress={() => props.onToggle(folderKey)}
-        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+        style={({ pressed }) => ({
+          ...(collection ? { minHeight: 48 } : {}),
+          opacity: pressed ? 0.6 : 1,
+        })}
       >
         {scope && project ? (
           <ProjectFavicon
@@ -610,6 +622,7 @@ const ThreadListV2ProjectFolderHeader = memo(function ThreadListV2ProjectFolderH
         {collapsed && hiddenCount > 0 ? (
           <Text className={cn("shrink-0 text-xs tabular-nums", mutedText)}>{hiddenCount}</Text>
         ) : null}
+        {collection ? chevron : null}
       </Pressable>
       {targetProject && onNewThreadInProject ? (
         <Pressable
@@ -622,22 +635,18 @@ const ThreadListV2ProjectFolderHeader = memo(function ThreadListV2ProjectFolderH
           <SymbolView name="plus" size={14} tintColorClassName={mutedTint} type="monochrome" />
         </Pressable>
       ) : null}
-      <Pressable
-        accessibilityElementsHidden
-        importantForAccessibility="no"
-        className="h-10 w-7 items-center justify-center"
-        disabled={disabled}
-        onPress={() => props.onToggle(folderKey)}
-        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-      >
-        <SymbolView
-          name="chevron.down"
-          size={12}
-          tintColorClassName={mutedTint}
-          type="monochrome"
-          style={{ transform: [{ rotate: collapsed ? "-90deg" : "0deg" }] }}
-        />
-      </Pressable>
+      {collection ? null : (
+        <Pressable
+          accessibilityElementsHidden
+          importantForAccessibility="no"
+          className="h-10 w-7 items-center justify-center"
+          disabled={disabled}
+          onPress={() => props.onToggle(folderKey)}
+          style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+        >
+          {chevron}
+        </Pressable>
+      )}
     </View>
   );
 });

@@ -89,6 +89,9 @@ export function ProjectFolderHeader(props: {
   const sidebarPane = props.sidebarPane === true;
   const titleColor = sidebarPane ? theme.drawerForeground : theme.foreground;
   const mutedColor = sidebarPane ? theme.drawerForegroundMuted : theme.muted;
+  const chevron = (
+    <Icon name={collapsed ? "chevron.right" : "chevron.down"} size={12} color={mutedColor} />
+  );
   return (
     <View
       layout={{
@@ -103,7 +106,7 @@ export function ProjectFolderHeader(props: {
         onPress={props.onToggle}
         layout={{
           flex: 1,
-          minHeight: 40,
+          minHeight: collection ? 48 : 40,
           flexDirection: "row",
           alignItems: "center",
           gap: 8,
@@ -154,6 +157,7 @@ export function ProjectFolderHeader(props: {
             {String(hiddenCount)}
           </Text>
         ) : null}
+        {collection ? chevron : null}
       </Pressable>
       {props.onNewThread === undefined ? null : (
         <Pressable
@@ -163,12 +167,14 @@ export function ProjectFolderHeader(props: {
           <Icon name="plus" size={14} color={mutedColor} />
         </Pressable>
       )}
-      <Pressable
-        onPress={props.onToggle}
-        layout={{ width: 28, height: 40, alignItems: "center", justifyContent: "center" }}
-      >
-        <Icon name={collapsed ? "chevron.right" : "chevron.down"} size={12} color={mutedColor} />
-      </Pressable>
+      {collection ? null : (
+        <Pressable
+          onPress={props.onToggle}
+          layout={{ width: 28, height: 40, alignItems: "center", justifyContent: "center" }}
+        >
+          {chevron}
+        </Pressable>
+      )}
     </View>
   );
 }
