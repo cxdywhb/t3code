@@ -1,5 +1,6 @@
 import {
   buildBoringProjectFolderScopes,
+  readServerProjectCollections,
   resolveProjectFolderNewThreadProject,
   toProjectFolderGroups,
   type HomeProjectScope,
@@ -18,6 +19,7 @@ import { useLocale, useMessages } from "gt-react-native";
 import { useMemo, useState, useSyncExternalStore } from "react";
 
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
+import { useServerConfigs } from "../../state/entities";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../../state/olderSettledShelf";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import {
@@ -450,6 +452,11 @@ export function useThreadListProjectFolders(input: {
   readonly selectedThreadKey: string | null;
 }) {
   const { enabled, projectScopes, threads, filterScope, collapsedKeys, selectedThreadKey } = input;
+  const serverConfigs = useServerConfigs();
+  const collections = useMemo(
+    () => (enabled ? readServerProjectCollections(serverConfigs) : []),
+    [enabled, serverConfigs],
+  );
   const [showAllKeys, setShowAllKeys] = useState<ReadonlySet<string>>(() => new Set());
   const scopeByKey = useMemo(() => {
     if (!enabled) return EMPTY_PROJECT_SCOPES;
@@ -460,11 +467,11 @@ export function useThreadListProjectFolders(input: {
     if (!enabled) return null;
     const scopes = buildBoringProjectFolderScopes({ projectScopes, threads, filterScope });
     return {
-      groups: toProjectFolderGroups(scopes, filterScope !== null),
+      groups: toProjectFolderGroups(scopes, filterScope !== null, collections, collapsedKeys),
       collapsedKeys,
       showAllKeys,
     };
-  }, [enabled, projectScopes, threads, filterScope, collapsedKeys, showAllKeys]);
+  }, [enabled, projectScopes, threads, filterScope, collections, collapsedKeys, showAllKeys]);
   const selectedThread =
     selectedThreadKey === null
       ? undefined
