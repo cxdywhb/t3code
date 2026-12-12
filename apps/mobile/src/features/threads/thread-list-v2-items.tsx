@@ -529,73 +529,104 @@ const FOLDER_DOT_CLASS_NAME: Record<ProjectFolderDot, string> = {
 };
 
 const ThreadListV2ProjectFolderHeader = memo(function ThreadListV2ProjectFolderHeader(props: {
-  readonly scope: HomeProjectScope;
-  readonly collapsed: boolean;
-  readonly hiddenCount: number;
-  readonly dot: ProjectFolderDot | null;
-  readonly disabled?: boolean;
+  readonly item: ThreadListV2ProjectFolderListItem;
+  readonly scope?: HomeProjectScope;
   readonly pane?: "screen" | "sidebar";
   readonly onToggle: (folderKey: string) => void;
   readonly targetProject?: EnvironmentProject | undefined;
   readonly onNewThreadInProject?: ((project: EnvironmentProject) => void) | undefined;
 }) {
   const gt = useGT();
-  const { scope, targetProject, onNewThreadInProject } = props;
-  const project = scope.representative;
+  const { item, scope, targetProject, onNewThreadInProject } = props;
+  const { collection, collapsed, disabled, dot, folderKey, hiddenCount } = item;
+  const project = scope?.representative;
+  const title = collection?.name ?? scope?.title ?? "";
   const sidebarPane = props.pane === "sidebar";
   const mutedText = sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-muted";
   const mutedTint = sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted";
   const folderLabel =
-    props.dot === "attention"
-      ? gt`${{ project: scope.title }}, needs you`
-      : props.dot === "failed"
-        ? gt`${{ project: scope.title }}, failed`
-        : props.dot === "unread"
-          ? gt`${{ project: scope.title }}, done`
-          : props.dot === "working"
-            ? gt`${{ project: scope.title }}, working`
-            : scope.title;
+    dot === "attention"
+      ? gt`${{ project: title }}, needs you`
+      : dot === "failed"
+        ? gt`${{ project: title }}, failed`
+        : dot === "unread"
+          ? gt`${{ project: title }}, done`
+          : dot === "working"
+            ? gt`${{ project: title }}, working`
+            : title;
+  const chevron = (
+    <SymbolView
+      name="chevron.down"
+      size={12}
+      tintColorClassName={mutedTint}
+      type="monochrome"
+      style={{ transform: [{ rotate: collapsed ? "-90deg" : "0deg" }] }}
+    />
+  );
   return (
-    <View className={cn("mt-2 flex-row items-center", sidebarPane ? "pl-3 pr-1" : "pl-5 pr-3")}>
+    <View
+      className={cn(
+        "mt-2 flex-row items-center",
+        sidebarPane ? "pl-3 pr-1" : "pl-5 pr-3",
+        item.inCollection && (sidebarPane ? "pl-6" : "pl-8"),
+      )}
+    >
       <Pressable
         accessibilityLabel={folderLabel}
         accessibilityRole="button"
-        accessibilityState={{ disabled: props.disabled, expanded: !props.collapsed }}
+        accessibilityState={{ disabled, expanded: !collapsed }}
         className="min-h-10 flex-1 flex-row items-center gap-2 pr-2"
-        disabled={props.disabled}
-        onPress={() => props.onToggle(scope.key)}
-        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+        disabled={disabled}
+        onPress={() => props.onToggle(folderKey)}
+        style={({ pressed }) => ({
+          ...(collection ? { minHeight: 48 } : {}),
+          opacity: pressed ? 0.6 : 1,
+        })}
       >
-        <ProjectFavicon
-          environmentId={project.environmentId}
-          faviconPath={project.faviconPath}
-          projectIcon={project.projectIcon}
-          size={20}
-          projectTitle={project.title}
-          workspaceRoot={project.workspaceRoot}
-          fallbackProjects={groupIconFallbacks(scope.projects, project)}
-        />
+        {scope && project ? (
+          <ProjectFavicon
+            environmentId={project.environmentId}
+            faviconPath={project.faviconPath}
+            projectIcon={project.projectIcon}
+            size={20}
+            projectTitle={project.title}
+            workspaceRoot={project.workspaceRoot}
+            fallbackProjects={groupIconFallbacks(scope.projects, project)}
+          />
+        ) : (
+          <ProjectFavicon
+            projectIcon={
+              collection?.icon ?? {
+                kind: "lucide",
+                name: "folder",
+                color: collection?.color ?? "blue",
+              }
+            }
+            projectTitle={title}
+            size={20}
+          />
+        )}
         <Text
           className={cn(
             "min-w-0 flex-1 text-base font-t3-medium",
+            collection && "font-t3-semibold",
             sidebarPane ? "text-drawer-foreground" : "text-foreground",
           )}
           numberOfLines={1}
         >
-          {scope.title}
+          {title}
         </Text>
-        {props.dot ? (
-          <View className={cn("h-1.5 w-1.5 rounded-full", FOLDER_DOT_CLASS_NAME[props.dot])} />
+        {dot ? (
+          <View className={cn("h-1.5 w-1.5 rounded-full", FOLDER_DOT_CLASS_NAME[dot])} />
         ) : null}
-        {props.collapsed && props.hiddenCount > 0 ? (
-          <Text className={cn("shrink-0 text-xs tabular-nums", mutedText)}>
-            {props.hiddenCount}
-          </Text>
+        {collapsed && hiddenCount > 0 ? (
+          <Text className={cn("shrink-0 text-xs tabular-nums", mutedText)}>{hiddenCount}</Text>
         ) : null}
+        {collection ? chevron : null}
       </Pressable>
       {targetProject && onNewThreadInProject ? (
         <Pressable
-          accessibilityLabel={gt`New thread in ${{ project: scope.title }}`}
+          accessibilityLabel={gt`New thread in ${{ project: title }}`}
           accessibilityRole="button"
           className="h-10 w-8 items-center justify-center"
           onPress={() => onNewThreadInProject(targetProject)}
@@ -604,22 +635,18 @@ const ThreadListV2ProjectFolderHeader = memo(function ThreadListV2ProjectFolderH
           <SymbolView name="plus" size={14} tintColorClassName={mutedTint} type="monochrome" />
         </Pressable>
       ) : null}
-      <Pressable
-        accessibilityElementsHidden
-        importantForAccessibility="no"
-        className="h-10 w-7 items-center justify-center"
-        disabled={props.disabled}
-        onPress={() => props.onToggle(scope.key)}
-        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
-      >
-        <SymbolView
-          name="chevron.down"
-          size={12}
-          tintColorClassName={mutedTint}
-          type="monochrome"
-          style={{ transform: [{ rotate: props.collapsed ? "-90deg" : "0deg" }] }}
-        />
-      </Pressable>
+      {collection ? null : (
+        <Pressable
+          accessibilityElementsHidden
+          importantForAccessibility="no"
+          className="h-10 w-7 items-center justify-center"
+          disabled={disabled}
+          onPress={() => props.onToggle(folderKey)}
+          style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+        >
+          {chevron}
+        </Pressable>
+      )}
     </View>
   );
 });
@@ -628,6 +655,7 @@ const ThreadListV2ProjectFolderMoreRow = memo(function ThreadListV2ProjectFolder
   readonly folderKey: string;
   readonly hiddenCount: number;
   readonly pane?: "screen" | "sidebar";
+  readonly inCollection?: boolean;
   readonly onPress: (folderKey: string) => void;
 }) {
   const gt = useGT();
@@ -645,6 +673,7 @@ const ThreadListV2ProjectFolderMoreRow = memo(function ThreadListV2ProjectFolder
       className={cn(
         "min-h-9 flex-row items-center gap-2",
         sidebarPane ? "pl-[38px] pr-3" : "pl-[45px] pr-5",
+        props.inCollection && (sidebarPane ? "pl-[50px]" : "pl-[57px]"),
       )}
       style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
     >
@@ -685,19 +714,17 @@ export function renderThreadListV2ProjectFolderRow(input: {
         hiddenCount={input.item.hiddenCount}
         onPress={input.onToggleShowAll}
         pane={input.pane}
+        {...(input.item.inCollection ? { inCollection: true } : {})}
       />
     );
   }
   const scope = input.scopeByKey.get(input.item.folderKey);
-  if (scope === undefined) return null;
-  const targetProject = input.resolveNewThreadProject(scope);
+  if (scope === undefined && input.item.collection === undefined) return null;
+  const targetProject = scope === undefined ? undefined : input.resolveNewThreadProject(scope);
   return (
     <ThreadListV2ProjectFolderHeader
-      scope={scope}
-      collapsed={input.item.collapsed}
-      hiddenCount={input.item.hiddenCount}
-      dot={input.item.dot}
-      disabled={input.item.disabled}
+      item={input.item}
+      {...(scope === undefined ? {} : { scope })}
       onToggle={input.onToggle}
       targetProject={targetProject}
       onNewThreadInProject={input.onNewThreadInProject}

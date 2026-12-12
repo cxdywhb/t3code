@@ -3,6 +3,7 @@ import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-groupi
 import {
   THREAD_LIST_SETTLED_PAGE_COUNT,
   type ProjectFolderDot,
+  type ThreadListV2ProjectFolderListItem,
 } from "@t3tools/client-runtime/state/thread-list";
 import { msg, plural, part } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
@@ -74,26 +75,30 @@ const FOLDER_DOT_COLOR: Record<ProjectFolderDot, (theme: Theme) => string> = {
 };
 
 export function ProjectFolderHeader(props: {
-  readonly scope: HomeProjectScope;
-  readonly collapsed: boolean;
-  readonly hiddenCount: number;
-  readonly dot: ProjectFolderDot | null;
+  readonly scope: HomeProjectScope | undefined;
+  readonly entry: ThreadListV2ProjectFolderListItem;
   readonly onToggle: () => void;
   readonly onNewThread?: (() => void) | undefined;
   readonly sidebarPane?: boolean;
 }) {
   const theme = useTheme();
-  const project = props.scope.representative;
+  const { scope, entry } = props;
+  const { collection, collapsed, dot, hiddenCount } = entry;
+  const project = scope?.representative;
+  const title = collection?.name ?? scope?.title ?? "";
   const sidebarPane = props.sidebarPane === true;
   const titleColor = sidebarPane ? theme.drawerForeground : theme.foreground;
   const mutedColor = sidebarPane ? theme.drawerForegroundMuted : theme.muted;
+  const chevron = (
+    <Icon name={collapsed ? "chevron.right" : "chevron.down"} size={12} color={mutedColor} />
+  );
   return (
     <View
       layout={{
         flexDirection: "row",
         alignItems: "center",
         marginTop: 8,
-        paddingLeft: sidebarPane ? SIDEBAR_EDGE_INSET : 20,
+        paddingLeft: (sidebarPane ? SIDEBAR_EDGE_INSET : 20) + (entry.inCollection ? 12 : 0),
         paddingRight: sidebarPane ? 10 : 12,
       }}
     >
@@ -101,43 +106,58 @@ export function ProjectFolderHeader(props: {
         onPress={props.onToggle}
         layout={{
           flex: 1,
-          minHeight: 40,
+          minHeight: collection ? 48 : 40,
           flexDirection: "row",
           alignItems: "center",
           gap: 8,
           paddingRight: 8,
         }}
       >
-        <ProjectFavicon
-          environmentId={project.environmentId}
-          projectTitle={project.title}
-          workspaceRoot={project.workspaceRoot}
-          faviconPath={project.faviconPath}
-          projectIcon={project.projectIcon}
-          size={20}
-          fallbackProjects={groupIconFallbacks(props.scope.projects, project)}
-        />
+        {scope && project ? (
+          <ProjectFavicon
+            environmentId={project.environmentId}
+            projectTitle={project.title}
+            workspaceRoot={project.workspaceRoot}
+            faviconPath={project.faviconPath}
+            projectIcon={project.projectIcon}
+            size={20}
+            fallbackProjects={groupIconFallbacks(scope.projects, project)}
+          />
+        ) : (
+          <ProjectFavicon
+            projectIcon={
+              collection?.icon ?? {
+                kind: "lucide",
+                name: "folder",
+                color: collection?.color ?? "blue",
+              }
+            }
+            projectTitle={title}
+            size={20}
+          />
+        )}
         <Text
           fontSize={16}
-          fontWeight="medium"
+          fontWeight={collection ? "semibold" : "medium"}
           color={titleColor}
           numberOfLines={1}
           iosRenderer="label"
           layout={{ flex: 1 }}
         >
-          {props.scope.title}
+          {title}
         </Text>
-        {props.dot !== null ? (
+        {dot !== null ? (
           <View
             layout={{ width: 6, height: 6 }}
-            style={{ background: FOLDER_DOT_COLOR[props.dot](theme), cornerRadius: 3 }}
+            style={{ background: FOLDER_DOT_COLOR[dot](theme), cornerRadius: 3 }}
           />
         ) : null}
-        {props.collapsed && props.hiddenCount > 0 ? (
+        {collapsed && hiddenCount > 0 ? (
           <Text fontSize={12} color={mutedColor}>
-            {String(props.hiddenCount)}
+            {String(hiddenCount)}
           </Text>
         ) : null}
+        {collection ? chevron : null}
       </Pressable>
       {props.onNewThread === undefined ? null : (
         <Pressable
@@ -147,22 +167,21 @@ export function ProjectFolderHeader(props: {
           <Icon name="plus" size={14} color={mutedColor} />
         </Pressable>
       )}
-      <Pressable
-        onPress={props.onToggle}
-        layout={{ width: 28, height: 40, alignItems: "center", justifyContent: "center" }}
-      >
-        <Icon
-          name={props.collapsed ? "chevron.right" : "chevron.down"}
-          size={12}
-          color={mutedColor}
-        />
-      </Pressable>
+      {collection ? null : (
+        <Pressable
+          onPress={props.onToggle}
+          layout={{ width: 28, height: 40, alignItems: "center", justifyContent: "center" }}
+        >
+          {chevron}
+        </Pressable>
+      )}
     </View>
   );
 }
 
 export function ProjectFolderMoreRow(props: {
   readonly hiddenCount: number;
+  readonly inCollection?: boolean;
   readonly onPress: () => void;
   readonly sidebarPane?: boolean;
 }) {
@@ -179,7 +198,7 @@ export function ProjectFolderMoreRow(props: {
         alignItems: "center",
         gap: 8,
         minHeight: 36,
-        paddingLeft: sidebarPane ? SIDEBAR_EDGE_INSET + 28 : 48,
+        paddingLeft: (sidebarPane ? SIDEBAR_EDGE_INSET + 28 : 48) + (props.inCollection ? 12 : 0),
         paddingRight: sidebarPane ? SIDEBAR_EDGE_INSET : 20,
       }}
     >

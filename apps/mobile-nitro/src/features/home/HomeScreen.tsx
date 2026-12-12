@@ -7,11 +7,12 @@ import {
   buildThreadListV2Items,
   buildThreadListV2ListItems,
   getThreadListV2OrderedSection,
+  projectFolderListItemsAreEqual,
   THREAD_LIST_SETTLED_INITIAL_COUNT,
   THREAD_LIST_SETTLED_PAGE_COUNT,
   threadListInboxReturns,
   threadListV2LayoutTime,
-  type ProjectFolderDot,
+  type ThreadListV2ProjectFolderListItem,
   type ThreadListV2ProjectFolders,
   type ThreadListV2ThreadListItem,
 } from "@t3tools/client-runtime/state/thread-list";
@@ -47,6 +48,7 @@ import {
   buildBoringProjectFolderScopes,
   buildHomeProjectScopes,
   homeProjectIconFallbacksByKey,
+  readServerProjectCollections,
   resolveHomeProjectFilterScope,
   resolveProjectFolderNewThreadProject,
   sortHomeProjectScopes,
@@ -100,6 +102,7 @@ import { beginNewChat, selectNewChatProject } from "../../state/newChat.ts";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
 import {
   environmentOperateScopesAtom,
+  environmentServerConfigsAtom,
   threadShellSyncAtom,
   threadListEnvironmentsAtom,
   useDeadlinePassed,
@@ -195,10 +198,8 @@ type Rows = {
     readonly sidebarPane: boolean;
   };
   projectFolder: {
-    readonly scope: HomeProjectScope;
-    readonly collapsed: boolean;
-    readonly hiddenCount: number;
-    readonly dot: ProjectFolderDot | null;
+    readonly scope: HomeProjectScope | undefined;
+    readonly entry: ThreadListV2ProjectFolderListItem;
     readonly newThreadProjectKey?: string;
     readonly sidebarPane: boolean;
     readonly onToggle: () => void;
@@ -206,6 +207,7 @@ type Rows = {
   };
   projectFolderMore: {
     readonly hiddenCount: number;
+    readonly inCollection?: boolean;
     readonly onPress: () => void;
     readonly sidebarPane: boolean;
   };
@@ -285,17 +287,15 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
     left.data.sidebarPane === right.data.sidebarPane &&
     sameProjects(left.data.projectIconFallbacks, right.data.projectIconFallbacks),
   projectFolder: (left, right) =>
-    left.data.scope.key === right.data.scope.key &&
-    left.data.scope.title === right.data.scope.title &&
-    left.data.scope.representative === right.data.scope.representative &&
-    sameProjects(left.data.scope.projects, right.data.scope.projects) &&
-    left.data.collapsed === right.data.collapsed &&
-    left.data.hiddenCount === right.data.hiddenCount &&
-    left.data.dot === right.data.dot &&
+    left.data.scope?.title === right.data.scope?.title &&
+    left.data.scope?.representative === right.data.scope?.representative &&
+    sameProjects(left.data.scope?.projects, right.data.scope?.projects) &&
+    projectFolderListItemsAreEqual(left.data.entry, right.data.entry) &&
     left.data.newThreadProjectKey === right.data.newThreadProjectKey &&
     left.data.sidebarPane === right.data.sidebarPane,
   projectFolderMore: (left, right) =>
     left.data.hiddenCount === right.data.hiddenCount &&
+    left.data.inCollection === right.data.inCollection &&
     left.data.sidebarPane === right.data.sidebarPane,
   shelf: (left, right) =>
     left.data.count === right.data.count &&
@@ -680,6 +680,11 @@ function ChatsContent() {
   const layoutTime = threadListV2LayoutTime({ threads, now, searchQuery: query });
   const workingShelfEnabled = preferences.workingShelfEnabled;
   const boringSidebarEnabled = preferences.boringSidebarEnabled;
+  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
+  const collections = useMemo(
+    () => (boringSidebarEnabled ? readServerProjectCollections(serverConfigs) : []),
+    [boringSidebarEnabled, serverConfigs],
+  );
   const activeReorderDisabled = workingShelfEnabled || boringSidebarEnabled;
   const [showAllFolderKeys, setShowAllFolderKeys] = useState<ReadonlySet<string>>(() => new Set());
   const { projectFolders, folderScopeByKey } = useMemo(() => {
@@ -691,11 +696,12 @@ function ChatsContent() {
       threads,
       filterScope: projectScope,
     });
+    const collapsedKeys = new Set(preferences.threadListCollapsedProjectFolders);
     return {
       folderScopeByKey: new Map(scopes.map((scope) => [scope.key, scope] as const)),
       projectFolders: {
-        groups: toProjectFolderGroups(scopes, projectScope !== null),
-        collapsedKeys: new Set(preferences.threadListCollapsedProjectFolders),
+        groups: toProjectFolderGroups(scopes, projectScope !== null, collections, collapsedKeys),
+        collapsedKeys,
         showAllKeys: showAllFolderKeys,
       } satisfies ThreadListV2ProjectFolders,
     };
@@ -704,6 +710,7 @@ function ChatsContent() {
     projectScopes,
     threads,
     projectScope,
+    collections,
     preferences.threadListCollapsedProjectFolders,
     showAllFolderKeys,
   ]);
@@ -1236,20 +1243,22 @@ function ChatsContent() {
         });
       } else if (entry.type === "v2-project-folder") {
         const scope = folderScopeByKey.get(entry.folderKey);
-        if (scope === undefined) continue;
-        const targetProject = resolveProjectFolderNewThreadProject({
-          scope,
-          preferredProjectRef: preferredFolderProjectRef,
-          canOperate: (environmentId) => operateScopes.get(environmentId)?.canOperate ?? false,
-        });
+        if (scope === undefined && entry.collection === undefined) continue;
+        const targetProject =
+          scope === undefined
+            ? undefined
+            : resolveProjectFolderNewThreadProject({
+                scope,
+                preferredProjectRef: preferredFolderProjectRef,
+                canOperate: (environmentId) =>
+                  operateScopes.get(environmentId)?.canOperate ?? false,
+              });
         listRows.push({
           type: "projectFolder",
           key: entry.key,
           data: {
             scope,
-            collapsed: entry.collapsed,
-            hiddenCount: entry.hiddenCount,
-            dot: entry.dot,
+            entry,
             sidebarPane: inSidebar,
             onToggle: () => toggleProjectFolder(entry.folderKey),
             ...(targetProject
@@ -1266,6 +1275,7 @@ function ChatsContent() {
           key: entry.key,
           data: {
             hiddenCount: entry.hiddenCount,
+            ...(entry.inCollection ? { inCollection: true } : {}),
             sidebarPane: inSidebar,
             onPress: () => toggleProjectFolderShowAll(entry.folderKey),
           },

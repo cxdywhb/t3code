@@ -3,6 +3,8 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { toProjectFolderGroups } from "@t3tools/client-runtime/state/home-project-scopes";
+import { projectCollectionExpansionKey } from "@t3tools/client-runtime/state/project-collections";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildHomeProjectScopes } from "./homeThreadList";
@@ -143,5 +145,74 @@ describe("home project scopes", () => {
         projectGroupingMode: "repository",
       }),
     ).toHaveLength(2);
+  });
+
+  it("keeps desktop collection order, supports checkout aliases and expands only member projects", () => {
+    const environmentId = EnvironmentId.make("local");
+    const projects = ["alpha", "beta", "other"].map((title) =>
+      makeProject({
+        environmentId,
+        id: ProjectId.make(title),
+        title,
+        repositoryIdentity: {
+          canonicalKey: `github.com/example/${title}`,
+          locator: {
+            source: "git-remote" as const,
+            remoteName: "origin",
+            remoteUrl: `git@github.com:example/${title}.git`,
+          },
+        },
+      }),
+    );
+    const scopes = buildHomeProjectScopes({
+      projects,
+      environmentId: null,
+      projectGroupingMode: "repository",
+    });
+    const [alpha, beta, other] = scopes;
+    const selected = projectCollectionExpansionKey("frontend");
+    const empty = projectCollectionExpansionKey("empty");
+    const collections = [
+      { id: "frontend", name: "Frontend", projectKeys: ["local:/workspaces/beta", alpha!.key] },
+      { id: "empty", name: "Empty", projectKeys: ["unknown"] },
+    ];
+    const thread = makeThread({
+      environmentId,
+      projectId: other!.representative.id,
+      id: ThreadId.make("other-thread"),
+      title: "Outside the collection",
+    });
+    const layout = (collapsedKeys: ReadonlySet<string>) =>
+      buildThreadListV2Items({
+        threads: [thread],
+        environmentId: null,
+        projectRefs: null,
+        searchQuery: "",
+        now: "2026-06-02T00:00:00.000Z",
+        projectFolders: {
+          groups: toProjectFolderGroups(scopes, false, collections, collapsedKeys),
+          collapsedKeys,
+          showAllKeys: new Set(),
+        },
+      });
+
+    const expanded = layout(new Set());
+    expect(expanded.projectFolders?.map((folder) => folder.key)).toEqual([
+      selected,
+      beta!.key,
+      alpha!.key,
+      empty,
+      other!.key,
+    ]);
+    expect(expanded.projectFolders?.[0]?.collection).toEqual(collections[0]);
+    expect(expanded.projectFolders?.[1]?.inCollection).toBe(true);
+    expect(layout(new Set([selected])).projectFolders?.map((folder) => folder.key)).toEqual([
+      selected,
+      empty,
+      other!.key,
+    ]);
+    expect(toProjectFolderGroups([beta!], true, collections).map((group) => group.key)).toEqual([
+      beta!.key,
+    ]);
   });
 });

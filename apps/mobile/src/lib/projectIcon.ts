@@ -49,6 +49,7 @@ export function resolveProjectIconGlyph(
 }
 
 const SYMBOL_BY_LUCIDE_NAME: Partial<Record<string, AppSymbolName>> = {
+  folder: "folder",
   "message-square-dashed": "text.bubble",
 };
 

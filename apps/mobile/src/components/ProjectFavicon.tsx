@@ -36,7 +36,7 @@ import {
 const EMPTY_FAVICON_URL = Atom.make<string | null>(null);
 
 export const ProjectFavicon = memo(function ProjectFavicon(props: {
-  readonly environmentId: EnvironmentId;
+  readonly environmentId?: EnvironmentId;
   readonly open?: boolean;
   readonly size?: number;
   readonly projectTitle: string;
@@ -46,25 +46,26 @@ export const ProjectFavicon = memo(function ProjectFavicon(props: {
   /** Projects whose icon to show, in order, when this project has none. */
   readonly fallbackProjects?: ReadonlyArray<ProjectFaviconSource>;
 }) {
+  const { environmentId, workspaceRoot } = props;
   const size = props.size ?? 42;
   const symbol = resolveProjectIconSymbol(props.projectIcon);
   const glyph = resolveProjectIconGlyph(props.projectIcon, props.projectTitle);
   const faviconUrl = useAtomValue(
-    props.workspaceRoot == null || glyph !== null
+    environmentId === undefined || workspaceRoot == null || glyph !== null
       ? EMPTY_FAVICON_URL
       : projectFaviconUrlAtom({
-          environmentId: props.environmentId,
-          cwd: props.workspaceRoot,
+          environmentId,
+          cwd: workspaceRoot,
           faviconPath: props.faviconPath,
         }),
   );
   const renderableFaviconUrl = isProjectFaviconFallbackUrl(faviconUrl) ? null : faviconUrl;
   // Key remote images by revision so token rotation reuses the cache while changed icons reload.
   const cacheKey =
-    renderableFaviconUrl && props.workspaceRoot
+    renderableFaviconUrl && environmentId !== undefined && workspaceRoot
       ? renderableFaviconUrl.startsWith("data:")
-        ? getProjectFaviconResourceKey(props.environmentId, props.workspaceRoot, props.faviconPath)
-        : getProjectFaviconCacheKey(props.environmentId, props.workspaceRoot, renderableFaviconUrl)
+        ? getProjectFaviconResourceKey(environmentId, workspaceRoot, props.faviconPath)
+        : getProjectFaviconCacheKey(environmentId, workspaceRoot, renderableFaviconUrl)
       : null;
 
   if (symbol !== null) {

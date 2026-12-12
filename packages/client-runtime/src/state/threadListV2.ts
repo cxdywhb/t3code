@@ -6,7 +6,7 @@ import {
   adjacentGroupMembers,
 } from "./threadGroups.ts";
 import type { EnvironmentId, ProjectId, ScopedProjectRef } from "@t3tools/contracts";
-import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
+import type { SidebarProjectCollection, SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
 import { mFallback, msg, type M } from "gt-i18n";
 
@@ -386,6 +386,8 @@ export interface ThreadListV2ProjectFolders {
     readonly key: string;
     readonly memberProjectRefs: ReadonlyArray<ScopedProjectRef>;
     readonly keepEmpty?: boolean;
+    readonly collection?: SidebarProjectCollection;
+    readonly inCollection?: boolean;
   }>;
   readonly collapsedKeys: ReadonlySet<string>;
   readonly showAllKeys: ReadonlySet<string>;
@@ -399,6 +401,8 @@ export interface ThreadListV2ProjectFolder {
   readonly hiddenCount: number;
   readonly dot: ProjectFolderDot | null;
   readonly canShowLess: boolean;
+  readonly collection?: SidebarProjectCollection;
+  readonly inCollection?: boolean;
 }
 
 export function resolveProjectFolderDot(
@@ -466,6 +470,8 @@ export function buildProjectFolderSections(input: {
       hiddenCount: hiddenThreads.length,
       dot: resolveProjectFolderDot(hiddenThreads),
       canShowLess: showAll && hidden.length > 0,
+      ...(group.collection ? { collection: group.collection } : {}),
+      ...(group.inCollection ? { inCollection: true } : {}),
     });
     visibleThreads.push(...shown);
   }
@@ -557,6 +563,8 @@ export interface ThreadListV2ProjectFolderListItem {
   readonly hiddenCount: number;
   readonly dot: ProjectFolderDot | null;
   readonly disabled: boolean;
+  readonly collection?: SidebarProjectCollection;
+  readonly inCollection?: boolean;
 }
 
 export interface ThreadListV2ProjectFolderMoreListItem {
@@ -564,6 +572,7 @@ export interface ThreadListV2ProjectFolderMoreListItem {
   readonly key: string;
   readonly folderKey: string;
   readonly hiddenCount: number;
+  readonly inCollection?: boolean;
 }
 
 export type ThreadListV2ListItem<P extends ThreadListPendingTask = ThreadListPendingTask> =
@@ -593,6 +602,8 @@ export function spliceProjectFolderListItems<Item>(
       hiddenCount: folder.hiddenCount,
       dot: folder.dot,
       disabled: shelfDisabled,
+      ...(folder.collection ? { collection: folder.collection } : {}),
+      ...(folder.inCollection ? { inCollection: true } : {}),
     });
     out.push(...threadItems.slice(folder.startIndex, folder.startIndex + folder.rowCount));
     if ((!folder.collapsed && folder.hiddenCount > 0) || folder.canShowLess) {
@@ -601,6 +612,7 @@ export function spliceProjectFolderListItems<Item>(
         key: `v2-project-folder-more:${folder.key}`,
         folderKey: folder.key,
         hiddenCount: folder.collapsed ? 0 : folder.hiddenCount,
+        ...(folder.inCollection ? { inCollection: true } : {}),
       });
     }
   }
@@ -619,6 +631,8 @@ export function projectFolderListItemsAreEqual(
       prev.collapsed === item.collapsed &&
       prev.hiddenCount === item.hiddenCount &&
       prev.dot === item.dot &&
+      prev.collection === item.collection &&
+      prev.inCollection === item.inCollection &&
       prev.disabled === item.disabled
     );
   }
@@ -626,6 +640,7 @@ export function projectFolderListItemsAreEqual(
   return (
     prev.type === "v2-project-folder-more" &&
     prev.folderKey === item.folderKey &&
+    prev.inCollection === item.inCollection &&
     prev.hiddenCount === item.hiddenCount
   );
 }
