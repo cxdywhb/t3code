@@ -167,24 +167,17 @@ const renderXCodeLayers = (source: string) =>
         .raw()
         .toBuffer({ resolveWithObject: true });
       const raw = { width, height, channels: 4 as const };
-      const mark = Buffer.from(rgba);
-      // Separate the silver X from its dark desktop tile before applying Android's mask.
+      // Android uses the silver X's alpha only for monochrome launcher and notification icons.
       for (let offset = 0; offset < rgba.length; offset += 4) {
         const brightness = Math.min(rgba[offset]!, rgba[offset + 1]!, rgba[offset + 2]!);
         const alpha = Math.max(0, Math.min(1, (brightness - 78) / 32));
         const opacity = Math.round(rgba[offset + 3]! * alpha);
+        rgba.fill(255, offset, offset + 3);
         rgba[offset + 3] = opacity;
-        mark.fill(255, offset, offset + 3);
-        mark[offset + 3] = opacity;
       }
-      const padMark = async (pixels: Buffer) => {
-        const inner = Math.round((ADAPTIVE_CANVAS * 0.52) / 2) * 2;
+      const pad = (image: Buffer | string, inner: number) => {
         const padding = (ADAPTIVE_CANVAS - inner) / 2;
-        const trimmed = await sharp(pixels, { raw })
-          .trim({ background: "#00000000", threshold: 1 })
-          .png()
-          .toBuffer();
-        return sharp(trimmed)
+        return sharp(image)
           .resize(inner, inner, { fit: "contain", background: "#00000000" })
           .extend({
             top: padding,
@@ -196,7 +189,14 @@ const renderXCodeLayers = (source: string) =>
           .png()
           .toBuffer();
       };
-      return Promise.all([padMark(rgba), padMark(mark)]);
+      const mark = await sharp(rgba, { raw })
+        .trim({ background: "#00000000", threshold: 1 })
+        .png()
+        .toBuffer();
+      return Promise.all([
+        pad(source, (ADAPTIVE_CANVAS * 2) / 3),
+        pad(mark, Math.round((ADAPTIVE_CANVAS * 0.52) / 2) * 2),
+      ]);
     },
     catch: (cause) => new AndroidIconRenderError({ layer: "xcode", cause }),
   });
