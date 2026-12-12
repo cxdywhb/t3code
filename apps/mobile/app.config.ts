@@ -126,6 +126,17 @@ const xcodeVariant =
   APP_VARIANT === "preview"
     ? { appName: "X Code Preview", androidPackage: "com.cxdywhb.xcode.preview" }
     : { appName: "X Code", androidPackage: "com.cxdywhb.xcode" };
+const androidAssets = xcodeAndroid
+  ? {
+      appIcon: fromRepoRoot("assets/code/icon-1024.png"),
+      androidAdaptiveForeground: "./assets/xcode-android-foreground.png",
+      androidAdaptiveBackgroundColor: "#141416",
+      androidAdaptiveBackgroundImage: undefined,
+      androidMonochromeIcon: "./assets/xcode-android-mark.png",
+      androidNotificationIcon: "./assets/xcode-android-mark.png",
+      androidNotificationColor: "#FFFFFF",
+    }
+  : variant.assets;
 // Copied thread links open the app. app.t3.codes/.well-known lists every variant's identifiers.
 const HOSTED_APP_HOST = "app.t3.codes";
 const iosBundleIdentifier = isIosPersonalTeamBuild
@@ -313,19 +324,19 @@ const config: ExpoConfig = {
     },
   },
   android: {
-    icon: variant.assets.appIcon,
+    icon: androidAssets.appIcon,
     package: xcodeAndroid ? xcodeVariant.androidPackage : variant.androidPackage,
     ...(xcodeAndroid ? { versionCode: Number(xcodeVersionCode) } : {}),
     ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
       : {}),
     adaptiveIcon: {
-      backgroundColor: variant.assets.androidAdaptiveBackgroundColor,
-      ...(variant.assets.androidAdaptiveBackgroundImage
-        ? { backgroundImage: variant.assets.androidAdaptiveBackgroundImage }
+      backgroundColor: androidAssets.androidAdaptiveBackgroundColor,
+      ...(androidAssets.androidAdaptiveBackgroundImage
+        ? { backgroundImage: androidAssets.androidAdaptiveBackgroundImage }
         : {}),
-      foregroundImage: variant.assets.androidAdaptiveForeground,
-      monochromeImage: variant.assets.androidMonochromeIcon,
+      foregroundImage: androidAssets.androidAdaptiveForeground,
+      monochromeImage: androidAssets.androidMonochromeIcon,
     },
     // JS back dispatch needs RN's Android 16 shim and withAndroidPredictiveBackCompat on Android 13-15.
     predictiveBackGestureEnabled: true,
@@ -396,8 +407,8 @@ const config: ExpoConfig = {
     [
       "expo-notifications",
       {
-        icon: variant.assets.androidNotificationIcon,
-        color: variant.assets.androidNotificationColor,
+        icon: androidAssets.androidNotificationIcon,
+        color: androidAssets.androidNotificationColor,
         mode: APP_VARIANT === "development" ? "development" : "production",
       },
     ],
@@ -494,6 +505,7 @@ const config: ExpoConfig = {
   ],
   extra: {
     appVariant: APP_VARIANT,
+    ...(xcodeAndroid ? { xcodeAndroid } : {}),
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
     relay: {
       url: repoEnv.T3CODE_RELAY_URL ?? null,

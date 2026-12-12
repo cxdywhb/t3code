@@ -34,7 +34,16 @@ it.each([
   const config = await loadConfig(variant);
   expect(config.name).toBe(name);
   expect(config.version).toBe("3.1.37");
-  expect(config.android).toMatchObject({ package: id, versionCode: 1001101 });
+  expect(config.android).toMatchObject({
+    package: id,
+    versionCode: 1001101,
+    icon: "../../assets/code/icon-1024.png",
+    adaptiveIcon: {
+      foregroundImage: "./assets/xcode-android-foreground.png",
+      monochromeImage: "./assets/xcode-android-mark.png",
+    },
+  });
+  expect(config.extra?.xcodeAndroid).toBe(true);
 });
 
 it.each([
@@ -44,6 +53,9 @@ it.each([
   const config = await loadConfig(value);
   expect(config.ios?.bundleIdentifier).toBe(identifier);
   expect(config.android?.package).toBe(identifier);
+  expect(config.android?.adaptiveIcon?.foregroundImage).toBe(
+    "./assets/android-icon-foreground.png",
+  );
   // Copied thread links open this app only while app.t3.codes lists it.
   const host = new URL(DEFAULT_HOSTED_APP_URL).host;
   expect(config.ios?.associatedDomains).toContain(`applinks:${host}`);
