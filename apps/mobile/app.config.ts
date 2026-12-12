@@ -112,6 +112,20 @@ function resolveAppVariant(value: string | undefined): AppVariant {
 }
 
 const variant = VARIANT_CONFIG[APP_VARIANT];
+const xcodeVersionCode = repoEnv.XCODE_ANDROID_VERSION_CODE;
+const xcodeAndroid = xcodeVersionCode !== undefined;
+if (
+  xcodeAndroid &&
+  (!/^[1-9]\d*$/.test(xcodeVersionCode) ||
+    Number(xcodeVersionCode) > 2_100_000_000 ||
+    APP_VARIANT === "development")
+) {
+  throw new Error("Invalid X Code Android version code or build variant.");
+}
+const xcodeVariant =
+  APP_VARIANT === "preview"
+    ? { appName: "X Code Preview", androidPackage: "com.cxdywhb.xcode.preview" }
+    : { appName: "X Code", androidPackage: "com.cxdywhb.xcode" };
 // Copied thread links open the app. app.t3.codes/.well-known lists every variant's identifiers.
 const HOSTED_APP_HOST = "app.t3.codes";
 const iosBundleIdentifier = isIosPersonalTeamBuild
@@ -234,7 +248,7 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
 // Match iOS PostScript names on Android so RN and the native composer share fonts before runtime loading.
 
 const config: ExpoConfig = {
-  name: variant.appName,
+  name: xcodeAndroid ? xcodeVariant.appName : variant.appName,
   slug: "t3-code",
   platforms: ["ios", "android"],
   scheme: variant.scheme,
@@ -300,7 +314,8 @@ const config: ExpoConfig = {
   },
   android: {
     icon: variant.assets.appIcon,
-    package: variant.androidPackage,
+    package: xcodeAndroid ? xcodeVariant.androidPackage : variant.androidPackage,
+    ...(xcodeAndroid ? { versionCode: Number(xcodeVersionCode) } : {}),
     ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
       : {}),

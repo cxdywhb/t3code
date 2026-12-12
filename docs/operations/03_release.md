@@ -18,8 +18,17 @@ vp exec node scripts/release-xcode-mac.ts 0.1.25 --publish --notes /path/to/rele
 
 - macOS arm64 固定运行在 `macos-26`（`AppleSpeechEngine.swift` 需要 Xcode 26+ SDK），自动产物含 `X-Code-<version>-arm64.dmg`、`.zip`、`.blockmap` 与 `latest-mac.yml`，并自带 `app-update.yml`。
 - Windows x64 先由 `windows-2025` 原生编译 `t3-resource-monitor.exe`，再打包 NSIS + WSL 运行时并回 `windows-2025` 实机校验，保留规范清单 `latest.yml`。
-- Android arm64 APK 使用 Gradle/ccache 缓存构建并校验证书、Bundle 与 `.so`；配置 `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` secrets 后可保持升级签名一致。
+- Android arm64 APK 使用下方固定的包名和签名。首次安装独立版需重新配对，旧版 T3 Code 和原有数据可保留。
 - 默认发布为正式 `Release`（`--latest`，非 `Pre-release`），仅当显式勾选 `prerelease` 时才标记为预发布。
+
+### Android 构建与升级
+
+通过 `xcode-release.yml` 打包。单独修复 Android 时仅启用 `build_android`，选择 `production`，关闭 `publish_release`。正式包使用 `com.cxdywhb.xcode`，预览包使用 `com.cxdywhb.xcode.preview`。首次安装独立包后，后续升级需使用同一包名、同一签名和更高的版本码。
+
+- 工作流读取上游最近 100 个公开 Release 中的 Android APK。以最高主版本加一作为 Android 版本偏移，例如上游 `2.5.0`、X Code `0.1.37` 对应 Android `3.1.37`。Git 标签、附件名和桌面版本沿用 X Code 版本。
+- 安装版本码取上游最高公开版本码与 100 万的较大值，加上工作流运行序号乘 100 和本次尝试序号。同一运行重试时版本码递增。补包请从最新工作流新派发，避免重跑历史运行产生较小的版本码。上游数据缺失或格式变化时先核查上游 APK 命名。
+- 仓库 Actions Secrets 存放 Base64 编码的 PKCS12 密钥库 `ANDROID_KEYSTORE_BASE64`、库密码 `ANDROID_KEYSTORE_PASSWORD`、别名 `ANDROID_KEY_ALIAS` 和密钥密码 `ANDROID_KEY_PASSWORD`。备份原始密钥库和密码，迁移时恢复同一份签名。构建完成后独立签名，校验证书 SHA-256、包名、实际版本、架构和 JS Bundle。签名缺失或指纹不符时停止交付。
+- 在运行摘要核对实际 Android 版本、上游版本码和证书指纹。正式发布前只选用通过校验的 `android-arm64-apk`，将移动端版本和首次配对提示写入简版说明。补传时同步更新 `SHA256SUMS.txt`，核对所有附件摘要。
 
 ## X Code 资产补传与清单校验
 

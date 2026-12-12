@@ -6,7 +6,7 @@ import assetLinks from "../web/public/.well-known/assetlinks.json";
 
 // Keep config parsing independent of local env files and build credentials.
 vi.mock("../../scripts/lib/public-config.ts", () => ({
-  loadRepoEnv: () => ({ APP_VARIANT: process.env.APP_VARIANT }),
+  loadRepoEnv: () => ({ ...process.env }),
 }));
 
 afterEach(() => {
@@ -23,6 +23,18 @@ it.each(["prod"])("rejects APP_VARIANT=%j before selecting production IDs", asyn
   await expect(loadConfig(value)).rejects.toThrow(
     "APP_VARIANT must be development, preview, or production.",
   );
+});
+
+it.each([
+  ["production", "com.cxdywhb.xcode", "X Code"],
+  ["preview", "com.cxdywhb.xcode.preview", "X Code Preview"],
+])("gives the %s APK a distinct install identity and build number", async (variant, id, name) => {
+  vi.stubEnv("XCODE_ANDROID_VERSION_CODE", "1001101");
+  vi.stubEnv("T3CODE_MOBILE_VERSION", "3.1.37");
+  const config = await loadConfig(variant);
+  expect(config.name).toBe(name);
+  expect(config.version).toBe("3.1.37");
+  expect(config.android).toMatchObject({ package: id, versionCode: 1001101 });
 });
 
 it.each([

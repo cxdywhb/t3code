@@ -68,7 +68,12 @@ jobs:
         shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          PUBLISH_PREVIEW: ${{ inputs.publish_release && inputs.build_android && inputs.android_variant == 'preview' }}
         run: |
+          if [[ "$PUBLISH_PREVIEW" == true ]]; then
+            echo "::error::Select production for a published Android APK."
+            exit 1
+          fi
           if [[ ! "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Version must match X.Y.Z (got '$INPUT_VERSION')."
             exit 1
@@ -232,7 +237,7 @@ jobs:
     timeout-minutes: 45
     env:
       APP_VARIANT: ${{ inputs.android_variant }}
-      T3CODE_MOBILE_VERSION: ${{ needs.prepare.outputs.version }}
+      XCODE_VERSION: ${{ needs.prepare.outputs.version }}
       T3CODE_MOBILE_UPDATES_ENABLED: "0"
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
@@ -242,6 +247,15 @@ jobs:
           ref: ${{ needs.prepare.outputs.sha }}
 
       - uses: ./.github/actions/drop-checkout-credentials
+
+      - name: Resolve X Code Android version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api 'repos/pingdotgg/t3code/releases?per_page=100' --jq '.[].assets[].name' |
+            node .github/scripts/xcode-android-version.cjs | tee -a "$GITHUB_ENV"
 
       - uses: ./.github/actions/setup-ci-deps
         with:
@@ -287,45 +301,50 @@ jobs:
         working-directory: apps/mobile
         run: vp exec expo prebuild --clean --platform android --no-install
 
-      - name: Build and verify Android APK
+      - name: Build Android APK
         working-directory: apps/mobile/android
+        run: |
+          ./gradlew --no-daemon --max-workers=4 :app:assembleRelease \
+            -PreactNativeArchitectures=arm64-v8a \
+            -x lintVitalAnalyzeRelease -x lintVitalRelease
+
+      - name: Sign and verify Android APK
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EXPECTED_CERT_SHA256: 7b83fb33ff745094c18a61dfdc80bb22f9207ebaf723d6af75c0578b2d92fbaf
         run: |
           set -euo pipefail
-          gradle_signing_args=()
-          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]; then
-            keystore_path="$RUNNER_TEMP/xcode-release.keystore"
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
-            gradle_signing_args+=(
-              "-Pandroid.injected.signing.store.file=$keystore_path"
-              "-Pandroid.injected.signing.store.password=$ANDROID_KEYSTORE_PASSWORD"
-              "-Pandroid.injected.signing.key.alias=$ANDROID_KEY_ALIAS"
-              "-Pandroid.injected.signing.key.password=$ANDROID_KEY_PASSWORD"
-            )
-            echo "Using persistent repository Android release keystore." >> "$GITHUB_STEP_SUMMARY"
-          else
-            rm -f app/debug.keystore
-            keytool -genkeypair -keystore app/debug.keystore -storepass android -keypass android \
-              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=X Code Android"
-            echo "No ANDROID_KEYSTORE_* secrets configured; APK signed with an ephemeral keystore." >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-          ./gradlew --no-daemon --max-workers=4 :app:assembleRelease \
-            -PreactNativeArchitectures=arm64-v8a \
-            -x lintVitalAnalyzeRelease -x lintVitalRelease \
-            ${gradle_signing_args[@]+"${gradle_signing_args[@]}"}
-
-          apk=app/build/outputs/apk/release/app-release.apk
-          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-          "$apksigner" verify "$apk"
+          : "${ANDROID_KEYSTORE_BASE64:?missing Android release keystore}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?missing keystore password}"
+          : "${ANDROID_KEY_ALIAS:?missing signing alias}"
+          : "${ANDROID_KEY_PASSWORD:?missing signing password}"
+          umask 077
+          keystore="$(mktemp "$RUNNER_TEMP/xcode-release.XXXXXXXX")"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unset ANDROID_KEYSTORE_BASE64
+          build_tools="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1 | xargs dirname)"
+          apk="$RUNNER_TEMP/X-Code-$XCODE_VERSION-android-arm64.apk"
+          "$build_tools/apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "$apk" apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+          unset ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD
+          certs="$("$build_tools/apksigner" verify --print-certs "$apk")"
+          digest="$(awk '/certificate SHA-256 digest:/ {print $NF}' <<< "$certs" | sort -u)"
+          [[ "$digest" == "$EXPECTED_CERT_SHA256" ]] || { echo "::error::Android signing certificate changed"; exit 1; }
+          package=com.cxdywhb.xcode
+          if [[ "$APP_VARIANT" == preview ]]; then package+=.preview; fi
+          badging="$("$build_tools/aapt" dump badging "$apk")"
+          grep -F "package: name='$package' versionCode='$XCODE_ANDROID_VERSION_CODE' versionName='$T3CODE_MOBILE_VERSION'" <<< "$badging"
+          grep -Fx "native-code: 'arm64-v8a'" <<< "$badging"
+          (( XCODE_ANDROID_VERSION_CODE > UPSTREAM_ANDROID_VERSION_CODE ))
           unzip -Z1 "$apk" | grep -Fx assets/index.android.bundle
           unzip -Z1 "$apk" | grep -Fx lib/arm64-v8a/libreactnative.so
-          cp "$apk" "$RUNNER_TEMP/X-Code-${{ needs.prepare.outputs.version }}-android-arm64.apk"
+          echo "Android $package $T3CODE_MOBILE_VERSION ($XCODE_ANDROID_VERSION_CODE), upstream $UPSTREAM_ANDROID_VERSION_CODE, SHA-256 $digest" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Android APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
