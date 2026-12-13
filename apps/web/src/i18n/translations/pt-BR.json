@@ -17102,6 +17102,7 @@
   "6d514bae93eaa6c6": "Selecione um ACP ou configure um manualmente.",
   "41f5ded3b43327ed": "Comando ACP local",
   "f2c54a3cbb70d886": "ACP local",
+  "739eeff19afa3829": "Muse",
   "4d4bae0235d33bf5": "Não foi possível adicionar a instância do provedor",
   "bdd4f321d5e8a584": "Falha ao atualizar as configurações.",
   "6b2748dff14da0f2": "Instância do provedor adicionada",
@@ -19193,6 +19194,14 @@
       "c": "Mais informações"
     }
   ],
+  "300397dc13c9ef9a": "Shared main conversation",
+  "a2e5a4180a40806c": "Agent consultation mode",
+  "30d5713ad79afa33": "Shared main conversation",
+  "c97e613be9358dc7": "Keep all threads in one shared Muse conversation instead of creating a new side chat per thread.",
+  "32ef652de613dbd4": "Browser profile",
+  "08fa4b3d67f9770d": "Optional persistent browser profile ID or name. Leave blank for default.",
+  "10d7b37dfbf0aeef": "Agent consultation mode",
+  "b80d1a9ecaa6a9a5": "Allow coding agents in the same project to send questions to this Muse instance.",
   "b98758fde5f1896b": "Alertas do sistema quando uma thread termina, falha ou precisa de uma resposta ou aprovação. Vale para este dispositivo enquanto o T3 Code está aberto.",
   "8f3543ce0f2efc8f": "As notificações exigem um navegador compatível via HTTPS ou o app desktop. A opção só som continua disponível.",
   "ef17f1556922239b": "As notificações não estão disponíveis neste navegador. A opção só som continua disponível.",

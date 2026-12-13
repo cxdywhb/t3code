@@ -91,6 +91,8 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
+import * as MuseHistorySync from "./MuseHistorySync.ts";
+import { readMuseHistory } from "@t3tools/muse-bridge/historyPage";
 import * as PreviewManager from "./Manager.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
@@ -757,6 +759,7 @@ const make = Effect.gen(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const desktopChannel = yield* DesktopBrowserChannel.DesktopBrowserChannel;
+  const museHistory = yield* Effect.serviceOption(MuseHistorySync.MuseHistorySync);
   const agentTurns = yield* (yield* PreviewAgentActivity.PreviewAgentActivity).changes;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
@@ -2463,6 +2466,7 @@ const make = Effect.gen(function* () {
     const visible = isVisible(tab);
     return {
       available: true,
+      headless: tab.desktop === null,
       visible,
       ...(visible ? {} : { notVisibleReason: NOT_VISIBLE_REASON }),
       ...(tab.desktopMissed ? { profileWarning: DESKTOP_MISSED_WARNING } : {}),
@@ -4222,6 +4226,26 @@ const make = Effect.gen(function* () {
     Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)),
     Effect.forkScoped,
   );
+  if (Option.isSome(museHistory)) {
+    const sync = museHistory.value.sync;
+    yield* Effect.suspend(() =>
+      Effect.forEach(
+        tabs.values(),
+        (tab) => {
+          const url = tab.page.url();
+          if (!tab.desktop || !tab.profileId || !/^https:\/\/muse\.ai\/thread\/[\w-]+$/.test(url))
+            return Effect.void;
+          return sync({
+            threadId: tab.threadId,
+            url,
+            profile: tab.profileId,
+            read: (input) => tab.page.evaluate(readMuseHistory, input),
+          });
+        },
+        { discard: true, concurrency: 4 },
+      ),
+    ).pipe(Effect.repeat(Schedule.spaced("2 seconds")), Effect.forkScoped);
+  }
   const environmentId = yield* environment.getEnvironmentId;
   const hostSession = broker
     .connect(

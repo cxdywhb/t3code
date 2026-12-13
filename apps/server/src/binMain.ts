@@ -40,6 +40,9 @@ export async function runCliCommand() {
   } else if (command === "acp-mcp-bridge" || command === "acp-mcp-call") {
     const { runAcpMcpCliFastPath } = await import("./mcp/AcpMcpStdioBridge.ts");
     await runAcpMcpCliFastPath(command, process.argv.slice(3));
+  } else if (command === "__muse-bridge") {
+    const { runMuseBridgeCli } = await import("@t3tools/muse-bridge");
+    runMuseBridgeCli(process.argv.slice(3));
   } else if (command === "__shell-open") {
     const { runWindowsShellOpenWorker } = await import("./process/windowsShellOpenWorker.ts");
     runWindowsShellOpenWorker();

@@ -18416,6 +18416,7 @@
   "6d514bae93eaa6c6": "Wybierz ACP albo skonfiguruj go ręcznie.",
   "41f5ded3b43327ed": "Lokalne polecenie ACP",
   "f2c54a3cbb70d886": "Lokalne ACP",
+  "739eeff19afa3829": "Muse",
   "4d4bae0235d33bf5": "Nie udało się dodać instancji dostawcy",
   "bdd4f321d5e8a584": "Aktualizacja ustawień nie powiodła się.",
   "6b2748dff14da0f2": "Dodano instancję dostawcy",
@@ -20594,6 +20595,14 @@
       "c": "Więcej informacji"
     }
   ],
+  "300397dc13c9ef9a": "Shared main conversation",
+  "a2e5a4180a40806c": "Agent consultation mode",
+  "30d5713ad79afa33": "Shared main conversation",
+  "c97e613be9358dc7": "Keep all threads in one shared Muse conversation instead of creating a new side chat per thread.",
+  "32ef652de613dbd4": "Browser profile",
+  "08fa4b3d67f9770d": "Optional persistent browser profile ID or name. Leave blank for default.",
+  "10d7b37dfbf0aeef": "Agent consultation mode",
+  "b80d1a9ecaa6a9a5": "Allow coding agents in the same project to send questions to this Muse instance.",
   "b98758fde5f1896b": "Alerty systemowe, gdy wątek się zakończy, zakończy się niepowodzeniem albo wymaga danych lub zatwierdzenia. Dotyczy tego urządzenia, gdy T3 Code jest otwarty.",
   "8f3543ce0f2efc8f": "Powiadomienia wymagają obsługiwanej przeglądarki przez HTTPS lub aplikacji pulpitowej. Sam dźwięk nadal jest dostępny.",
   "ef17f1556922239b": "Powiadomienia są niedostępne w tej przeglądarce. Sam dźwięk nadal jest dostępny.",

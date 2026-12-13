@@ -17,9 +17,15 @@ import { PlusIcon, XIcon } from "lucide-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
+import { MUSE_BRIDGE_COMMAND_PATH } from "../../providerInstances";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { Input } from "../ui/input";
+import {
+  MuseBridgePresetOptions,
+  buildMuseBridgeCommandArgs,
+  parseMuseBridgeCommandArgs,
+} from "./MuseBridgePreset";
 import { SecretInput } from "./SecretInput";
 import { SecretSourceInput, useSecretSources } from "./SecretSourceInput";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -970,6 +976,8 @@ export function ProviderSettingsForm({
   const isLocalAcp =
     definition.driverKind === "acpRegistry" &&
     readProviderConfigString(value, "source") === "local";
+  const isMuseBridge =
+    isLocalAcp && readProviderConfigString(value, "commandPath") === MUSE_BRIDGE_COMMAND_PATH;
 
   if (fields.length === 0) {
     return null;
@@ -989,7 +997,27 @@ export function ProviderSettingsForm({
           environmentId={environmentId}
         />
       ))}
-      {isLocalAcp ? (
+      {isMuseBridge ? (
+        <MuseBridgePresetOptions
+          idPrefix={`${idPrefix}-muse`}
+          disabled={managed?.keys.has("commandArgs") === true}
+          value={parseMuseBridgeCommandArgs(
+            value && typeof value === "object" && !Array.isArray(value)
+              ? (value as Record<string, unknown>).commandArgs
+              : undefined,
+          )}
+          onChange={(next) => {
+            const base =
+              value && typeof value === "object" && !Array.isArray(value)
+                ? (value as Record<string, unknown>)
+                : undefined;
+            onChange({
+              ...base,
+              commandArgs: buildMuseBridgeCommandArgs(next),
+            });
+          }}
+        />
+      ) : isLocalAcp ? (
         <ProviderCommandArguments
           value={value}
           onChange={onChange}

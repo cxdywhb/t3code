@@ -20,6 +20,20 @@ import {
 
 export { normalizeProviderAccentColor, shouldShowInstanceBadge };
 
+export const MUSE_BRIDGE_COMMAND_PATH = "t3:muse-bridge";
+
+export function isMuseBridgeLocalConfig(config: unknown): boolean {
+  if (!config || typeof config !== "object") return false;
+  const record = config as Readonly<Record<string, unknown>>;
+  if (record.source !== "local") return false;
+  const commandPath = typeof record.commandPath === "string" ? record.commandPath.trim() : "";
+  if (commandPath === MUSE_BRIDGE_COMMAND_PATH) return true;
+  return (
+    Array.isArray(record.commandArgs) &&
+    record.commandArgs.some((arg) => typeof arg === "string" && arg.includes("muse-bridge"))
+  );
+}
+
 /** Placeholder for untargetable drafts. Never persist or dispatch it; disable send until replaced. */
 export const NO_PROVIDER_MODEL_SELECTION: ModelSelection = {
   instanceId: ProviderInstanceId.make("t3code_no_provider"),
@@ -171,7 +185,11 @@ function applyProviderInstanceBranding(
       ? (explicitInstance.config as Readonly<Record<string, unknown>>)
       : null;
   if (config?.source === "local") {
-    return { ...entry, acpRegistryAgentId: undefined, acpRegistryIconUrl: undefined };
+    return {
+      ...entry,
+      acpRegistryAgentId: isMuseBridgeLocalConfig(config) ? MUSE_BRIDGE_COMMAND_PATH : undefined,
+      acpRegistryIconUrl: undefined,
+    };
   }
   const agentId = config?.agentId;
   const iconUrl = config?.registryIconUrl;

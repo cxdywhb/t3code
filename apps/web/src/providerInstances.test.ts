@@ -5,8 +5,10 @@ import {
   deriveProviderInstanceEntries,
   getDefaultProviderInstanceModel,
   isProviderInstancePickerReady,
+  MUSE_BRIDGE_COMMAND_PATH,
   resolveDefaultProviderModelSelection,
   resolveSelectableProviderInstance,
+  shouldShowInstanceBadge,
 } from "./providerInstances";
 
 function provider(input: {
@@ -340,5 +342,41 @@ describe("resolveDefaultProviderModelSelection", () => {
         null,
       ),
     ).toBeNull();
+  });
+});
+
+describe("shouldShowInstanceBadge", () => {
+  it("hides the badge when only one enabled account exists even with an accentColor", () => {
+    const muse = {
+      driverKind: ProviderDriverKind.make("acpRegistry"),
+      acpRegistryAgentId: MUSE_BRIDGE_COMMAND_PATH,
+      accentColor: "#2256c7",
+      enabled: true,
+    };
+    const otherAcp = {
+      driverKind: ProviderDriverKind.make("acpRegistry"),
+      acpRegistryAgentId: "other-agent",
+      enabled: true,
+    };
+
+    expect(shouldShowInstanceBadge(muse, [muse])).toBe(false);
+    expect(shouldShowInstanceBadge(muse, [muse, otherAcp])).toBe(false);
+  });
+
+  it("shows the badge when multiple enabled accounts of the same provider exist", () => {
+    const muse1 = {
+      driverKind: ProviderDriverKind.make("acpRegistry"),
+      acpRegistryAgentId: MUSE_BRIDGE_COMMAND_PATH,
+      accentColor: "#2256c7",
+      enabled: true,
+    };
+    const muse2 = {
+      driverKind: ProviderDriverKind.make("acpRegistry"),
+      acpRegistryAgentId: MUSE_BRIDGE_COMMAND_PATH,
+      enabled: true,
+    };
+
+    expect(shouldShowInstanceBadge(muse1, [muse1, muse2])).toBe(true);
+    expect(shouldShowInstanceBadge(muse2, [muse1, muse2])).toBe(true);
   });
 });

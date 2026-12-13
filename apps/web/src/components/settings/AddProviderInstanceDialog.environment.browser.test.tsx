@@ -236,4 +236,41 @@ describe("AddProviderInstanceDialog environment routing", () => {
     expect(actions.onOpenChange).toHaveBeenCalledWith(false);
     expect(signInStep()).toBeNull();
   });
+
+  it("creates a built-in Muse browser bridge preset without manual command entry", async () => {
+    setup();
+    await using _screen = await render(dialog());
+
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="add-provider-muse-preset"]')!
+        .click(),
+    );
+    const sharedSwitch = document.querySelector<HTMLInputElement>(
+      "#add-provider-muse-shared-thread",
+    )!;
+    expect(sharedSwitch.checked).toBe(true);
+    await type("#add-provider-muse-profile", "work");
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>("#add-provider-muse-consult")!.click(),
+    );
+    await click("Add instance");
+
+    expect(settingsHooks.mutate).toHaveBeenCalledWith({
+      operation: "create",
+      instanceId: "acpRegistry_muse",
+      instance: {
+        driver: "acpRegistry",
+        enabled: true,
+        displayName: "Muse",
+        config: {
+          source: "local",
+          commandPath: "t3:muse-bridge",
+          commandArgs: ["--profile", "work", "--consult"],
+        },
+      },
+    });
+    expect(actions.onOpenChange).toHaveBeenCalledWith(false);
+    expect(signInStep()).toBeNull();
+  });
 });

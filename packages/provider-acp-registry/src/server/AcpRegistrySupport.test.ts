@@ -328,6 +328,46 @@ describe("AcpRegistrySupport", () => {
     ),
   );
 
+  it.effect("inspects and resolves built-in local ACP commands through self-invocation", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cacheDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-acp-builtin-local-",
+      });
+      const resolver = yield* AcpRegistrySupport.makeAcpRegistryCatalog({
+        cacheDir,
+        toolsDir: `${cacheDir}/tools`,
+        registryUrl,
+      });
+      const settings = decodeAcpRegistrySettings({
+        source: "local",
+        commandPath: "t3:muse-bridge",
+        commandArgs: ["--profile", "work", "--consult"],
+      });
+      expect(yield* resolver.inspect(settings, { PATH: "" })).toEqual({
+        status: "ready",
+        agentId: "t3:muse-bridge",
+        version: null,
+        distribution: "local",
+      });
+
+      const resolved = yield* resolver.resolve(settings, "/workspace", { PATH: "" });
+      expect(resolved.distribution).toBe("local");
+      expect(resolved.spawn.shell).toBe(false);
+      expect(resolved.spawn.cwd).toBe("/workspace");
+      expect(resolved.spawn.env?.ELECTRON_RUN_AS_NODE).toBe("1");
+      expect(resolved.spawn.args.slice(-4)).toEqual([
+        "__muse-bridge",
+        "--profile",
+        "work",
+        "--consult",
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(layerResolver(() => Effect.die("unexpected registry request"))),
+    ),
+  );
+
   it.effect("resolves command overrides while preserving registry args and environment", () => {
     const agent = makeAgent({
       binary: {

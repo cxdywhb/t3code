@@ -16161,6 +16161,7 @@
   "6d514bae93eaa6c6": "ACP를 선택하거나 직접 구성하세요.",
   "41f5ded3b43327ed": "로컬 ACP 명령",
   "f2c54a3cbb70d886": "로컬 ACP",
+  "739eeff19afa3829": "Muse",
   "4d4bae0235d33bf5": "제공자 인스턴스를 추가할 수 없습니다",
   "bdd4f321d5e8a584": "설정 업데이트에 실패했습니다.",
   "6b2748dff14da0f2": "제공자 인스턴스 추가됨",
@@ -18185,6 +18186,14 @@
       "c": "자세히 알아보기"
     }
   ],
+  "300397dc13c9ef9a": "Shared main conversation",
+  "a2e5a4180a40806c": "Agent consultation mode",
+  "30d5713ad79afa33": "Shared main conversation",
+  "c97e613be9358dc7": "Keep all threads in one shared Muse conversation instead of creating a new side chat per thread.",
+  "32ef652de613dbd4": "Browser profile",
+  "08fa4b3d67f9770d": "Optional persistent browser profile ID or name. Leave blank for default.",
+  "10d7b37dfbf0aeef": "Agent consultation mode",
+  "b80d1a9ecaa6a9a5": "Allow coding agents in the same project to send questions to this Muse instance.",
   "b98758fde5f1896b": "스레드가 완료되거나 실패하거나, 입력 또는 승인이 필요할 때 시스템 알림을 표시합니다. T3 Code가 열려 있는 동안 이 기기에 적용됩니다.",
   "8f3543ce0f2efc8f": "알림을 사용하려면 HTTPS로 접속한 지원 브라우저나 데스크톱 앱이 필요합니다. 소리만 사용하는 옵션은 계속 사용할 수 있습니다.",
   "ef17f1556922239b": "이 브라우저에서는 알림을 사용할 수 없습니다. 소리만 사용하는 옵션은 계속 사용할 수 있습니다.",

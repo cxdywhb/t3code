@@ -898,6 +898,8 @@ it.effect(
         });
 
         expect(headlessTab.profileWarning).toContain("no T3 Code window");
+        expect(headlessTab.headless).toBe(true);
+        expect(desktopTab.headless).toBe(false);
         expect(desktopTab.profileWarning).toBeUndefined();
 
         const events = yield* (yield* Manager.PreviewManager).subscribeEvents;
@@ -929,6 +931,7 @@ it.effect("a server started without the desktop browser channel marks its tabs h
       });
 
       expect(sessions.find((session) => session.tabId === tabId)?.headless).toBe(true);
+      expect(status.headless).toBe(true);
       expect(status.profileWarning).toBeUndefined();
     }),
   ).pipe(

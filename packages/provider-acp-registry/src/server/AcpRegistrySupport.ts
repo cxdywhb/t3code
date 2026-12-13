@@ -15,6 +15,7 @@ import type { AcpRegistryDistributionPreference } from "../settings.ts";
 import type { AcpRegistrySettings } from "../settings.ts";
 import { cliArchiveTarCommand } from "@t3tools/shared/cliRelease";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveSelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
 import {
   mergePathEntries,
   resolveSpawnCommand,
@@ -51,6 +52,16 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 
 const ACP_REGISTRY_URL = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
+
+const BUILTIN_LOCAL_ACP_SUBCOMMANDS: Readonly<Record<string, string>> = {
+  "t3:muse-bridge": "__muse-bridge",
+};
+
+function resolveBuiltinLocalAcpSubcommand(command: string): string | undefined {
+  return Object.hasOwn(BUILTIN_LOCAL_ACP_SUBCOMMANDS, command)
+    ? BUILTIN_LOCAL_ACP_SUBCOMMANDS[command]
+    : undefined;
+}
 
 const MAX_REGISTRY_BYTES = 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024;
@@ -711,6 +722,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
   const platform = yield* HostProcess.Platform;
   const architecture = yield* HostProcess.Architecture;
   const hostEnvironment = yield* HostProcess.Environment;
+  const selfInvocation = yield* resolveSelfInvocation();
   const executableResolver = yield* SpawnExecutableResolution;
   const resolveExecutable = Effect.fn("AcpRegistryCatalog.resolveExecutable")(function* (
     command: string,
@@ -2061,6 +2073,14 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       if (settings.source === "local") {
         const command = settings.commandPath.trim();
         if (!command) return { status: "unconfigured" } as const;
+        if (resolveBuiltinLocalAcpSubcommand(command) !== undefined) {
+          return {
+            status: "ready",
+            agentId: command,
+            version: null,
+            distribution: "local",
+          } as const;
+        }
         const executable = yield* resolveExecutable(command, environment ?? hostEnvironment);
         if (executable !== undefined) yield* validateLocalExecutable(executable);
         return executable === undefined
@@ -2275,6 +2295,21 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
           });
         }
         const env = environment ?? hostEnvironment;
+        const builtinSubcommand = resolveBuiltinLocalAcpSubcommand(executable);
+        if (builtinSubcommand !== undefined) {
+          return {
+            distribution: "local",
+            spawn: {
+              command: selfInvocation.command,
+              args: [
+                ...selfInvocationArgs(selfInvocation, [builtinSubcommand, ...settings.commandArgs]),
+              ],
+              cwd,
+              env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
+              shell: false,
+            },
+          } satisfies ResolvedAcpRegistryAgent;
+        }
         const command = yield* resolveExecutable(executable, env);
         if (command === undefined) {
           return yield* new AcpRegistryError({

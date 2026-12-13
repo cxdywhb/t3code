@@ -17133,6 +17133,7 @@
   "6d514bae93eaa6c6": "Wähle einen ACP oder konfiguriere einen manuell.",
   "41f5ded3b43327ed": "Lokaler ACP-Befehl",
   "f2c54a3cbb70d886": "Lokaler ACP",
+  "739eeff19afa3829": "Muse",
   "4d4bae0235d33bf5": "Anbieterinstanz konnte nicht hinzugefügt werden",
   "bdd4f321d5e8a584": "Die Aktualisierung der Einstellungen ist fehlgeschlagen.",
   "6b2748dff14da0f2": "Anbieterinstanz hinzugefügt",
@@ -19244,6 +19245,14 @@
       "c": "Mehr Infos"
     }
   ],
+  "300397dc13c9ef9a": "Shared main conversation",
+  "a2e5a4180a40806c": "Agent consultation mode",
+  "30d5713ad79afa33": "Shared main conversation",
+  "c97e613be9358dc7": "Keep all threads in one shared Muse conversation instead of creating a new side chat per thread.",
+  "32ef652de613dbd4": "Browser profile",
+  "08fa4b3d67f9770d": "Optional persistent browser profile ID or name. Leave blank for default.",
+  "10d7b37dfbf0aeef": "Agent consultation mode",
+  "b80d1a9ecaa6a9a5": "Allow coding agents in the same project to send questions to this Muse instance.",
   "b98758fde5f1896b": "Systembenachrichtigungen, wenn ein Thread fertig ist, fehlschlägt oder auf Eingabe oder Genehmigung wartet. Gilt für dieses Gerät, solange T3 Code geöffnet ist.",
   "8f3543ce0f2efc8f": "Benachrichtigungen erfordern einen unterstützten Browser über HTTPS oder die Desktop-App. Nur Ton ist weiterhin verfügbar.",
   "ef17f1556922239b": "Benachrichtigungen sind in diesem Browser nicht verfügbar. Nur Ton ist weiterhin verfügbar.",

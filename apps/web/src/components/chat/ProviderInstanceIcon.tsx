@@ -26,6 +26,8 @@ import {
   officialAcpRegistryIconUrlForAgentId,
   resolveOfficialAcpRegistryIconUrl,
 } from "../settings/AcpRegistryIcon";
+import { MUSE_BRIDGE_COMMAND_PATH } from "~/providerInstances";
+import { MuseBrandIcon } from "../settings/MuseBridgePreset";
 
 const PROVIDER_ICON_BY_PROVIDER: Partial<Record<ProviderDriverKind, Icon>> = {
   [ProviderDriverKind.make("codex")]: OpenAI,
@@ -127,7 +129,11 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
     iconUrl: props.acpRegistryIconUrl,
   });
 
-  const providerIcon = isAcpRegistry ? (
+  const isMuseBridge = isAcpRegistry && props.acpRegistryAgentId === MUSE_BRIDGE_COMMAND_PATH;
+
+  const providerIcon = isMuseBridge ? (
+    <MuseBrandIcon className={cn("size-5 shrink-0", iconClassName)} />
+  ) : isAcpRegistry ? (
     <AcpRegistryAgentIcon
       className={cn("size-5 rounded-none bg-transparent", iconClassName)}
       fallbackClassName="size-full"

@@ -84,6 +84,8 @@ export type PreviewAutomationLoadError = typeof PreviewAutomationLoadError.Type;
 
 export const PreviewAutomationStatus = Schema.Struct({
   available: Schema.Boolean,
+  /** 无标签页或旧版宿主不提供此字段。仅 false 表示已确认是桌面标签页。 */
+  headless: Schema.optional(Schema.Boolean),
   visible: Schema.Boolean.annotate({ description: VISIBLE_DESCRIPTION }),
   /** Set when `visible` is false for an open tab, so an agent can tell the user where to find it. */
   notVisibleReason: Schema.optional(Schema.String),

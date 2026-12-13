@@ -16869,6 +16869,7 @@
   "6d514bae93eaa6c6": "Select an ACP or configure one manually.",
   "41f5ded3b43327ed": "Local ACP command",
   "f2c54a3cbb70d886": "Local ACP",
+  "739eeff19afa3829": "Muse",
   "4d4bae0235d33bf5": "Could not add provider instance",
   "bdd4f321d5e8a584": "The settings update failed.",
   "6b2748dff14da0f2": "Provider instance added",
@@ -18946,6 +18947,14 @@
       "c": "More info"
     }
   ],
+  "300397dc13c9ef9a": "Shared main conversation",
+  "a2e5a4180a40806c": "Agent consultation mode",
+  "30d5713ad79afa33": "Shared main conversation",
+  "c97e613be9358dc7": "Keep all threads in one shared Muse conversation instead of creating a new side chat per thread.",
+  "32ef652de613dbd4": "Browser profile",
+  "08fa4b3d67f9770d": "Optional persistent browser profile ID or name. Leave blank for default.",
+  "10d7b37dfbf0aeef": "Agent consultation mode",
+  "b80d1a9ecaa6a9a5": "Allow coding agents in the same project to send questions to this Muse instance.",
   "b98758fde5f1896b": "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while T3 Code is open.",
   "8f3543ce0f2efc8f": "Notifications need a supported browser over HTTPS, or the desktop app. Sound only is still available.",
   "ef17f1556922239b": "Notifications are unavailable in this browser. Sound only is still available.",

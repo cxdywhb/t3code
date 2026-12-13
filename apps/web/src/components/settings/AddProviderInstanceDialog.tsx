@@ -30,7 +30,7 @@ import {
 } from "../../hooks/useSettings";
 
 import { cn } from "../../lib/utils";
-import { normalizeProviderAccentColor } from "../../providerInstances";
+import { MUSE_BRIDGE_COMMAND_PATH, normalizeProviderAccentColor } from "../../providerInstances";
 import { managedInstanceLocks, useManagedPolicy } from "../../state/managedPolicy";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { Button } from "../ui/button";
@@ -61,6 +61,12 @@ import { AcpRegistrySearchStep, useAcpRegistrySearch } from "./AcpRegistrySearch
 import { ProviderWizardAuthenticationStep } from "./ProviderWizardAuthenticationStep";
 import { resolveOfficialAcpRegistryIconUrl } from "./AcpRegistryIcon";
 import { AddManagedCodexAccountDialog } from "./CodexSetupSection";
+import {
+  MuseBridgePresetCard,
+  MuseBridgePresetOptions,
+  buildMuseBridgeCommandArgs,
+  parseMuseBridgeCommandArgs,
+} from "./MuseBridgePreset";
 import { MultipleAccountsNote } from "./MultipleAccountsNote";
 import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
@@ -96,12 +102,14 @@ function ProviderOptionGrid({
   value,
   disabled,
   onValueChange,
+  extraOption,
   ...labelProps
 }: {
   readonly options: ReadonlyArray<ProviderClientDefinition>;
   readonly value: ProviderDriverKind;
   readonly disabled: boolean;
   readonly onValueChange: (value: string) => void;
+  readonly extraOption?: React.ReactNode;
   readonly "aria-label"?: string;
   readonly "aria-labelledby"?: string;
 }) {
@@ -140,6 +148,7 @@ function ProviderOptionGrid({
           ) : null}
         </RadioPrimitive.Root>
       ))}
+      {extraOption}
     </RadioGroup>
   );
 }
@@ -196,6 +205,7 @@ export function AddProviderInstanceDialog({
     ReadonlyArray<ProviderInstanceEnvironmentVariable>
   >([]);
   const [isManualAcpConfiguration, setIsManualAcpConfiguration] = useState(false);
+  const [isMuseBridgePreset, setIsMuseBridgePreset] = useState(false);
   const [showMoreProviders, setShowMoreProviders] = useState(initialShowMoreProviders);
   const [configByDriver, setConfigByDriver] = useState<Record<string, Record<string, unknown>>>({});
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
@@ -257,7 +267,11 @@ export function AddProviderInstanceDialog({
       : gt`Select an ACP or configure one manually.`;
   const wizardStepSummaries = isAcpRegistry
     ? ([
-        isLocalAcp ? gt`Local ACP command` : (selectedAcp?.name ?? (manualAgentId || null)),
+        isMuseBridgePreset
+          ? "Muse"
+          : isLocalAcp
+            ? gt`Local ACP command`
+            : (selectedAcp?.name ?? (manualAgentId || null)),
         previewLabel,
         null,
       ] as const)
@@ -276,6 +290,7 @@ export function AddProviderInstanceDialog({
   const selectDriver = (value: string) => {
     setDriver(ProviderDriverKind.make(value));
     setIsManualAcpConfiguration(false);
+    setIsMuseBridgePreset(false);
     setHasAttemptedSubmit(false);
   };
   const setIdentityDraft = (update: Partial<ProviderIdentityDraft>) => {
@@ -326,6 +341,7 @@ export function AddProviderInstanceDialog({
     );
     setSelectedAcp(agent);
     setIsManualAcpConfiguration(false);
+    setIsMuseBridgePreset(false);
     setIdentityByDriver((existing) =>
       updateProviderIdentityDraft(existing, ACP_REGISTRY_DRIVER_KIND, {
         label: nextLabel,
@@ -348,6 +364,7 @@ export function AddProviderInstanceDialog({
     setDriver(ACP_REGISTRY_DRIVER_KIND);
     setSelectedAcp(null);
     setIsManualAcpConfiguration(true);
+    setIsMuseBridgePreset(false);
     setConfigByDriver((existing) => {
       const next = { ...existing };
       delete next[ACP_REGISTRY_DRIVER_KIND];
@@ -366,6 +383,7 @@ export function AddProviderInstanceDialog({
     setDriver(ACP_REGISTRY_DRIVER_KIND);
     setSelectedAcp(null);
     setIsManualAcpConfiguration(true);
+    setIsMuseBridgePreset(false);
     setConfigByDriver((existing) => ({
       ...existing,
       [ACP_REGISTRY_DRIVER_KIND]: { source: "local", commandArgs: [] },
@@ -378,6 +396,30 @@ export function AddProviderInstanceDialog({
     );
     setLocalEnvironment([]);
     setHasAttemptedSubmit(false);
+  };
+
+  const handleMuseBridgePreset = () => {
+    setDriver(ACP_REGISTRY_DRIVER_KIND);
+    setSelectedAcp(null);
+    setIsManualAcpConfiguration(true);
+    setIsMuseBridgePreset(true);
+    setConfigByDriver((existing) => ({
+      ...existing,
+      [ACP_REGISTRY_DRIVER_KIND]: {
+        source: "local",
+        commandPath: MUSE_BRIDGE_COMMAND_PATH,
+        commandArgs: [],
+      },
+    }));
+    setIdentityByDriver((existing) =>
+      updateProviderIdentityDraft(existing, ACP_REGISTRY_DRIVER_KIND, {
+        label: gt`Muse`,
+        instanceIdOverride: null,
+      }),
+    );
+    setLocalEnvironment([]);
+    setHasAttemptedSubmit(false);
+    setWizardStep(1);
   };
 
   // A policy that owns this driver's launch settings also rules out ChatGPT's own runtime.
@@ -510,6 +552,15 @@ export function AddProviderInstanceDialog({
                   disabled={isPreparingRegistryAgent}
                   onValueChange={selectDriver}
                   aria-labelledby="add-instance-driver-label"
+                  extraOption={
+                    acpRegistryAllowed ? (
+                      <MuseBridgePresetCard
+                        selected={isMuseBridgePreset}
+                        disabled={isPreparingRegistryAgent}
+                        onSelect={handleMuseBridgePreset}
+                      />
+                    ) : null
+                  }
                 />
                 <MultipleAccountsNote environmentId={environmentId} driver={driver} />
                 {offerChatGptAccount &&
@@ -741,6 +792,19 @@ export function AddProviderInstanceDialog({
                     />
                   }
                 />
+                {isMuseBridgePreset ? (
+                  <MuseBridgePresetOptions
+                    value={parseMuseBridgeCommandArgs(configDraft.commandArgs)}
+                    onChange={(next) =>
+                      setConfigDraft({
+                        ...configDraft,
+                        source: "local",
+                        commandPath: MUSE_BRIDGE_COMMAND_PATH,
+                        commandArgs: buildMuseBridgeCommandArgs(next),
+                      })
+                    }
+                  />
+                ) : null}
               </SettingsGroup>
 
               {!isAcpRegistry && driverSettingsFields.length > 0 ? (
