@@ -15,6 +15,7 @@ import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../Sidebar.
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { sidebarCollectionRowId } from "./SidebarProjectCollectionHeader";
 
 const PROJECT_DRAG_TYPE = "application/x-t3-project-folder";
 
@@ -51,7 +52,8 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   collapsed: boolean;
   showEmptyState: boolean;
   emptyStateKind?: "no-threads" | "no-active-threads" | undefined;
-  collectionRowId?: string | undefined;
+  collectionId?: string | undefined;
+  canReorderInCollection: boolean;
   hiddenThreads: readonly EnvironmentThreadShell[];
   onDragProject: ((key: string | null) => void) | undefined;
   draggedProject: SidebarProjectSnapshot | undefined;
@@ -66,8 +68,8 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { group, collapsed, hiddenThreads, collectionRowId } = props;
-  const nested = collectionRowId !== undefined;
+  const { group, collapsed, hiddenThreads, collectionId } = props;
+  const nested = collectionId !== undefined;
   const [dragOver, setDragOver] = useState(false);
   const canDrop =
     props.onDragProject &&
@@ -110,14 +112,16 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
       <button
         type="button"
         data-sidebar-row={rowId}
-        data-sidebar-parent={collectionRowId}
+        data-sidebar-parent={nested ? sidebarCollectionRowId(collectionId) : undefined}
+        data-sort-collection={collectionId}
         data-project-folder={group.projectKey}
         aria-expanded={!collapsed}
-        draggable={!!props.onDragProject}
+        draggable={props.canReorderInCollection || !!props.onDragProject}
         onDragStart={(event) => {
+          if (!props.onDragProject) return;
           event.dataTransfer.setData(PROJECT_DRAG_TYPE, "");
           event.dataTransfer.effectAllowed = "move";
-          props.onDragProject?.(group.projectKey);
+          props.onDragProject(group.projectKey);
         }}
         onDragEnd={() => props.onDragProject?.(null)}
         onDragOver={(event) => {

@@ -151,6 +151,7 @@ import { contextMenuSourceOf } from "../contextMenuSource";
 import { RenameProjectDialog } from "./RenameProjectDialog";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
+import { useSidebarCollectionDrag } from "./sidebar/useSidebarCollectionDrag";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
 import {
   assignProjectToCollectionState,
@@ -1612,6 +1613,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       openProjectSettings(projectGroup);
     },
   );
+  const collectionDrag = useSidebarCollectionDrag(() => listMotionRef.current?.suspend());
   const [draggedProjectKey, setDraggedProjectKey] = useState<string | null>(null);
   const draggedProject =
     draggedProjectKey === null
@@ -4897,6 +4899,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               >
                 <ul
                   ref={attachTreeRef}
+                  {...collectionDrag.handlers}
                   // Presentation flattens VoiceOver's list interaction boundary while preserving descendant
                   // controls.
                   role="presentation"
@@ -5167,12 +5170,38 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         continue;
                       }
                       if (folderTree !== null && item.marker === "active-placeholder") {
+                        const canReorderCollections =
+                          folderTree.filter((node) => node.kind === "collection").length > 1;
+                        const pushInsertion = (
+                          rowId: string,
+                          edge: "before" | "after",
+                          nested = false,
+                        ) => {
+                          if (
+                            collectionDrag.insertion?.rowId !== rowId ||
+                            collectionDrag.insertion.edge !== edge
+                          )
+                            return;
+                          items.push(
+                            <li
+                              key="collection-insertion"
+                              aria-hidden="true"
+                              data-collection-insertion={edge}
+                              className={cn(
+                                "pointer-events-none relative z-10 -my-px h-px shrink-0 list-none before:absolute before:inset-x-0 before:h-0.5 before:rounded-full before:bg-primary [&:first-child+li]:mt-0",
+                                nested ? "ms-7 me-2" : "mx-2",
+                              )}
+                            />,
+                          );
+                        };
                         const pushFolderRows = (
                           folder: NonNullable<typeof projectFolders>[number],
-                          collectionRowId?: string,
+                          collectionId?: string,
+                          canReorderInCollection = false,
                         ) => {
-                          const nested = collectionRowId !== undefined;
+                          const nested = collectionId !== undefined;
                           const folderRow = sidebarFolderRowId(folder.group.projectKey);
+                          pushInsertion(folderRow, "before", true);
                           const showMore = !folder.collapsed && folder.hiddenThreads.length > 0;
                           items.push(
                             <SidebarProjectFolderHeader
@@ -5181,7 +5210,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               collapsed={folder.collapsed}
                               showEmptyState={folder.showEmptyState}
                               emptyStateKind={folder.emptyStateKind}
-                              collectionRowId={collectionRowId}
+                              collectionId={collectionId}
+                              canReorderInCollection={canReorderInCollection}
                               hiddenThreads={folder.hiddenThreads}
                               onDragProject={
                                 !nested && manualProjectOrder ? setDraggedProjectKey : undefined
@@ -5234,6 +5264,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               </li>,
                             );
                           }
+                          pushInsertion(folderRow, "after", true);
                         };
                         let sawCollection = false;
                         let drewUngroupedDivider = false;
@@ -5241,10 +5272,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           if (node.kind === "collection") {
                             sawCollection = true;
                             const collectionRow = sidebarCollectionRowId(node.collection.id);
+                            pushInsertion(collectionRow, "before");
                             items.push(
                               <SidebarProjectCollectionHeader
                                 key={`project-collection:${node.collection.id}`}
                                 collection={node.collection}
+                                canReorder={canReorderCollections}
                                 collapsed={node.collapsed}
                                 projectCount={node.folders.length}
                                 hiddenThreads={node.hiddenThreads}
@@ -5255,9 +5288,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             );
                             if (!node.collapsed) {
                               for (const folder of node.folders) {
-                                pushFolderRows(folder, collectionRow);
+                                pushFolderRows(folder, node.collection.id, node.folders.length > 1);
                               }
                             }
+                            pushInsertion(collectionRow, "after");
                             continue;
                           }
                           if (sawCollection && !drewUngroupedDivider) {

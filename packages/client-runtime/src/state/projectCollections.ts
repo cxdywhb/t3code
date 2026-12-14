@@ -314,16 +314,44 @@ export function assignProjectToCollection(
   });
 }
 
+type CollectionMove =
+  | "up"
+  | "down"
+  | { readonly targetId: string; readonly edge: "before" | "after" };
+
+function collectionMoveIndex(
+  ids: readonly string[],
+  from: number,
+  move: CollectionMove,
+  visibleIds?: readonly string[],
+): number {
+  if (typeof move === "object") {
+    const target = ids.indexOf(move.targetId);
+    if (target < 0 || target === from) return from;
+    return target + (move.edge === "after" ? 1 : 0) - (from < target ? 1 : 0);
+  }
+  const step = move === "up" ? -1 : 1;
+  const visible = visibleIds && new Set(visibleIds);
+  for (let i = from + step; i >= 0 && i < ids.length; i += step) {
+    if (!visible || visible.has(ids[i]!)) return i;
+  }
+  return from;
+}
+
 export function moveProjectCollection(
   collections: ReadonlyArray<SidebarProjectCollection>,
   collectionId: string,
-  direction: "up" | "down",
+  move: CollectionMove,
 ): SidebarProjectCollection[] {
   const normalized = normalizeProjectCollections(collections);
   const index = normalized.findIndex((collection) => collection.id === collectionId);
   if (index === -1) return normalized;
-  const targetIndex = direction === "up" ? index - 1 : index + 1;
-  if (targetIndex < 0 || targetIndex >= normalized.length) return normalized;
+  const targetIndex = collectionMoveIndex(
+    normalized.map((entry) => entry.id),
+    index,
+    move,
+  );
+  if (targetIndex === index) return normalized;
   const next = [...normalized];
   const [moved] = next.splice(index, 1);
   next.splice(targetIndex, 0, moved!);
@@ -334,7 +362,7 @@ export function moveProjectInCollection(
   collections: ReadonlyArray<SidebarProjectCollection>,
   collectionId: string,
   projectKey: string,
-  direction: "up" | "down",
+  move: CollectionMove,
   visibleProjectKeys?: ReadonlyArray<string>,
 ): SidebarProjectCollection[] {
   const normalized = normalizeProjectCollections(collections);
@@ -345,24 +373,13 @@ export function moveProjectInCollection(
   const fromIndex = collection.projectKeys.indexOf(trimmedKey);
   if (fromIndex === -1) return normalized;
 
-  const visibleSet = visibleProjectKeys ? new Set(visibleProjectKeys) : null;
-  let targetIndex = -1;
-  if (direction === "up") {
-    for (let index = fromIndex - 1; index >= 0; index -= 1) {
-      if (!visibleSet || visibleSet.has(collection.projectKeys[index]!)) {
-        targetIndex = index;
-        break;
-      }
-    }
-  } else {
-    for (let index = fromIndex + 1; index < collection.projectKeys.length; index += 1) {
-      if (!visibleSet || visibleSet.has(collection.projectKeys[index]!)) {
-        targetIndex = index;
-        break;
-      }
-    }
-  }
-  if (targetIndex === -1) return normalized;
+  const targetIndex = collectionMoveIndex(
+    collection.projectKeys,
+    fromIndex,
+    move,
+    visibleProjectKeys,
+  );
+  if (targetIndex === fromIndex) return normalized;
 
   const nextKeys = [...collection.projectKeys];
   const [moved] = nextKeys.splice(fromIndex, 1);
@@ -773,11 +790,11 @@ export function assignProjectToCollectionState(
 export function moveProjectCollectionState(
   state: ProjectCollectionsSyncState,
   collectionId: string,
-  direction: "up" | "down",
+  move: CollectionMove,
   now: number,
 ): ProjectCollectionsSyncState {
   const normalized = normalizeProjectCollectionsState(state);
-  const nextCollections = moveProjectCollection(normalized.collections, collectionId, direction);
+  const nextCollections = moveProjectCollection(normalized.collections, collectionId, move);
   if (areCollectionsEqual(normalized.collections, nextCollections)) return normalized;
   return {
     collections: nextCollections,
@@ -790,7 +807,7 @@ export function moveProjectInCollectionState(
   state: ProjectCollectionsSyncState,
   collectionId: string,
   projectKey: string,
-  direction: "up" | "down",
+  move: CollectionMove,
   now: number,
   visibleProjectKeys?: ReadonlyArray<string>,
 ): ProjectCollectionsSyncState {
@@ -799,7 +816,7 @@ export function moveProjectInCollectionState(
     normalized.collections,
     collectionId,
     projectKey,
-    direction,
+    move,
     visibleProjectKeys,
   );
   if (areCollectionsEqual(normalized.collections, nextCollections)) return normalized;

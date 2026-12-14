@@ -294,6 +294,51 @@ describe("projectCollections", () => {
     expect(rawMoved[0]?.projectKeys).toEqual(["web", "aura", "offline", "docs"]);
   });
 
+  it("inserts relative to a stable sibling without claiming offline or unrelated projects", () => {
+    const state: ProjectCollectionsSyncState = {
+      collections: [
+        makeCollection("fe", "Frontend", ["web", "offline", "aura", "docs"], "blue", undefined, 10),
+        makeCollection("be", "Backend", ["api"], "green", undefined, 10),
+        makeCollection("empty", "Empty", [], "red", undefined, 10),
+      ],
+      updatedAt: 10,
+      deletedAt: { removed: 5 },
+    };
+    const reordered = moveProjectCollectionState(
+      state,
+      "fe",
+      { targetId: "empty", edge: "after" },
+      20,
+    );
+    expect(reordered.collections.map((c) => [c.id, c.updatedAt])).toEqual([
+      ["be", 10],
+      ["empty", 10],
+      ["fe", 10],
+    ]);
+    const moved = moveProjectInCollectionState(
+      reordered,
+      "fe",
+      "docs",
+      { targetId: "web", edge: "before" },
+      30,
+    );
+    expect(moved.collections[2]).toMatchObject({
+      projectKeys: ["docs", "web", "offline", "aura"],
+      updatedAt: 30,
+    });
+    expect(moved.collections[0]).toEqual(state.collections[1]);
+    expect(moved.deletedAt).toEqual(state.deletedAt);
+    expect(mergeProjectCollectionsStates([state, moved])).toEqual(moved);
+    for (const targetId of ["api", "missing", "docs", "web"]) {
+      expect(
+        moveProjectInCollectionState(moved, "fe", "docs", { targetId, edge: "before" }, 40),
+      ).toEqual(moved);
+    }
+    expect(
+      moveProjectCollectionState(moved, "be", { targetId: "removed", edge: "after" }, 40),
+    ).toEqual(moved);
+  });
+
   it("merges multi-device collection states symmetrically with tombstones, same-name consolidation, and ownership LWW", () => {
     const emptyState: ProjectCollectionsSyncState = {
       collections: [],

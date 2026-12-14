@@ -1823,6 +1823,46 @@ describe("sidebar project collections", () => {
     ).toHaveLength(1);
   });
 
+  it("drags a collection with its projects and keeps project drops inside the original collection", async () => {
+    using stack = new DisposableStack();
+    setupCollectionMocks(stack, {
+      projects: [project("aura"), project("web"), project("api")],
+      threads: [],
+      boringSidebar: true,
+      collections: [
+        {
+          id: "fe",
+          name: "Frontend",
+          projectKeys: ["local:/projects/aura", "local:/projects/web"],
+        },
+        { id: "be", name: "Backend", projectKeys: ["local:/projects/api"] },
+      ],
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    const row = (id: string) =>
+      screen.container.querySelector<HTMLElement>(`[data-sidebar-row="${id}"]`)!;
+    const aura = row("folder:local:/projects/aura");
+    const web = row("folder:local:/projects/web");
+    const before = getClientSettings().sidebarProjectCollectionsUpdatedAt;
+    await userEvent.dragAndDrop(web, row("folder:local:/projects/api"));
+    expect(getClientSettings().sidebarProjectCollectionsUpdatedAt).toBe(before);
+    await userEvent.dragAndDrop(web, aura);
+    await userEvent.dragAndDrop(row("collection:fe"), row("collection:be"));
+    expect(getClientSettings().sidebarProjectCollections).toMatchObject([
+      { id: "be", projectKeys: ["local:/projects/api"] },
+      { id: "fe", projectKeys: ["local:/projects/web", "local:/projects/aura"] },
+    ]);
+    expect(
+      Array.from(screen.container.querySelectorAll("[data-project-folder]"), (button) =>
+        button.getAttribute("data-project-folder"),
+      ),
+    ).toEqual(["local:/projects/api", "local:/projects/web", "local:/projects/aura"]);
+  });
+
   it("filters unassigned projects in collection edit dialog, reorders member projects manually, and reorders via folder context menu", async () => {
     using stack = new DisposableStack();
     const aura = project("aura");
