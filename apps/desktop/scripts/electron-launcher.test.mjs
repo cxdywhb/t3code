@@ -240,4 +240,8 @@ it("restarts Electron only when the built files change", async () => {
   notifyMain();
   await clock.advance(5_000);
   assert.lengthOf(apps, 2, "a changed output did not reload the app");
+
+  apps[1].emit("exit", 75, null);
+  await clock.advance(5_000);
+  assert.lengthOf(apps, 3, "an explicit relaunch did not restart the current build");
 });

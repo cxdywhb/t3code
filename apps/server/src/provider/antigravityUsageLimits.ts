@@ -35,6 +35,8 @@ import { readAntigravityAccountPrefix } from "./antigravityAccountPrefix.ts";
 /** The first release with `agy usage`. */
 const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
 
+const PROBE_TIMEOUT_MS = 30_000;
+
 const UPDATE_MESSAGE = `Update Antigravity to ${ANTIGRAVITY_USAGE_MIN_VERSION} or newer to see limits.`;
 const SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
 const FAILED_MESSAGE = "Could not read Antigravity limits. Refresh provider status to retry.";
@@ -67,7 +69,7 @@ const WINDOWS: Record<
   string,
   { kind: ServerProviderUsageWindow["kind"]; label: string; mins: number }
 > = {
-  "5h": { kind: "session", label: "5-hour", mins: 5 * 60 },
+  "5h": { kind: "session", label: "Session", mins: 5 * 60 },
   weekly: { kind: "weekly", label: "Weekly", mins: 7 * 24 * 60 },
 };
 
@@ -86,10 +88,18 @@ function antigravityUsageOutputToLimits(
   }
   const windows: ServerProviderUsageWindow[] = [];
   for (const group of decoded.value.command.data.groups) {
+    const name = group.name?.trim().replace(/^(gemini|claude and gpt)\s+models$/i, "$1");
     for (const bucket of group.buckets ?? []) {
       const fraction = bucket.remaining_fraction;
       if (fraction === undefined || !Number.isFinite(fraction)) continue;
       const window = WINDOWS[bucket.window ?? ""];
+      const family =
+        name ||
+        (bucket.id.startsWith("gemini-")
+          ? "Gemini"
+          : bucket.id.startsWith("3p-")
+            ? "Claude and GPT"
+            : "Antigravity");
       const reset = DateTime.make(bucket.reset_time ?? "");
       // An untouched bucket reports the Unix epoch: its window has not started.
       const resetsAt =
@@ -99,7 +109,10 @@ function antigravityUsageOutputToLimits(
       windows.push({
         id: bucket.id,
         kind: window?.kind ?? "other",
-        label: `${group.name?.trim() || "Antigravity"} · ${window?.label ?? (bucket.name?.trim() || "Quota")}`,
+        label:
+          window && family.toLowerCase() === "gemini"
+            ? window.label
+            : `${family} ${window?.kind ?? (bucket.name?.trim() || "quota")}`,
         usedPercent: clampPercent((1 - fraction) * 100),
         ...(resetsAt ? { resetsAt } : {}),
         ...(window ? { windowDurationMins: window.mins } : {}),
@@ -151,7 +164,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const clear = removeLegacyCopy;
 
   const read = Effect.gen(function* () {
-    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    const started = yield* DateTime.now;
+    const checkedAt = DateTime.formatIso(started);
     // API-key and Agent Platform sign-ins have no account quota.
     if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
       return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
@@ -240,8 +254,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
 
   return {
     probe: read.pipe(
-      Effect.timeout("30 seconds"),
       Effect.scoped,
+      Effect.timeout(PROBE_TIMEOUT_MS),
       Effect.catch(() =>
         Effect.map(DateTime.now, (now) =>
           makeUnavailableUsageLimits({

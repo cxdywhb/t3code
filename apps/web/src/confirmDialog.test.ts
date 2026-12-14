@@ -1,17 +1,13 @@
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
-  completeConfirmDialogClose,
-  readConfirmDialogState,
+  confirmDialogsFor,
   requestChoiceConfirmDialog,
   requestConfirmDialog,
   resetConfirmDialogForTests,
-  respondToConfirmDialog,
-  respondToConfirmDialogChoice,
-  subscribeConfirmDialogHost,
 } from "./confirmDialog";
 
-const mountHost = () => subscribeConfirmDialogHost(() => {});
+const main = confirmDialogsFor(globalThis.window);
 
 function requireConfirmation(confirmation: Promise<boolean> | undefined): Promise<boolean> {
   if (!confirmation) {
@@ -26,37 +22,39 @@ describe("confirm dialog coordinator", () => {
   });
 
   it("serializes concurrent confirmations", async () => {
-    const unregister = mountHost();
+    const unregister = main.subscribe(() => {});
     const first = requireConfirmation(
       requestConfirmDialog("Delete the project?", { initialFocus: "confirm" }),
     );
     const second = requireConfirmation(requestConfirmDialog("Delete the worktree too?"));
 
-    respondToConfirmDialog(false);
+    const firstQuestion = main.read();
+    main.respond(firstQuestion, false);
     await expect(first).resolves.toBe(false);
-    expect(readConfirmDialogState()).toEqual({
+    expect(main.read()).toEqual({
       status: "closing",
       message: "Delete the project?",
       variant: "default",
       initialFocus: "confirm",
     });
 
-    completeConfirmDialogClose();
-    expect(readConfirmDialogState()).toEqual({
+    main.completeClose(main.read());
+    main.respond(firstQuestion, true);
+    expect(main.read()).toEqual({
       status: "confirming",
       message: "Delete the worktree too?",
       variant: "default",
     });
 
-    respondToConfirmDialog(true);
+    main.respond(main.read(), true);
     await expect(second).resolves.toBe(true);
-    completeConfirmDialogClose();
-    expect(readConfirmDialogState()).toEqual({ status: "idle" });
+    main.completeClose(main.read());
+    expect(main.read()).toEqual({ status: "idle" });
     unregister();
   });
 
   it("supports secondary choices, aborts active and queued requests, and resolves undefined on host unmount", async () => {
-    const unregister = mountHost();
+    const unregister = main.subscribe(() => {});
     const activeAbort = new AbortController();
     const queuedAbort = new AbortController();
 
@@ -75,7 +73,7 @@ describe("confirm dialog coordinator", () => {
       secondaryLabel: "Always allow this session",
     });
 
-    expect(readConfirmDialogState()).toEqual({
+    expect(main.read()).toEqual({
       status: "confirming",
       message: "Allow tool?",
       variant: "default",
@@ -89,17 +87,17 @@ describe("confirm dialog coordinator", () => {
 
     activeAbort.abort();
     await expect(first).resolves.toBeUndefined();
-    expect(readConfirmDialogState()).toMatchObject({ status: "closing", message: "Allow tool?" });
+    expect(main.read()).toMatchObject({ status: "closing", message: "Allow tool?" });
 
-    completeConfirmDialogClose();
-    expect(readConfirmDialogState()).toMatchObject({
+    main.completeClose(main.read());
+    expect(main.read()).toMatchObject({
       status: "confirming",
       message: "Allow third tool?",
     });
 
-    respondToConfirmDialogChoice("secondary");
+    main.respond(main.read(), "secondary");
     await expect(third).resolves.toBe("secondary");
-    completeConfirmDialogClose();
+    main.completeClose(main.read());
 
     const unmounted = requestChoiceConfirmDialog("Allow fourth tool?", {
       confirmLabel: "Allow once",
@@ -110,14 +108,14 @@ describe("confirm dialog coordinator", () => {
   });
 
   it("passes non-closing secondary actions through to the dialog state", async () => {
-    const unregister = mountHost();
+    const unregister = main.subscribe(() => {});
     const onSecondaryAction = () => {};
     const confirmation = requestChoiceConfirmDialog("Install update?", {
       secondaryLabel: "Open local folder",
       onSecondaryAction,
     });
 
-    expect(readConfirmDialogState()).toEqual({
+    expect(main.read()).toEqual({
       status: "confirming",
       message: "Install update?",
       variant: "default",
@@ -126,9 +124,25 @@ describe("confirm dialog coordinator", () => {
       onSecondaryAction,
     });
 
-    respondToConfirmDialogChoice("confirm");
-    completeConfirmDialogClose();
+    main.respond(main.read(), true);
+    main.completeClose(main.read());
     unregister();
     await expect(confirmation).resolves.toBe("confirm");
+  });
+
+  it("cancels every unanswered request in a closed window and leaves main alone", async () => {
+    const view = {} as Window;
+    const popout = confirmDialogsFor(view);
+    const closeMain = main.subscribe(() => {});
+    const closePopout = popout.subscribe(() => {});
+    const keep = requireConfirmation(requestConfirmDialog("Continue?"));
+    const first = requireConfirmation(requestConfirmDialog("Close terminal?", undefined, view));
+    const second = requireConfirmation(requestConfirmDialog("Delete worktree?", undefined, view));
+    closePopout();
+    await expect(Promise.all([first, second])).resolves.toEqual([false, false]);
+    expect(main.read()).toMatchObject({ status: "confirming", message: "Continue?" });
+    main.respond(main.read(), true);
+    await expect(keep).resolves.toBe(true);
+    closeMain();
   });
 });
