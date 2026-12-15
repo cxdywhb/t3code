@@ -208,7 +208,10 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     yield* removeOldCopy.pipe(Effect.ignore);
     const token = yield* activeToken;
     // A missing unified credential must not fall through to a different terminal login.
-    if (!token || (token === unified && !(yield* fs.exists(path.join(profile, token))))) {
+    if (
+      (!token && input.authMethod !== "oauth-personal") ||
+      (token === unified && !(yield* fs.exists(path.join(profile, token))))
+    ) {
       lastRead = undefined;
       return makeUnavailableUsageLimits({
         checkedAt,
@@ -229,22 +232,28 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     }
     const usageHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
     const logFile = path.join(usageHome, "usage.log");
-    const gemini = path.join(usageHome, ".gemini");
-    yield* fs.makeDirectory(gemini, { mode: 0o700 });
-    const cli = path.join(gemini, "antigravity-cli");
-    if (token === unified) {
-      yield* fs.makeDirectory(cli, { mode: 0o700 });
-      yield* linkAntigravityProfilePath(path.join(profile, token), path.join(cli, token), "file");
-      yield* fs.writeFileString(path.join(cli, marker), "");
-    } else {
-      yield* linkAntigravityProfilePath(
-        profile,
-        cli,
-        (yield* HostProcess.Platform) === "win32" ? "junction" : "dir",
-      );
+    if (token) {
+      const gemini = path.join(usageHome, ".gemini");
+      yield* fs.makeDirectory(gemini, { mode: 0o700 });
+      const cli = path.join(gemini, "antigravity-cli");
+      if (token === unified) {
+        yield* fs.makeDirectory(cli, { mode: 0o700 });
+        yield* linkAntigravityProfilePath(path.join(profile, token), path.join(cli, token), "file");
+        yield* fs.writeFileString(path.join(cli, marker), "");
+      } else {
+        yield* linkAntigravityProfilePath(
+          profile,
+          cli,
+          (yield* HostProcess.Platform) === "win32" ? "junction" : "dir",
+        );
+      }
     }
-    const env = antigravityUsageEnvironment(input.environment, usageHome, caBundlePath);
-    const stored = yield* tokenIdentity(path.join(profile, token));
+    const env = antigravityUsageEnvironment(
+      input.environment,
+      token ? usageHome : undefined,
+      caBundlePath,
+    );
+    const stored = token ? yield* tokenIdentity(path.join(profile, token)) : undefined;
     const args = ["--log-file", logFile, "usage", "--json"];
     const resolved = yield* resolveSpawnCommand(executable.executablePath, args, { env });
     const child = yield* spawner.spawn(

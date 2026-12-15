@@ -265,10 +265,14 @@ export const resolveAntigravityCaBundle = Effect.fn("resolveAntigravityCaBundle"
   return undefined;
 });
 
-/** The CLI reads usage from the instance profile linked beneath this isolated home. */
+/**
+ * `agy usage` ignores GEMINI_HOME and reads its sign-in under `$HOME/.gemini`, so `home` points it
+ * at the instance profile linked beneath an isolated directory. Without `home`, the CLI reads its
+ * own store (macOS Keychain requires the real HOME).
+ */
 export function antigravityUsageEnvironment(
   baseEnv: NodeJS.ProcessEnv,
-  home: string,
+  home: string | undefined,
   caBundlePath: string | undefined,
 ) {
   const environment: NodeJS.ProcessEnv = {};
@@ -282,9 +286,9 @@ export function antigravityUsageEnvironment(
     baseEnv.SSL_CERT_DIR === undefined
       ? { SSL_CERT_FILE: caBundlePath }
       : {}),
-    HOME: home,
-    USERPROFILE: home,
-    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+    ...(home === undefined
+      ? {}
+      : { HOME: home, USERPROFILE: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" }),
     // Keep the older storage hint for runtimes that predate AGY_CLI_FORCE_FILE_TOKEN_STORAGE.
     SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
     AGY_ACP_FORCE_FILE_STORAGE: "1",

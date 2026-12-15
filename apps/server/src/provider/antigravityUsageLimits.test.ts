@@ -169,21 +169,26 @@ describe("Antigravity usage limits", () => {
       }).pipe(Effect.scoped),
     );
 
-    it.effect("does not fall back to the user's home without a profile token", () =>
+    it.effect("reads the CLI's own sign-in from the user's home without a profile token", () =>
       Effect.gen(function* () {
         if (yield* HostProcess.isWindows) return;
         const usage = yield* probeWith({
           signedIn: false,
           script: [
             `[ "$HOME" = ${USER_HOME} ] || { echo 'Error: Please sign in to view account usage.' >&2; exit 1; }`,
+            `[ -z "\${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}" ] || exit 7`,
             `[ "$1 $3 $4" = "--log-file usage --json" ] || exit 9`,
             writeLoginLog,
             `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
           ].join("\n"),
         });
         const limits = yield* usage.probe;
-        expect(limits.unavailable?.reason).toBe("unsupported");
-        expect(limits.windows).toHaveLength(0);
+        expect(limits.unavailable).toBeUndefined();
+        expect(limits.windows).toHaveLength(3);
+        expect(limits.accountEmailPrefix).toBe("person");
+        expect(yield* usage.accountEmail).toBe("person@x.com");
+        yield* usage.clear;
+        expect(yield* usage.accountEmail).toBeUndefined();
       }).pipe(Effect.scoped),
     );
 
