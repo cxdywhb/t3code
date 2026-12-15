@@ -8,11 +8,11 @@ import {
 import type { ProviderOptionDescriptor, RuntimeMode } from "@t3tools/contracts";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { getProviderOptionCurrentLabel } from "@t3tools/shared/model";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { mSource, msg, T, useGT, useMessages } from "gt-react";
 import { CheckIcon, ChevronRightIcon, ChevronUpIcon, WorkflowIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import {
   Menu,
@@ -98,7 +98,7 @@ export function describeComposerEffort(
   traits: TraitsSelectionInput | null,
   effortDisplay: EffortDisplay,
   size: ComposerControlSize,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): { suffix: ReactNode; detail: string | null } {
   if (!traits) return { suffix: null, detail: null };
   const visibility = getTraitsSectionVisibility({ ...traits, resolve });
@@ -255,7 +255,8 @@ function ColumnRow(props: {
 }
 
 function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
-  if (event.target instanceof Element && event.target.closest("[data-effort-slider]")) return;
+  if (event.currentTarget.querySelector("[data-effort-slider]")?.contains(event.target as Node))
+    return;
   const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
   if (
     !arrow &&
@@ -274,7 +275,7 @@ function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
       "[data-effort-row]:not(:disabled), [data-effort-slider] input:enabled",
     ),
   );
-  const index = rows.findIndex((row) => row === document.activeElement);
+  const index = rows.findIndex((row) => row === event.currentTarget.ownerDocument.activeElement);
   const next = arrow
     ? rows[Math.min(rows.length - 1, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)))]
     : [...rows.slice(index + 1), ...rows.slice(0, index + 1)].find((row) =>

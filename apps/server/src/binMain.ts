@@ -38,6 +38,8 @@ export async function runCliCommand() {
     const { runSharedMcpLauncher } = await import("./mcp/SharedMcpLauncher.ts");
     await runSharedMcpLauncher();
   } else if (command === "acp-mcp-bridge" || command === "acp-mcp-call") {
+    // Spawned per ACP session and per fallback tool call, so reuse the compiled Effect chunks.
+    enableCliCompileCache();
     const { runAcpMcpCliFastPath } = await import("./mcp/AcpMcpStdioBridge.ts");
     await runAcpMcpCliFastPath(command, process.argv.slice(3));
   } else if (command === "__shell-open") {

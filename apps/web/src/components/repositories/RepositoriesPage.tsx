@@ -15,7 +15,7 @@ import {
 } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison, resolvePastedPath } from "@t3tools/shared/path";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertCircleIcon,
   ArchiveIcon,
@@ -61,7 +61,6 @@ import { isElectron } from "~/env";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { RESIZABLE_WIDTH_PROPERTY, useResizableWidth } from "~/hooks/useResizableWidth";
-import { m } from "~/i18n/messages";
 import { observeResize } from "~/lib/observeResize";
 import { cn, newProjectId } from "~/lib/utils";
 import { getSourceControlPresentationForKind } from "~/sourceControlPresentation";
@@ -541,6 +540,7 @@ function CloneRootPopover({
 
 export function RepositoriesPage() {
   const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const handleNewThread = useNewThreadHandler();
   const primaryEnvironmentId = usePrimaryEnvironmentId();

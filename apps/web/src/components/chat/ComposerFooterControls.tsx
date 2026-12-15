@@ -143,7 +143,9 @@ export function ComposerPermissionsSection(props: {
                 '[role="menuitemradio"]:not([data-disabled])',
               ),
             );
-            const index = items.findIndex((item) => item === document.activeElement);
+            const index = items.findIndex(
+              (item) => item === event.currentTarget.ownerDocument.activeElement,
+            );
             const rtl = getComputedStyle(event.currentTarget).direction === "rtl";
             const next = items[index + ((event.key === "ArrowRight") !== rtl ? 1 : -1)];
             if (index < 0 || !next) return;

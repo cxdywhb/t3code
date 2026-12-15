@@ -7,9 +7,9 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 import {
-  DATABASE_MIGRATION_PROGRESS_MESSAGE,
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
+  formatDatabaseMigrationProgress,
 } from "@t3tools/shared/databaseMigrationLog";
 import {
   reconciledV2PreviewHistory,
@@ -174,6 +174,16 @@ import Migration0151 from "./Migrations/151_RefreshLinkLabelSearchText.ts";
 import Migration0152 from "./Migrations/152_ScheduledTaskGateScript.ts";
 import Migration0153 from "./Migrations/153_DropUnusedNodeAndTurnItemIndexes.ts";
 import Migration0154 from "./Migrations/154_EffectClaimIndex.ts";
+import Migration0155 from "./Migrations/155_ActiveShellIndexDelegatedFrom.ts";
+import Migration0156 from "./Migrations/156_TurnItemFoldPlanningIndexes.ts";
+import Migration0157 from "./Migrations/157_LimitRecoveryWakeIndex.ts";
+import Migration0158 from "./Migrations/158_PendingHandoffIndex.ts";
+import Migration0159 from "./Migrations/159_ThreadWorktreeLookupIndex.ts";
+import Migration0160 from "./Migrations/160_IssueThreadIndex.ts";
+import Migration0161 from "./Migrations/161_ScheduledTaskSendMode.ts";
+import Migration0162 from "./Migrations/162_SubagentResultTransferIndex.ts";
+import Migration0163 from "./Migrations/163_EffectOutboxPruneIndex.ts";
+import Migration0164 from "./Migrations/164_WorkflowStepThreadIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -331,9 +341,25 @@ const migrationEntries = [
   [152, "ScheduledTaskGateScript", Migration0152],
   [153, "DropUnusedNodeAndTurnItemIndexes", Migration0153],
   [154, "EffectClaimIndex", Migration0154],
+  [155, "ActiveShellIndexDelegatedFrom", Migration0155],
+  [156, "TurnItemFoldPlanningIndexes", Migration0156],
+  [157, "LimitRecoveryWakeIndex", Migration0157],
+  [158, "PendingHandoffIndex", Migration0158],
+  [159, "ThreadWorktreeLookupIndex", Migration0159],
+  [160, "IssueThreadIndex", Migration0160],
+  [161, "ScheduledTaskSendMode", Migration0161],
+  [162, "SubagentResultTransferIndex", Migration0162],
+  [163, "EffectOutboxPruneIndex", Migration0163],
+  [164, "WorkflowStepThreadIndex", Migration0164],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
+
+// Each of these scans or rewrites every turn item, event, or message: 156 took 38s on a 10 GB
+// database while the rest took milliseconds. Startup screens warn before these, so tag new ones.
+const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
+  60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 147, 150, 151, 156,
+]);
 
 const makeMigrationLoader = (throughId?: number) =>
   Migrator.fromRecord(
@@ -388,6 +414,16 @@ const legacyMigrationKeys = new Set([
   "135_ScheduledTaskGateScript",
   "136_DropUnusedNodeAndTurnItemIndexes",
   "137_EffectClaimIndex",
+  "138_ActiveShellIndexDelegatedFrom",
+  "139_TurnItemFoldPlanningIndexes",
+  "140_LimitRecoveryWakeIndex",
+  "141_PendingHandoffIndex",
+  "142_ThreadWorktreeLookupIndex",
+  "143_IssueThreadIndex",
+  "144_ScheduledTaskSendMode",
+  "145_SubagentResultTransferIndex",
+  "146_EffectOutboxPruneIndex",
+  "147_WorkflowStepThreadIndex",
 ]);
 const isLegacyMigration = ({ id, name }: MigrationRow) => legacyMigrationKeys.has(`${id}_${name}`);
 
@@ -470,10 +506,20 @@ export const isDatabaseBusy = (cause: unknown) =>
 // Closing a writer can checkpoint a WAL left by a crashed server, even without a single write.
 export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
   filename: string,
-  options?: { readonly writerWorker: boolean },
+  options?: {
+    readonly writerWorker?: boolean;
+    readonly sqliteClientLayer?: typeof NodeSqliteClient.layer;
+  },
 ) {
+  const clientLayer = options?.sqliteClientLayer ?? NodeSqliteClient.layer;
   yield* checkMigrations().pipe(
-    Effect.provide(NodeSqliteClient.layer({ ...options, filename, readonly: true })),
+    Effect.provide(
+      clientLayer({
+        ...(options?.writerWorker === undefined ? {} : { writerWorker: options.writerWorker }),
+        filename,
+        readonly: true,
+      }),
+    ),
   );
 });
 
@@ -517,13 +563,16 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
   yield* Effect.gen(function* () {
     for (const [index, [id, name]] of pending.entries()) {
+      const step = {
+        current: index + 1,
+        total: pending.length,
+        ...(LONG_MIGRATION_IDS.has(id) ? { long: true } : {}),
+      };
       if (Option.isSome(progress)) {
-        yield* Ref.set(progress.value.current, { current: index + 1, total: pending.length });
+        yield* Ref.set(progress.value.current, step);
       }
       if (latestRecordedId > 0) {
-        yield* Effect.log(
-          `${DATABASE_MIGRATION_PROGRESS_MESSAGE} (${index + 1} of ${pending.length})`,
-        ).pipe(
+        yield* Effect.log(formatDatabaseMigrationProgress(step)).pipe(
           Effect.annotateLogs({
             migration: `${id}_${name}`,
             progress: `${index + 1} of ${pending.length}`,

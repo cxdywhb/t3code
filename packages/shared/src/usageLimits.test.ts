@@ -7,7 +7,7 @@ import {
   UsageLimitSourceId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { mFallback } from "gt-i18n";
+import { mSource } from "gt-i18n";
 
 import {
   displayLimitWindows,
@@ -976,8 +976,8 @@ describe("pooled account columns", () => {
       now,
     );
     const translated: string[] = [];
-    const resolve: typeof mFallback = (message) => {
-      const label = mFallback(message);
+    const resolve: typeof mSource = (message) => {
+      const label = mSource(message);
       translated.push(String(label));
       return label;
     };

@@ -84,7 +84,7 @@ const runtimeEqual = (a: ProviderInstanceConfig, b: ProviderInstanceConfig): boo
   Equal.equals(withoutPresentation(a), withoutPresentation(b));
 
 // Drivers stamp the presentation they were created with into every snapshot, so a renamed
-// instance kept live restamps what it reports.
+// instance kept live restamps what it reports. Clients learn `investigatesCheckout` here too.
 const withLivePresentation = (
   instance: ProviderInstance,
   created: ProviderInstanceConfig,
@@ -95,6 +95,7 @@ const withLivePresentation = (
     const next: { -readonly [K in keyof S]: S[K] } = {
       ...snapshot,
       supportsReadOnlyDiagnosis: instance.orchestrationAdapter.supportsReadOnlyDiagnosis === true,
+      investigatesCheckout: instance.investigatesCheckout === true,
     };
     for (const key of ["displayName", "accentColor"] as const) {
       const value = current[key];

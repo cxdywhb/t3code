@@ -8,7 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
-import { mFallback, type M } from "gt-i18n";
+import { mSource, type M } from "gt-i18n";
 
 import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
 import {
@@ -23,7 +23,7 @@ import {
   pickableProjectGroups,
   resolveScratchProjectScopeKey,
 } from "./projectGrouping.ts";
-import type { ThreadListV2ProjectFolders } from "./threadListV2.ts";
+import type { ThreadListProjectFolders } from "./threadList.ts";
 import { getThreadSortTimestamp, toSortableTimestamp } from "./threadSort.ts";
 
 /** The project choices of a mobile thread list's filter: one per project group. */
@@ -59,7 +59,7 @@ export function buildHomeProjectScopes(
     readonly environmentId: EnvironmentId | null;
     readonly projectGroupingMode: SidebarProjectGroupingMode;
   },
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): ReadonlyArray<HomeProjectScope> {
   const projects = input.projects.filter(
     (project) => input.environmentId === null || project.environmentId === input.environmentId,
@@ -217,7 +217,7 @@ export function buildBoringProjectFolderScopes(input: {
   return [...pickableProjectGroups(sorted), ...sorted.filter((scope) => scope.archived)];
 }
 
-/** Convert boring-mode folder scopes into `buildThreadListV2Items` folder groups. */
+/** Convert boring-mode folder scopes into `buildThreadListItems` folder groups. */
 export function readServerProjectCollections(configs: ReadonlyMap<EnvironmentId, ServerConfig>) {
   return mergeProjectCollectionsStates(
     Array.from(configs.values(), ({ settings }) => ({
@@ -233,7 +233,7 @@ export function toProjectFolderGroups(
   filterActive: boolean,
   collections: ReturnType<typeof readServerProjectCollections> = [],
   collapsedKeys?: ReadonlySet<string>,
-): ThreadListV2ProjectFolders["groups"] {
+): ThreadListProjectFolders["groups"] {
   const projectGroup = (scope: HomeProjectScope, inCollection = false) => ({
     key: scope.key,
     memberProjectRefs: scope.projectRefs,
@@ -274,7 +274,7 @@ export function toProjectFolderGroups(
     activeCollectionId: null,
     isFilteredToIndividualProjects: false,
   });
-  const groups: Array<ThreadListV2ProjectFolders["groups"][number]> = [];
+  const groups: Array<ThreadListProjectFolders["groups"][number]> = [];
   for (const node of tree) {
     if (node.kind === "project") {
       groups.push(projectGroup(node.folder.scope));

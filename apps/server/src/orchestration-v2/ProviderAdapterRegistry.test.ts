@@ -22,20 +22,18 @@ const driver = ProviderDriverKind.make("codex");
 const personalId = ProviderInstanceId.make("codex_personal");
 const workId = ProviderInstanceId.make("codex_work");
 
-const makeAdapter = (
-  instanceId: ProviderInstanceId,
-): ProviderAdapter.ProviderAdapterV2["Service"] =>
+const makeAdapter = (instanceId: ProviderInstanceId): ProviderAdapter.ProviderAdapter["Service"] =>
   ({
     instanceId,
     driver,
     getCapabilities: () => Effect.die("capabilities are not used by this registry test"),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: () => Effect.die("sessions are not used by this registry test"),
-  }) as ProviderAdapter.ProviderAdapterV2["Service"];
+  }) as ProviderAdapter.ProviderAdapter["Service"];
 
 const makeInstance = (
   instanceId: ProviderInstanceId,
-  orchestrationAdapter: ProviderAdapter.ProviderAdapterV2["Service"],
+  orchestrationAdapter: ProviderAdapter.ProviderAdapter["Service"],
   version: string | null = null,
   refreshedVersion = version,
 ): ProviderInstance => ({
@@ -65,17 +63,20 @@ const layerRegistry = ProviderAdapterRegistry.layerFromProviderInstanceRegistry.
   Layer.provide(ModelManifest.layerTest),
 );
 
+const providerInstanceRegistryLayer = (
+  list: ReadonlyArray<ProviderInstance>,
+): Layer.Layer<ProviderInstanceRegistry.ProviderInstanceRegistry> =>
+  Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+    getInstance: (id) => Effect.succeed(list.find((instance) => instance.instanceId === id)),
+    listInstances: Effect.succeed(list),
+    listUnavailable: Effect.succeed([]),
+    streamChanges: Stream.empty,
+    subscribeChanges: Effect.never,
+  });
+
 const openOn = Effect.fn("openOn")(function* (instance: ProviderInstance) {
   const registry = yield* Effect.service(ProviderAdapterRegistry.ProviderAdapterRegistryV2).pipe(
-    Effect.provide(
-      layerRegistry.pipe(
-        Layer.provide(
-          Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-            getInstance: () => Effect.succeed(instance),
-          }),
-        ),
-      ),
-    ),
+    Effect.provide(layerRegistry.pipe(Layer.provide(providerInstanceRegistryLayer([instance])))),
   );
   return yield* (yield* registry.get(instance.instanceId))
     .openSession({
@@ -97,14 +98,14 @@ it.effect("uses advertised effort on the first turn and preserves a saved choice
         Effect.sync(() => {
           openedWith.push(input.modelSelection);
           return {
-            startTurn: (turn: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+            startTurn: (turn: ProviderAdapter.ProviderAdapterTurnInput) =>
               Effect.sync(() => {
                 sent.push(turn.modelSelection);
                 return {} as never;
               }),
-          } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+          } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
         }),
-    } satisfies ProviderAdapter.ProviderAdapterV2["Service"];
+    } satisfies ProviderAdapter.ProviderAdapter["Service"];
     const instance = makeInstance(personalId, adapter);
     const capability = (levels: ReadonlyArray<string>) => ({
       optionDescriptors: [
@@ -151,7 +152,7 @@ it.effect("uses advertised effort on the first turn and preserves a saved choice
       yield* runtime.startTurn({
         modelSelection,
         runtimePolicy: { cwd: "/workspace" },
-      } as ProviderAdapter.ProviderAdapterV2TurnInput);
+      } as ProviderAdapter.ProviderAdapterTurnInput);
     }
     assert.deepEqual(openedWith, [medium]);
     assert.deepEqual(sent, [medium, low, second]);
@@ -194,17 +195,7 @@ it.effect(
       const registry = yield* Effect.service(
         ProviderAdapterRegistry.ProviderAdapterRegistryV2,
       ).pipe(
-        Effect.provide(
-          layerRegistry.pipe(
-            Layer.provide(
-              Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-                getInstance: (id) =>
-                  Effect.succeed(related.find((instance) => instance.instanceId === id)),
-                listInstances: Effect.succeed(related),
-              }),
-            ),
-          ),
-        ),
+        Effect.provide(layerRegistry.pipe(Layer.provide(providerInstanceRegistryLayer(related)))),
       );
       const adapter = yield* registry.get(personalId);
       const error = yield* adapter

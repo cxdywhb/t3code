@@ -51,9 +51,11 @@ import {
   useRef,
   useState,
 } from "react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var, select, plural, part, type Msg } from "gt-react";
 
-import { m } from "~/i18n/messages";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
+import type { MessageResolver } from "~/i18n/messages";
 
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { type PullRequestDetailTab, useRightPanelStore } from "~/rightPanelStore";
@@ -201,7 +203,10 @@ import { buildThreadRouteParams } from "~/threadRoutes";
 
 import { changeRequestTermKind, type ChangeRequestTermKind } from "./changeRequestTerm";
 
-const actionFailureLabels = (term: ChangeRequestTermKind): Record<PullRequestAction, string> => ({
+const actionFailureLabels = (
+  term: ChangeRequestTermKind,
+  m: MessageResolver,
+): Record<PullRequestAction, string> => ({
   merge: m(
     msg`Could not merge this ${select(
       { term },
@@ -251,7 +256,10 @@ const actionFailureLabels = (term: ChangeRequestTermKind): Record<PullRequestAct
   "approve-workflows": m(msg("Could not approve workflows")),
 });
 
-const actionFailureHints = (term: ChangeRequestTermKind): Record<PullRequestAction, string> => ({
+const actionFailureHints = (
+  term: ChangeRequestTermKind,
+  m: MessageResolver,
+): Record<PullRequestAction, string> => ({
   merge: m(
     msg(
       "The host refused the merge. Check that you have write access, that the checks it requires have passed, and that the branch is not conflicting.",
@@ -323,11 +331,11 @@ const TABS: ReadonlyArray<{ value: PullRequestDetailTab; label: string | Msg }> 
 const loadCodeTab = () => import("./PullRequestCodeTab");
 const PullRequestCodeTab = lazy(loadCodeTab);
 
-function reportCheckoutCommandError(error: Error) {
+function reportCheckoutCommandError(error: Error, m: MessageResolver) {
   toastManager.add({
     type: "error",
     title: m(msg("Could not copy checkout command")),
-    description: error.message,
+    description: thrownErrorMessage(error, m),
   });
 }
 
@@ -449,6 +457,7 @@ export function PullRequestDetailPanel({
 }) {
   const gt = useGT();
   const resolve = useMessages();
+  const formatCount = new Intl.NumberFormat(useFormattingLocale()).format;
   const environmentConfigs = useServerConfigs();
   const projects = useProjects();
   const project = projects.find(
@@ -708,7 +717,7 @@ export function PullRequestDetailPanel({
       toastManager.add({
         type: "error",
         title: failureTitle,
-        description: error.message,
+        description: thrownErrorMessage(error, resolve),
       }),
   });
   const copyFromShortcut = useEffectEvent((event: KeyboardEvent) => {
@@ -729,7 +738,7 @@ export function PullRequestDetailPanel({
     if (!event.repeat)
       copyReference(
         `#${reference.number}`,
-        m(
+        resolve(
           msg`Failed to copy ${select(
             { term: changeRequestTermKind(terminology) },
             {
@@ -1040,11 +1049,11 @@ export function PullRequestDetailPanel({
       const failure = squashAtomCommandFailure(result);
       const hint =
         updateMethod === "rebase"
-          ? m(UPDATE_BRANCH_REBASE_FAILURE_HINT)
-          : actionFailureHints(changeRequestTermKind(terminology))[action];
+          ? resolve(UPDATE_BRANCH_REBASE_FAILURE_HINT)
+          : actionFailureHints(changeRequestTermKind(terminology), resolve)[action];
       toastManager.add({
         type: "error",
-        title: actionFailureLabels(changeRequestTermKind(terminology))[action],
+        title: actionFailureLabels(changeRequestTermKind(terminology), resolve)[action],
         description: readableFailure(failure, hint),
       });
       // A refused merge usually means new commits, so show what the host has now.
@@ -1055,7 +1064,7 @@ export function PullRequestDetailPanel({
     if (action === "revert") {
       toastManager.add({
         type: "success",
-        title: m(
+        title: resolve(
           msg`Revert ${select(
             { term: changeRequestTermKind(terminology) },
             {
@@ -1068,7 +1077,7 @@ export function PullRequestDetailPanel({
       });
     }
     if (action === "delete-branch") {
-      toastManager.add({ type: "success", title: m(msg("Branch deleted")) });
+      toastManager.add({ type: "success", title: resolve(msg("Branch deleted")) });
     }
     if (pullRequestActionNeedsHostRefresh(action)) {
       void refreshFromHost();
@@ -1100,7 +1109,7 @@ export function PullRequestDetailPanel({
     });
     if (commentResult._tag === "Failure") {
       setPendingAction(null);
-      toastManager.add({ type: "error", title: m(msg("Could not post the comment")) });
+      toastManager.add({ type: "error", title: resolve(msg("Could not post the comment")) });
       return { commentPosted: false };
     }
     const actionSucceeded = await finishAction(action);
@@ -1155,11 +1164,11 @@ export function PullRequestDetailPanel({
       writeHandoffToComposer(attachTarget, task);
       toastManager.add({
         type: "success",
-        title: m(msg("Added to the composer")),
+        title: resolve(msg("Added to the composer")),
         description:
           task.prompt.length > 0
-            ? m(msg("The question is in the composer. Read it over, then send."))
-            : m(
+            ? resolve(msg("The question is in the composer. Read it over, then send."))
+            : resolve(
                 msg`The ${select(
                   { term: changeRequestTermKind(terminology) },
                   {
@@ -1195,18 +1204,18 @@ export function PullRequestDetailPanel({
     if (opened === null) {
       toastManager.add({
         type: "error",
-        title: m(msg("Could not open a thread")),
-        description: m(msg("Try again from the project, or open a thread first.")),
+        title: resolve(msg("Could not open a thread")),
+        description: resolve(msg("Try again from the project, or open a thread first.")),
       });
       return;
     }
     toastManager.add({
       type: "success",
-      title: m(msg("Asked in a thread")),
+      title: resolve(msg("Asked in a thread")),
       description:
         task.prompt.length > 0
-          ? m(msg("The question is in the composer. Read it over, then send."))
-          : m(
+          ? resolve(msg("The question is in the composer. Read it over, then send."))
+          : resolve(
               msg`The ${select(
                 { term: changeRequestTermKind(terminology) },
                 {
@@ -1238,8 +1247,8 @@ export function PullRequestDetailPanel({
       writeHandoffToComposer(attachTarget, task);
       toastManager.add({
         type: "success",
-        title: m(msg("Added to the composer")),
-        description: m(msg("The task is in the composer. Read it over, then send.")),
+        title: resolve(msg("Added to the composer")),
+        description: resolve(msg("The task is in the composer. Read it over, then send.")),
       });
       return;
     }
@@ -1265,7 +1274,7 @@ export function PullRequestDetailPanel({
     const cancel = new AbortController();
     const toastId = toastManager.add({
       type: "loading",
-      title: m(
+      title: resolve(
         msg`Preparing the ${select(
           { term: changeRequestTermKind(terminology) },
           {
@@ -1296,8 +1305,8 @@ export function PullRequestDetailPanel({
       setHandoff(null);
       toastManager.update(toastId, {
         type: "error",
-        title: m(msg("Could not open a thread for the checkout")),
-        description: m(msg("Try again from the project, or open a thread first.")),
+        title: resolve(msg("Could not open a thread for the checkout")),
+        description: resolve(msg("Try again from the project, or open a thread first.")),
       });
       return;
     }
@@ -1326,7 +1335,7 @@ export function PullRequestDetailPanel({
     if (prepared._tag === "Failure") {
       toastManager.update(toastId, {
         type: "error",
-        title: m(
+        title: resolve(
           msg`Could not prepare the ${select(
             { term: changeRequestTermKind(terminology) },
             {
@@ -1338,6 +1347,7 @@ export function PullRequestDetailPanel({
         ),
         description: checkoutFailureDescription(
           isAtomCommandInterrupted(prepared) ? undefined : squashAtomCommandFailure(prepared),
+          resolve,
         ),
       });
       return;
@@ -1348,10 +1358,11 @@ export function PullRequestDetailPanel({
         prepared.value.isOnPullRequestHead
           ? {
               type: "success",
-              title: mode === "local" ? m(msg("Checked out here")) : m(msg("Checked out")),
+              title:
+                mode === "local" ? resolve(msg("Checked out here")) : resolve(msg("Checked out")),
               description:
                 mode === "local"
-                  ? m(
+                  ? resolve(
                       msg`This repository is on the ${select(
                         { term: changeRequestTermKind(terminology) },
                         {
@@ -1361,7 +1372,7 @@ export function PullRequestDetailPanel({
                         },
                       )}'s branch, with a thread open on it.`,
                     )
-                  : m(
+                  : resolve(
                       msg`The ${select(
                         { term: changeRequestTermKind(terminology) },
                         {
@@ -1372,7 +1383,7 @@ export function PullRequestDetailPanel({
                       )} is in its own worktree, with a thread open on it.`,
                     ),
             }
-          : offHeadPullRequestCheckoutToast(terminology),
+          : offHeadPullRequestCheckoutToast(terminology, resolve),
       );
       return;
     }
@@ -1382,10 +1393,10 @@ export function PullRequestDetailPanel({
       prepared.value.isOnPullRequestHead
         ? {
             type: "success",
-            title: m(msg("Checkout ready")),
-            description: m(msg("The task is in the composer. Read it over, then send.")),
+            title: resolve(msg("Checkout ready")),
+            description: resolve(msg("The task is in the composer. Read it over, then send.")),
           }
-        : offHeadPullRequestCheckoutToast(terminology),
+        : offHeadPullRequestCheckoutToast(terminology, resolve),
     );
   };
 
@@ -1500,7 +1511,7 @@ export function PullRequestDetailPanel({
     // The active editor may be answering a provider question rather than editing this draft.
     if (!hasReference) store.addReviewComment(attachTarget, reference, { insertAtCaret: false });
     store.addReviewComment(attachTarget, comment, { insertAtCaret: false });
-    toastManager.add({ type: "success", title: m(msg("Added to the composer")) });
+    toastManager.add({ type: "success", title: resolve(msg("Added to the composer")) });
   };
 
   const startCheckout = (mode: "worktree" | "local") => {
@@ -1581,7 +1592,7 @@ export function PullRequestDetailPanel({
         setHandoff((current) => (current === "findings" ? null : current));
         toastManager.add({
           type: "error",
-          title: m(
+          title: resolve(
             msg`Could not load ${select(
               { term: changeRequestTermKind(terminology) },
               {
@@ -1591,7 +1602,7 @@ export function PullRequestDetailPanel({
               },
             )} activity`,
           ),
-          description: formatEnvironmentQueryError(fetched.cause),
+          description: formatEnvironmentQueryError(fetched.cause, resolve),
         });
         return;
       }
@@ -1713,8 +1724,8 @@ export function PullRequestDetailPanel({
     if (detail === null) return;
     const confirmed = await readLocalApi()?.dialogs.confirm(
       [
-        m(msg`Delete branch ${{ branch: detail.headBranch }}?`),
-        m(
+        resolve(msg`Delete branch ${{ branch: detail.headBranch }}?`),
+        resolve(
           msg`This deletes ${{ branch: detail.headBranch }} from ${{ repository: detail.headRepositoryNameWithOwner ?? detail.repository }}. Local branches and worktrees are not changed.`,
         ),
       ].join("\n"),
@@ -1789,7 +1800,7 @@ export function PullRequestDetailPanel({
         seed={matchingListEntry}
         summary={sharedSummary}
         checkoutCommand={checkoutCommand}
-        onCheckoutError={reportCheckoutCommandError}
+        onCheckoutError={(error) => reportCheckoutCommandError(error, resolve)}
         number={reference.number}
         tabs={visibleTabs}
         activeTab={tab}
@@ -2067,19 +2078,20 @@ export function PullRequestDetailPanel({
                       aria-label={gt`${plural(
                         { count: detail.changedFiles },
                         {
-                          one: part`${{ formatted: detail.changedFiles.toLocaleString() }} changed file`,
-                          other: part`${{ formatted: detail.changedFiles.toLocaleString() }} changed files`,
+                          one: part`${{ formatted: formatCount(detail.changedFiles) }} changed file`,
+                          other: part`${{ formatted: formatCount(detail.changedFiles) }} changed files`,
                         },
                       )}`}
                     >
                       <FileDiffIcon aria-hidden className="size-3 self-center" />
-                      {detail.changedFiles.toLocaleString()}
+                      {formatCount(detail.changedFiles)}
                     </span>
                     <PullRequestChangeBreakdownStat
                       environmentId={environmentId}
                       reference={reference}
                       additions={detail.additions}
                       deletions={detail.deletions}
+                      formatCount={formatCount}
                       className="shrink-0 font-mono text-2xs"
                       eager
                     />
@@ -2165,7 +2177,7 @@ export function PullRequestDetailPanel({
                       copiedLabel={gt`Checkout command copied`}
                       className="ml-auto font-mono"
                       tooltipSide="bottom"
-                      onError={reportCheckoutCommandError}
+                      onError={(error) => reportCheckoutCommandError(error, resolve)}
                     />
                   ) : null
                 }
@@ -2204,8 +2216,8 @@ export function PullRequestDetailPanel({
                 files={gt`${plural(
                   { count: detail.changedFiles },
                   {
-                    one: part`${{ formatted: detail.changedFiles.toLocaleString() }} file`,
-                    other: part`${{ formatted: detail.changedFiles.toLocaleString() }} files`,
+                    one: part`${{ formatted: formatCount(detail.changedFiles) }} file`,
+                    other: part`${{ formatted: formatCount(detail.changedFiles) }} files`,
                   },
                 )}`}
                 diffStat={
@@ -2214,6 +2226,7 @@ export function PullRequestDetailPanel({
                     reference={reference}
                     additions={detail.additions}
                     deletions={detail.deletions}
+                    formatCount={formatCount}
                     className="shrink-0 font-mono text-xs"
                     eager
                   />
@@ -2301,18 +2314,14 @@ export function PullRequestDetailPanel({
                         : gt`${plural(
                             { count: detail.commentCount },
                             {
-                              one: part`${{ formatted: detail.commentCount.toLocaleString() }} comment`,
-                              other: part`${{ formatted: detail.commentCount.toLocaleString() }} comments`,
+                              one: part`${{ formatted: formatCount(detail.commentCount) }} comment`,
+                              other: part`${{ formatted: formatCount(detail.commentCount) }} comments`,
                             },
                           )}`
                     }
                   >
                     <MessageSquareIcon aria-hidden className="size-3" />
-                    {activityError
-                      ? "-"
-                      : activityPending
-                        ? "…"
-                        : detail.commentCount.toLocaleString()}
+                    {activityError ? "-" : activityPending ? "…" : formatCount(detail.commentCount)}
                   </span>
                   <span
                     className="inline-flex items-center gap-1"
@@ -2322,8 +2331,8 @@ export function PullRequestDetailPanel({
                         : gt`${plural(
                             { count: detail.commits.length },
                             {
-                              one: part`${{ formatted: detail.commits.length.toLocaleString() }} commit`,
-                              other: part`${{ formatted: detail.commits.length.toLocaleString() }} commits`,
+                              one: part`${{ formatted: formatCount(detail.commits.length) }} commit`,
+                              other: part`${{ formatted: formatCount(detail.commits.length) }} commits`,
                             },
                           )}`
                     }
@@ -2333,7 +2342,7 @@ export function PullRequestDetailPanel({
                       ? "-"
                       : activityPending
                         ? "…"
-                        : detail.commits.length.toLocaleString()}
+                        : formatCount(detail.commits.length)}
                   </span>
                   {detail.reviewDecision ? (
                     <PullRequestReviewDecisionGlyph decision={detail.reviewDecision} labeled />
@@ -2345,13 +2354,13 @@ export function PullRequestDetailPanel({
                       )}
                     >
                       <PullRequestReviewOutcomeIcon outcome="approved" className="size-3" />
-                      <span aria-hidden>{approvalCount.toLocaleString()}</span>
+                      <span aria-hidden>{formatCount(approvalCount)}</span>
                       <span className="sr-only">
                         {gt`${plural(
                           { count: approvalCount },
                           {
-                            one: part`${{ formatted: approvalCount.toLocaleString() }} approval`,
-                            other: part`${{ formatted: approvalCount.toLocaleString() }} approvals`,
+                            one: part`${{ formatted: formatCount(approvalCount) }} approval`,
+                            other: part`${{ formatted: formatCount(approvalCount) }} approvals`,
                           },
                         )}`}
                       </span>

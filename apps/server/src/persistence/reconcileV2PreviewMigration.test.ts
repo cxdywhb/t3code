@@ -199,6 +199,16 @@ describe("V2 preview upgrade", () => {
         [152, "ScheduledTaskGateScript"],
         [153, "DropUnusedNodeAndTurnItemIndexes"],
         [154, "EffectClaimIndex"],
+        [155, "ActiveShellIndexDelegatedFrom"],
+        [156, "TurnItemFoldPlanningIndexes"],
+        [157, "LimitRecoveryWakeIndex"],
+        [158, "PendingHandoffIndex"],
+        [159, "ThreadWorktreeLookupIndex"],
+        [160, "IssueThreadIndex"],
+        [161, "ScheduledTaskSendMode"],
+        [162, "SubagentResultTransferIndex"],
+        [163, "EffectOutboxPruneIndex"],
+        [164, "WorkflowStepThreadIndex"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -374,6 +384,16 @@ describe("V2 preview upgrade", () => {
         [152, "ScheduledTaskGateScript"],
         [153, "DropUnusedNodeAndTurnItemIndexes"],
         [154, "EffectClaimIndex"],
+        [155, "ActiveShellIndexDelegatedFrom"],
+        [156, "TurnItemFoldPlanningIndexes"],
+        [157, "LimitRecoveryWakeIndex"],
+        [158, "PendingHandoffIndex"],
+        [159, "ThreadWorktreeLookupIndex"],
+        [160, "IssueThreadIndex"],
+        [161, "ScheduledTaskSendMode"],
+        [162, "SubagentResultTransferIndex"],
+        [163, "EffectOutboxPruneIndex"],
+        [164, "WorkflowStepThreadIndex"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

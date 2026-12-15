@@ -1,6 +1,6 @@
 import { projectCloneProgressSummary } from "@t3tools/client-runtime/contract-labels";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertCircleIcon,
   CheckCircle2Icon,
@@ -13,7 +13,6 @@ import {
   XIcon,
 } from "lucide-react";
 
-import { m } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -56,6 +55,7 @@ export function CloneProgressDialog({
   readonly onClearList: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const hasFailures = summary.failedCount > 0 || summary.cancelledCount > 0;
 
   return (
