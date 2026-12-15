@@ -16,7 +16,7 @@ vp exec node scripts/release-xcode-mac.ts 0.1.25 --publish --notes /path/to/rele
 
 使用 `.github/workflows/xcode-release.yml`（`workflow_dispatch`）构建全部平台并发布正式 GitHub Release：
 
-- macOS arm64 固定运行在 `macos-26`（`AppleSpeechEngine.swift` 需要 Xcode 26+ SDK），自动产物含 `X-Code-<version>-arm64.dmg`、`.zip`、`.blockmap` 与 `latest-mac.yml`，并自带 `app-update.yml`。
+- macOS arm64 运行在 `macos-15` 并自动切换至预装的 Xcode 26+ SDK（满足 `AppleSpeechEngine.swift` 编译要求），自动产物含 `X-Code-<version>-arm64.dmg`、`.zip`、`.blockmap` 与 `latest-mac.yml`，并自带 `app-update.yml`。
 - Windows x64 先由 `windows-2025` 原生编译 `t3-resource-monitor.exe`，再打包 NSIS + WSL 运行时并回 `windows-2025` 实机校验，保留规范清单 `latest.yml`。
 - Android arm64 APK 使用下方固定的包名和签名。首次安装独立版需重新配对，旧版 T3 Code 和原有数据可保留。
 - 默认发布为正式 `Release`（`--latest`，非 `Pre-release`），仅当显式勾选 `prerelease` 时才标记为预发布。
