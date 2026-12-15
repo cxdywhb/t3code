@@ -1447,7 +1447,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const sidebarPane = props.pane === "sidebar";
   const selected = props.selected === true;
   const grouped = props.outline !== undefined;
-  const rowAppearance = getThreadListRowAppearance(theme, sidebarPane, selected);
+  const rowAppearance = getThreadListRowAppearance(theme, sidebarPane, selected, pinnedRow);
 
   const swipeContainerStyle =
     grouped && rowAppearance.swipeContainerStyle
@@ -2169,6 +2169,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const muteTitle =
     status === "ready" &&
     recede &&
+    !pinnedRow &&
     !multiSelected &&
     !syncing &&
     !pendingSync &&
@@ -2183,7 +2184,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     title: thread.title,
     titleClassName: cn(
       "text-base",
-      !recede && "font-t3-medium",
+      (!recede || pinnedRow) && "font-t3-medium",
       titleColor,
       isRegeneratingTitle && "opacity-55",
     ),
@@ -2327,7 +2328,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
                 tintColorClassName={
                   selected
                     ? selectedThreadRowColors.mutedIconTintClassName
-                    : rowAppearance.mutedIconTintClassName
+                    : "accent-adaptive-emerald-700-300"
                 }
                 type="monochrome"
               />
@@ -2475,6 +2476,12 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         {...rowPress(close)}
         style={cardStyle}
       >
+        {pinnedRow ? (
+          <View
+            pointerEvents="none"
+            className="bg-adaptive-emerald-600-400 opacity-75 absolute bottom-1.5 left-0 top-1.5 w-[2.5px] rounded-full"
+          />
+        ) : null}
         {grouped ? (
           <ThreadGroupRail
             end={props.groupEnd === true}
@@ -2522,6 +2529,12 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         {...rowPress(close)}
         style={slimStyle}
       >
+        {pinnedRow ? (
+          <View
+            pointerEvents="none"
+            className="bg-adaptive-emerald-600-400 opacity-75 absolute bottom-1.5 left-0 top-1.5 w-[2.5px] rounded-full"
+          />
+        ) : null}
         <View
           style={syncDimmed ? SYNC_DIMMED_STYLE : undefined}
           className={cn(
@@ -2560,7 +2573,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             <Text
               className={cn(
                 "text-base",
-                inFolder && !recede && "font-t3-medium",
+                inFolder && (!recede || pinnedRow) && "font-t3-medium",
                 inFolder || selected ? titleColor : rowAppearance.mutedForegroundClassName,
                 (isRegeneratingTitle || (inFolder && fadeCard)) && "opacity-55",
               )}
@@ -2598,7 +2611,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
               tintColorClassName={
                 selected
                   ? selectedThreadRowColors.mutedIconTintClassName
-                  : rowAppearance.mutedIconTintClassName
+                  : "accent-adaptive-emerald-700-300"
               }
               type="monochrome"
             />

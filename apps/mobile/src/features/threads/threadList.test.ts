@@ -1591,3 +1591,108 @@ describe("thread multi-select state and bulk action planning", () => {
     ]);
   });
 });
+
+describe("boring sidebar in-folder pinning", () => {
+  it("keeps pinned threads at the top of their folder without folder reorder handles and falls back for unmatched projects", () => {
+    const projectA = ProjectId.make("project-a");
+    const projectB = ProjectId.make("project-b");
+    const projectUnmatched = ProjectId.make("project-unmatched");
+    const pinUnmatched = makeThread({
+      id: ThreadId.make("pin-unmatched"),
+      title: "Unmatched pinned",
+      projectId: projectUnmatched,
+      pinnedAt: "2026-06-01T00:00:00.000Z",
+      pinOrderKey: "a0",
+    });
+    const pinA2 = makeThread({
+      id: ThreadId.make("pin-a-2"),
+      title: "Pinned second",
+      projectId: projectA,
+      pinnedAt: "2026-06-01T00:00:00.000Z",
+      pinOrderKey: "a2",
+      createdAt: "2026-05-01T00:00:00.000Z",
+    });
+    const pinA1 = makeThread({
+      id: ThreadId.make("pin-a-1"),
+      title: "Pinned first",
+      projectId: projectA,
+      pinnedAt: "2026-06-01T00:00:00.000Z",
+      pinOrderKey: "a1",
+      createdAt: "2026-05-01T00:00:00.000Z",
+    });
+    const activeA = makeThread({
+      id: ThreadId.make("active-a"),
+      title: "Newer active A",
+      projectId: projectA,
+      createdAt: "2026-06-01T12:00:00.000Z",
+    });
+    const activeB = makeThread({
+      id: ThreadId.make("active-b"),
+      title: "Active B",
+      projectId: projectB,
+      createdAt: "2026-06-01T11:00:00.000Z",
+    });
+
+    const layout = buildThreadListItems({
+      pendingOrder: null,
+      threads: [activeA, pinA2, activeB, pinUnmatched, pinA1],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      projectFolders: {
+        groups: [
+          { key: "project-a", memberProjectRefs: [{ environmentId, projectId: projectA }] },
+          { key: "project-b", memberProjectRefs: [{ environmentId, projectId: projectB }] },
+        ],
+        collapsedKeys: new Set(),
+        showAllKeys: new Set(),
+      },
+    });
+
+    expect(layout.items.map((item) => [item.thread.id, item.variant, item.pinned])).toEqual([
+      ["pin-unmatched", "card", true],
+      ["pin-a-1", "folder", true],
+      ["pin-a-2", "folder", true],
+      ["active-a", "folder", false],
+      ["active-b", "folder", false],
+    ]);
+    expect(layout.projectFolders?.[0]).toMatchObject({
+      key: "project-a",
+      startIndex: 1,
+      rowCount: 3,
+    });
+
+    const listItems = buildThreadListRowItems({
+      items: layout.items,
+      pendingTasks: [],
+      projectFolders: layout.projectFolders,
+      workingCount: layout.workingCount,
+      workingShelfExpanded: false,
+      workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
+      snoozedCount: layout.snoozedCount,
+      snoozedShelfExpanded: false,
+      snoozedShelfHeaderIndex: layout.snoozedShelfHeaderIndex,
+      settledCount: layout.settledCount,
+      settledShelfExpanded: true,
+      settledShelfHeaderIndex: layout.settledShelfHeaderIndex,
+      pinReorderEnvironmentIds: new Set([environmentId]),
+      activeReorderEnvironmentIds: new Set([environmentId]),
+    });
+
+    expect(
+      listItems.map((entry) =>
+        entry.type === "list-thread"
+          ? `${entry.item.thread.id}:${entry.reorderSupported}`
+          : entry.key,
+      ),
+    ).toEqual([
+      "pin-unmatched:true",
+      "list-project-folder:project-a",
+      "pin-a-1:false",
+      "pin-a-2:false",
+      "active-a:false",
+      "list-project-folder:project-b",
+      "active-b:false",
+    ]);
+  });
+});

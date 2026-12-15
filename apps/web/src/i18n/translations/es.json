@@ -17531,7 +17531,7 @@
   "a5660eb857f3a3e2": "Cuando lo pides, los agentes te muestran un breve informe sobre T3 Code y lo envían al equipo de T3 si lo apruebas.",
   "f3bab99c3035d8e4": "Los agentes también informan por su cuenta de los problemas que encuentran en T3 Code, como una herramienta de T3 que falla.",
   "9d32746c0e493ffb": "Beta",
-  "305873990baf4738": "Agrupa los hilos de la barra lateral en carpetas de proyecto. Los hilos fijados quedan arriba, y Pospuestos y Resueltos quedan debajo de las carpetas.",
+  "6f3c435916cea44b": "Agrupa los hilos de la barra lateral en carpetas de proyecto. Los hilos fijados quedan en la parte superior de su carpeta de proyecto, y Pospuestos y Resueltos quedan debajo de las carpetas.",
   "36cb362e5532a52c": "Desactivar la barra lateral simple",
   "2538540e3b2f58ed": "Activar la barra lateral simple",
   "ccc1e5c173b087a2": "Barra lateral simple (agrupar por proyecto)",
@@ -21594,6 +21594,7 @@
   "4851fe12e61ec84b": "Descartar notificación de reactivación",
   "4fca00950ff1db87": "Regenerando título",
   "467c8192b9726ba6": "Quitar hilo de resueltos",
+  "461acc49f173eb0b": "Fijar hilo",
   "9e8470dfcf1004d6": "Resolver hilo",
   "a50ebf873ed7e8af": [
     [

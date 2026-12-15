@@ -69,7 +69,8 @@ import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
 import { SidebarProvider } from "./ui/sidebar";
-import { readEnvironmentScope } from "../state/session";
+import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
+import { threadEnvironment } from "../state/threads";
 
 vi.mock(import("../state/olderSettledShelf"), async (original) => {
   const actual = await original();
@@ -2021,6 +2022,143 @@ describe("sidebar project collections", () => {
       "folder:local:/projects/docs",
       "folder:local:/projects/aura",
     ]);
+  });
+
+  it("keeps pinned threads at the top of their project folder with green markers and quick pin/unpin controls", async () => {
+    using stack = new DisposableStack();
+    const aura = project("aura");
+    const api = project("api");
+    const pinnedAura = makeThreadFixture({
+      id: ThreadId.make("t-aura-pinned"),
+      environmentId: aura.environmentId,
+      projectId: aura.id,
+      title: "Pinned Aura task",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      pinnedAt: "2026-01-01T01:00:00.000Z",
+      pinOrderKey: "a1",
+    });
+    const activeAura = makeThreadFixture({
+      id: ThreadId.make("t-aura-active"),
+      environmentId: aura.environmentId,
+      projectId: aura.id,
+      title: "Newer Aura task",
+      createdAt: "2026-01-02T00:00:00.000Z",
+      updatedAt: "2026-01-02T00:00:00.000Z",
+      pinnedAt: null,
+      pinOrderKey: null,
+    });
+    const activeApi = makeThreadFixture({
+      id: ThreadId.make("t-api"),
+      environmentId: api.environmentId,
+      projectId: api.id,
+      title: "API health check",
+      pinnedAt: null,
+    });
+    const pinnedKey = scopedThreadKey(scopeThreadRef(pinnedAura.environmentId, pinnedAura.id));
+    const activeKey = scopedThreadKey(scopeThreadRef(activeAura.environmentId, activeAura.id));
+    const apiKey = scopedThreadKey(scopeThreadRef(activeApi.environmentId, activeApi.id));
+
+    setupCollectionMocks(stack, {
+      projects: [aura, api],
+      threads: [activeAura, pinnedAura, activeApi],
+      boringSidebar: true,
+      collections: [
+        {
+          id: "fe",
+          name: "Frontend",
+          color: "blue",
+          projectKeys: ["local:/projects/aura"],
+        },
+      ],
+    });
+
+    const pinSpy = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    const unpinSpy = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    const otherCommandSpy = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          aura.environmentId,
+          {
+            environment: { capabilities: {} },
+            availableEditors: [],
+          } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(useEnvironmentScope).mockReturnValue(true);
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    vi.mocked(readThreadShell).mockImplementation(
+      (ref) =>
+        [activeAura, pinnedAura, activeApi].find((thread) => thread.id === ref.threadId) ?? null,
+    );
+    vi.mocked(useOrchestrationCommand).mockImplementation(((definition: unknown) =>
+      definition === threadEnvironment.pin
+        ? pinSpy
+        : definition === threadEnvironment.unpin
+          ? unpinSpy
+          : otherCommandSpy) as never);
+    stack.defer(() => {
+      ThreadUndo.invalidate("pin", pinnedKey);
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(useEnvironmentScope).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+      vi.mocked(readThreadShell).mockReset();
+      vi.mocked(useOrchestrationCommand).mockReset();
+    });
+
+    await using screen = await render(
+      <SharedTooltipProvider>
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      </SharedTooltipProvider>,
+    );
+
+    const rowOrder = Array.from(screen.container.querySelectorAll("[data-sidebar-row]"), (node) =>
+      node.getAttribute("data-sidebar-row"),
+    ).filter((id) => id !== "shelf:settled");
+    expect(rowOrder).toEqual([
+      "collection:fe",
+      "folder:local:/projects/aura",
+      pinnedKey,
+      activeKey,
+      "folder:local:/projects/api",
+      apiKey,
+    ]);
+
+    const pinnedElement = screen.container.querySelector<HTMLElement>(
+      `[data-sidebar-row="${pinnedKey}"]`,
+    )!;
+    const activeElement = screen.container.querySelector<HTMLElement>(
+      `[data-sidebar-row="${activeKey}"]`,
+    )!;
+    expect(pinnedElement.getAttribute("data-pinned")).toBe("true");
+    expect(pinnedElement.querySelector('[data-testid="sidebar-pin-accent"]')).not.toBeNull();
+    expect(activeElement.getAttribute("data-pinned")).toBeNull();
+    expect(activeElement.querySelector('[data-testid="sidebar-pin-accent"]')).toBeNull();
+
+    const activeRow = page.elementLocator(activeElement);
+    await userEvent.hover(activeRow);
+    await userEvent.click(activeRow.getByRole("button", { name: "Pin thread", exact: true }));
+    await vi.waitFor(() =>
+      expect(pinSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          environmentId: activeAura.environmentId,
+          input: expect.objectContaining({ threadId: activeAura.id }),
+        }),
+      ),
+    );
+
+    const pinnedRow = page.elementLocator(pinnedElement);
+    await userEvent.click(pinnedRow.getByRole("button", { name: "Unpin thread", exact: true }));
+    await vi.waitFor(() =>
+      expect(unpinSpy).toHaveBeenCalledWith({
+        environmentId: pinnedAura.environmentId,
+        input: { threadId: pinnedAura.id },
+      }),
+    );
   });
 });
 

@@ -581,6 +581,7 @@ export function buildThreadListRowItems(input: {
         : undefined;
     const reorderSupported =
       !item.snoozed &&
+      item.variant === "card" &&
       (item.pinned
         ? input.pinReorderEnvironmentIds?.has(item.thread.environmentId) === true
         : input.workingShelfEnabled !== true &&
@@ -807,9 +808,10 @@ export function buildThreadListItems(input: {
   }
 
   // A pending reorder can split a group, so its members are put back together.
-  const orderedPinned = adjacentGroupMembers(
-    applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending),
-  );
+  const orderedPinned =
+    projectFolders !== null
+      ? applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending)
+      : adjacentGroupMembers(applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending));
   const orderedActive =
     projectFolders !== null || workingShelfEnabled
       ? partition.activeThreads
@@ -867,23 +869,29 @@ export function buildThreadListItems(input: {
       });
     }
   };
-  push("pinned", orderedPinned, { variant: "card", snoozed: false, pinned: true });
-  const builtFolders =
-    projectFolders === null
-      ? null
-      : buildProjectFolderSections({
-          projectFolders,
-          activeThreads: orderedActive,
-          startIndex: items.length,
-          selectedThreadKey,
-        });
-  if (builtFolders) {
+  let builtFolders: ReturnType<typeof buildProjectFolderSections> | null = null;
+  if (projectFolders !== null) {
+    builtFolders = buildProjectFolderSections({
+      projectFolders,
+      pinnedThreads: orderedPinned,
+      activeThreads: orderedActive,
+      startIndex: items.length,
+      selectedThreadKey,
+    });
+    if (builtFolders.unmatchedPinnedThreads.length > 0) {
+      push("pinned", builtFolders.unmatchedPinnedThreads, {
+        variant: "card",
+        snoozed: false,
+        pinned: true,
+      });
+    }
     push("active", builtFolders.visibleThreads, {
       variant: "folder",
       snoozed: false,
-      pinned: false,
+      pinned: true,
     });
   } else {
+    push("pinned", orderedPinned, { variant: "card", snoozed: false, pinned: true });
     push("active", orderedActive, { variant: "card", snoozed: false, pinned: false });
   }
   const workingShelfHeaderIndex = shelves.workingCount > 0 ? items.length : null;

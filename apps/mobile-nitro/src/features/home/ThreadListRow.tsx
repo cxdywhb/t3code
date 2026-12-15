@@ -56,6 +56,7 @@ import {
   type ThreadGroup,
 } from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
+import { flattenThemeColor, themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import { findSearchTokenRanges, splitSearchText } from "@t3tools/shared/paletteSearch";
 import { msg, type Msg } from "gt-i18n";
 import { memo, type ReactNode } from "react";
@@ -261,6 +262,13 @@ const SEARCH_FLUSH_LAYOUT = { marginTop: 4, paddingLeft: 0 } as const;
 const HISTORY_ICON_LAYOUT = { marginRight: -4 } as const;
 const PROVIDER_NAME_LAYOUT = { marginLeft: 6, maxWidth: 140 } as const;
 const DIVIDER_LAYOUT = { height: 1, marginLeft: 20 } as const;
+const PIN_ACCENT_LAYOUT = {
+  position: "absolute" as const,
+  left: 0,
+  top: 8,
+  bottom: 8,
+  width: 2.5,
+} as const;
 const SELECTION_WRAP_LAYOUT = {
   flexDirection: "row" as const,
   alignItems: "flex-start" as const,
@@ -332,13 +340,25 @@ function buildThemeRowStyles(theme: Theme) {
     time: theme.threadSelectedForeground,
     status: theme.threadSelectedForeground,
   };
+  const isDark = theme.appearance === "dark";
+  const pinnedTint = themeColorWithAlpha(theme.online, isDark ? 0.12 : 0.08);
+  const pinnedScreenColor = flattenThemeColor(pinnedTint, theme.screen);
+  const pinnedDrawerColor = flattenThemeColor(pinnedTint, theme.drawer);
   return {
     screenBg: { background: theme.screen },
+    pinnedScreenBg: { background: pinnedScreenColor },
+    pinnedScreenColor,
     selectedBg: { background: theme.splitSelection },
     dividerBg: { background: theme.borderSubtle },
     // A fill with a corner radius and no clipping, so a row costs no offscreen pass.
     sidebarBg: { background: theme.drawer, cornerRadius: SIDEBAR_ROW_RADIUS },
+    pinnedSidebarBg: { background: pinnedDrawerColor, cornerRadius: SIDEBAR_ROW_RADIUS },
+    pinnedDrawerColor,
     sidebarSelectedBg: { background: theme.threadSelected, cornerRadius: SIDEBAR_ROW_RADIUS },
+    pinnedAccentBg: {
+      background: themeColorWithAlpha(theme.online, isDark ? 0.72 : 0.65),
+      cornerRadius: 1.5,
+    },
     // The swipe view clips only while a swipe is open; this rounds that clip.
     sidebarSwipe: { cornerRadius: SIDEBAR_ROW_RADIUS },
     screenTone,
@@ -550,7 +570,7 @@ function preloadRowIcons(theme: Theme, tone: ThreadRowTone) {
     { name: "alarm", size: 12, color: tone.status === null ? theme.working : tone.muted },
     { name: "exclamationmark.triangle", size: 11, color: attention },
     { name: "tray.and.arrow.up", size: 12, color: tone.muted },
-    { name: "pin", size: 11, color: tone.muted },
+    { name: "pin", size: 11, color: tone.status ?? theme.done },
     ...[theme.muted, theme.online, theme.closed, theme.merged].map((color) => ({
       name: "square.3.layers.3d",
       size: 12,
@@ -572,18 +592,21 @@ function threadCardStatus(
   thread: StatusThread,
   wokeAt: string | null,
   { selected, syncing = false, multiSelected }: CardContext,
+  pinned = false,
 ) {
   const status = resolveThreadListRowStatus(thread);
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
   const showsWoke = status === "ready" && wokeAt !== null;
   const busy = status === "preparing" || status === "working" || status === "waiting";
-  const recede = shouldRecedeThreadListRow({
-    status,
-    isUnread,
-    isWoke: showsWoke,
-    isActive: false,
-    isSelected: selected,
-  });
+  const recede =
+    !pinned &&
+    shouldRecedeThreadListRow({
+      status,
+      isUnread,
+      isWoke: showsWoke,
+      isActive: false,
+      isSelected: selected,
+    });
   return {
     status,
     showsWoke,
@@ -825,7 +848,7 @@ function threadCardError(
  */
 export function threadCardLines(props: ThreadCardProps, theme: Theme, m: MessageResolver) {
   const { thread, context, live } = props;
-  const card = threadCardStatus(thread, props.wokeAt, context);
+  const card = threadCardStatus(thread, props.wokeAt, context, props.pinned);
   const pr = threadPrBadge(thread);
   const outline = props.outline;
   const provider = threadCardProvider(thread, context);
@@ -923,7 +946,7 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
               <Icon name="tray.and.arrow.up" size={12} color={tone.muted} opacity={fadeOpacity} />
             ) : null}
             {props.pinned ? (
-              <Icon name="pin" size={11} color={tone.muted} opacity={fadeOpacity} />
+              <Icon name="pin" size={11} color={tone.status ?? theme.done} opacity={fadeOpacity} />
             ) : null}
             {hostPressure === null ? null : (
               <ThreadHostPressureIcon
@@ -1019,7 +1042,7 @@ function defaultThreadCard(
   m: MessageResolver,
 ) {
   const { thread, context, live } = props;
-  const card = threadCardStatus(thread, props.wokeAt, context);
+  const card = threadCardStatus(thread, props.wokeAt, context, props.pinned);
   const pr = threadPrBadge(thread);
   const provider = threadCardProvider(thread, context);
   const fadeOpacity = card.fade ? FADE_OPACITY : 1;
@@ -1066,7 +1089,7 @@ function defaultThreadCard(
             <Icon name="tray.and.arrow.up" size={12} color={tone.muted} opacity={fadeOpacity} />
           ) : null}
           {props.pinned ? (
-            <Icon name="pin" size={11} color={tone.muted} opacity={fadeOpacity} />
+            <Icon name="pin" size={11} color={tone.status ?? theme.done} opacity={fadeOpacity} />
           ) : null}
           {live.hostPressure === null ? null : (
             <ThreadHostPressureIcon
@@ -1247,8 +1270,7 @@ function ThreadListRowView(props: ThreadRowData) {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const splitRole = useSplitRole();
   const { item, context } = props;
-  const { thread, variant } = item.item;
-  const snoozedRow = item.item.snoozed;
+  const { thread, variant, pinned: pinnedRow, snoozed: snoozedRow } = item.item;
   const project = context.project;
   const canOperate = context.canOperate;
   const denied = context.operateDenied;
@@ -1611,7 +1633,9 @@ function ThreadListRowView(props: ThreadRowData) {
       : rowStyles.sidebarTone;
   preloadRowIcons(theme, tone);
   const inFolder = variant === "folder";
-  const folderCard = inFolder ? threadCardStatus(thread, item.item.wokeAt, context) : null;
+  const folderCard = inFolder
+    ? threadCardStatus(thread, item.item.wokeAt, context, pinnedRow)
+    : null;
   const syncDimmed =
     context.syncing === true &&
     (folderCard?.syncDimmed ?? resolveThreadListRowStatus(thread) === "ready");
@@ -1759,6 +1783,7 @@ function ThreadListRowView(props: ThreadRowData) {
         {item.hasQueuedMessages ? (
           <Icon name="tray.and.arrow.up" size={12} color={tone.muted} />
         ) : null}
+        {pinnedRow ? <Icon name="pin" size={11} color={tone.status ?? theme.done} /> : null}
         {folderCard !== null ? (
           renderStatusControl({
             card: folderCard,
@@ -1807,12 +1832,17 @@ function ThreadListRowView(props: ThreadRowData) {
   const background = sidebarPane
     ? rowSelected
       ? rowStyles.sidebarSelectedBg
-      : rowStyles.sidebarBg
+      : pinnedRow
+        ? rowStyles.pinnedSidebarBg
+        : rowStyles.sidebarBg
     : rowSelected
       ? rowStyles.selectedBg
-      : rowStyles.screenBg;
+      : pinnedRow
+        ? rowStyles.pinnedScreenBg
+        : rowStyles.screenBg;
   const rowContent = (
     <>
+      {pinnedRow ? <View layout={PIN_ACCENT_LAYOUT} style={rowStyles.pinnedAccentBg} /> : null}
       {grouped ? (
         <ThreadGroupRail
           end={item.item.groupEnd === true}
@@ -1861,7 +1891,15 @@ function ThreadListRowView(props: ThreadRowData) {
       compact={variant !== "card"}
       resetKey={`${thread.environmentId}:${thread.id}:${variant}:${snoozedRow}:${thread.settledAt}:${thread.unsettledAt}:${thread.snoozedUntil}:${thread.pinnedAt}:${canSwipe}:${customButtons?.primary}:${customButtons?.secondary}`}
       background={
-        sidebarPane ? theme.drawer : context.selected ? theme.splitSelection : theme.screen
+        sidebarPane
+          ? pinnedRow && !context.selected
+            ? rowStyles.pinnedDrawerColor
+            : theme.drawer
+          : context.selected
+            ? theme.splitSelection
+            : pinnedRow
+              ? rowStyles.pinnedScreenColor
+              : theme.screen
       }
       {...(sidebarPane ? { layout: SIDEBAR_ROW_LAYOUT, style: rowStyles.sidebarSwipe } : {})}
       onAction={(id) => {

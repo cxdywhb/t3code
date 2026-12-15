@@ -547,15 +547,17 @@ export function resolveProjectFolderDot(
   return hasFailed ? "failed" : hasWorking ? "working" : hasUnread ? "unread" : null;
 }
 
-/** Group active threads into boring-mode project folders and slice each folder's preview. */
+/** Group pinned and active threads into boring-mode project folders and slice each folder's preview. */
 export function buildProjectFolderSections(input: {
   readonly projectFolders: ThreadListProjectFolders;
+  readonly pinnedThreads?: ReadonlyArray<EnvironmentThreadShell>;
   readonly activeThreads: ReadonlyArray<EnvironmentThreadShell>;
   readonly startIndex: number;
   readonly selectedThreadKey: string | null;
 }): {
   readonly folders: ThreadListProjectFolder[];
   readonly visibleThreads: EnvironmentThreadShell[];
+  readonly unmatchedPinnedThreads: EnvironmentThreadShell[];
 } {
   const { groups, collapsedKeys, showAllKeys } = input.projectFolders;
   const groupIndexByProject = new Map<string, number>();
@@ -565,10 +567,17 @@ export function buildProjectFolderSections(input: {
     }
   });
   const buckets = groups.map((): EnvironmentThreadShell[] => []);
+  const unmatchedPinnedThreads: EnvironmentThreadShell[] = [];
+  for (const thread of input.pinnedThreads ?? []) {
+    const idx = groupIndexByProject.get(`${thread.environmentId}:${thread.projectId}`);
+    if (idx !== undefined) buckets[idx]!.push(thread);
+    else unmatchedPinnedThreads.push(thread);
+  }
   for (const thread of input.activeThreads) {
     const idx = groupIndexByProject.get(`${thread.environmentId}:${thread.projectId}`);
     if (idx !== undefined) buckets[idx]!.push(thread);
   }
+  const folderBaseIndex = input.startIndex + unmatchedPinnedThreads.length;
   const folders: ThreadListProjectFolder[] = [];
   const visibleThreads: EnvironmentThreadShell[] = [];
   for (let index = 0; index < groups.length; index += 1) {
@@ -577,7 +586,11 @@ export function buildProjectFolderSections(input: {
     if (threads.length === 0 && !group.keepEmpty) continue;
     const collapsed = collapsedKeys.has(group.key);
     const showAll = !collapsed && showAllKeys.has(group.key);
-    const previewCount = collapsed ? 0 : PROJECT_FOLDER_PREVIEW_COUNT;
+    const pinnedCount = threads.reduce(
+      (count, thread) => count + (thread.pinnedAt != null ? 1 : 0),
+      0,
+    );
+    const previewCount = collapsed ? 0 : Math.max(PROJECT_FOLDER_PREVIEW_COUNT, pinnedCount);
     const tail = threads.slice(previewCount);
     const isSelected = (thread: EnvironmentThreadShell) =>
       `${thread.environmentId}:${thread.id}` === input.selectedThreadKey;
@@ -590,7 +603,7 @@ export function buildProjectFolderSections(input: {
     folders.push({
       key: group.key,
       collapsed,
-      startIndex: input.startIndex + visibleThreads.length,
+      startIndex: folderBaseIndex + visibleThreads.length,
       rowCount: shown.length,
       hiddenCount: hiddenThreads.length,
       dot: resolveProjectFolderDot(hiddenThreads),
@@ -600,7 +613,7 @@ export function buildProjectFolderSections(input: {
     });
     visibleThreads.push(...shown);
   }
-  return { folders, visibleThreads };
+  return { folders, visibleThreads, unmatchedPinnedThreads };
 }
 
 export interface ThreadListGroupHeading {
@@ -1287,9 +1300,10 @@ export function buildThreadListItems(input: {
   }
 
   // A pending reorder can split a group, so its members are put back together.
-  const orderedPinned = adjacentGroupMembers(
-    applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending),
-  );
+  const orderedPinned =
+    projectFolders !== null
+      ? applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending)
+      : adjacentGroupMembers(applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending));
   const orderedActive =
     projectFolders !== null || workingShelfEnabled
       ? partition.activeThreads
@@ -1347,18 +1361,26 @@ export function buildThreadListItems(input: {
       });
     }
   };
-  push("pinned", orderedPinned, { variant: "card", snoozed: false, pinned: true });
   let folders: ThreadListProjectFolder[] | null = null;
   if (projectFolders !== null) {
     const built = buildProjectFolderSections({
       projectFolders,
+      pinnedThreads: orderedPinned,
       activeThreads: orderedActive,
       startIndex: items.length,
       selectedThreadKey,
     });
     folders = built.folders;
-    push("active", built.visibleThreads, { variant: "folder", snoozed: false, pinned: false });
+    if (built.unmatchedPinnedThreads.length > 0) {
+      push("pinned", built.unmatchedPinnedThreads, {
+        variant: "card",
+        snoozed: false,
+        pinned: true,
+      });
+    }
+    push("active", built.visibleThreads, { variant: "folder", snoozed: false, pinned: true });
   } else {
+    push("pinned", orderedPinned, { variant: "card", snoozed: false, pinned: true });
     push("active", orderedActive, { variant: "card", snoozed: false, pinned: false });
   }
   const workingShelfHeaderIndex = shelves.workingCount > 0 ? items.length : null;

@@ -1,6 +1,7 @@
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { EnvironmentThreadShell } from "./shell.ts";
 import { previewThreads } from "../threadRowPreviewThreads.ts";
 // Import through the same entry as the apps so threadList.ts initializes before threadListLayout.ts.
 import {
@@ -9,6 +10,7 @@ import {
   changeThreadSwipe,
   DEFAULT_THREAD_SWIPES,
   partitionThreadList,
+  PROJECT_FOLDER_PREVIEW_COUNT,
   resolveThreadSwipeButtons,
 } from "./threadList.ts";
 
@@ -178,5 +180,210 @@ describe("buildThreadListItems", () => {
       "group:snoozed:group-b:true:true",
       `${settledOpen!.id}:end=true:active=true:wake=false:div=false`,
     ]);
+  });
+
+  it("keeps pinned threads at the top of their own project folder and falls back when unmatched", () => {
+    const env = EnvironmentId.make("environment-1");
+    const projectA = ProjectId.make("project-a");
+    const projectB = ProjectId.make("project-b");
+    const unmatchedProject = ProjectId.make("project-unmatched");
+    const makeSample = (
+      id: string,
+      overrides: Partial<EnvironmentThreadShell> = {},
+    ): EnvironmentThreadShell => ({
+      ...(active! as EnvironmentThreadShell),
+      id: ThreadId.make(id),
+      title: id,
+      environmentId: env,
+      projectId: projectA,
+      pinnedAt: null,
+      pinOrderKey: null,
+      group: null,
+      settledOverride: null,
+      ...overrides,
+    });
+
+    const unmatchedPinned = makeSample("unmatched-pin", {
+      projectId: unmatchedProject,
+      pinnedAt: "2026-06-01T00:00:00.000Z",
+      pinOrderKey: "a0",
+    });
+    const pinnedSecond = makeSample("a-pin-2", {
+      projectId: projectA,
+      pinnedAt: "2026-06-01T00:00:00.000Z",
+      pinOrderKey: "a2",
+      createdAt: "2026-05-01T00:00:00.000Z",
+      updatedAt: "2026-05-01T00:00:00.000Z",
+    });
+    const pinnedFirst = makeSample("a-pin-1", {
+      projectId: projectA,
+      pinnedAt: "2026-06-01T00:00:00.000Z",
+      pinOrderKey: "a1",
+      createdAt: "2026-05-01T00:00:00.000Z",
+      updatedAt: "2026-05-01T00:00:00.000Z",
+    });
+    const newerActiveA = makeSample("a-active-newer", {
+      projectId: projectA,
+      createdAt: "2026-06-01T12:00:00.000Z",
+      updatedAt: "2026-06-01T12:00:00.000Z",
+    });
+    const activeB = makeSample("b-active", {
+      projectId: projectB,
+      createdAt: "2026-06-01T11:00:00.000Z",
+      updatedAt: "2026-06-01T11:00:00.000Z",
+    });
+
+    const layout = buildThreadListItems({
+      threads: [newerActiveA, pinnedSecond, activeB, unmatchedPinned, pinnedFirst],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      projectFolders: {
+        groups: [
+          { key: "folder-a", memberProjectRefs: [{ environmentId: env, projectId: projectA }] },
+          { key: "folder-b", memberProjectRefs: [{ environmentId: env, projectId: projectB }] },
+        ],
+        collapsedKeys: new Set(),
+        showAllKeys: new Set(),
+      },
+    });
+
+    expect(layout.items.map((item) => [item.thread.id, item.variant, item.pinned])).toEqual([
+      ["unmatched-pin", "card", true],
+      ["a-pin-1", "folder", true],
+      ["a-pin-2", "folder", true],
+      ["a-active-newer", "folder", false],
+      ["b-active", "folder", false],
+    ]);
+    expect(layout.projectFolders).toEqual([
+      {
+        key: "folder-a",
+        collapsed: false,
+        startIndex: 1,
+        rowCount: 3,
+        hiddenCount: 0,
+        dot: null,
+        canShowLess: false,
+      },
+      {
+        key: "folder-b",
+        collapsed: false,
+        startIndex: 4,
+        rowCount: 1,
+        hiddenCount: 0,
+        dot: null,
+        canShowLess: false,
+      },
+    ]);
+
+    const rows = buildThreadListRowItems({
+      ...layout,
+      pendingTasks: [],
+    });
+    expect(
+      rows.map((row) =>
+        row.type === "list-project-folder"
+          ? row.key
+          : row.type === "list-thread"
+            ? row.item.thread.id
+            : row.type,
+      ),
+    ).toEqual([
+      "unmatched-pin",
+      "list-project-folder:folder-a",
+      "a-pin-1",
+      "a-pin-2",
+      "a-active-newer",
+      "list-project-folder:folder-b",
+      "b-active",
+    ]);
+  });
+
+  it("keeps more than the default folder preview count visible when all of them are pinned", () => {
+    const env = EnvironmentId.make("environment-1");
+    const projectA = ProjectId.make("project-a");
+    const pinnedCount = PROJECT_FOLDER_PREVIEW_COUNT + 1;
+    const base: EnvironmentThreadShell = active!;
+    const pinnedThreads: EnvironmentThreadShell[] = Array.from(
+      { length: pinnedCount },
+      (_, index) => ({
+        ...base,
+        id: ThreadId.make(`pin-${index}`),
+        title: `Pin ${index}`,
+        environmentId: env,
+        projectId: projectA,
+        pinnedAt: "2026-06-01T00:00:00.000Z",
+        pinOrderKey: `a${index}`,
+        group: null,
+        settledOverride: null,
+      }),
+    );
+    const unpinnedThreads: EnvironmentThreadShell[] = [0, 1].map((index) => ({
+      ...base,
+      id: ThreadId.make(`active-${index}`),
+      title: `Active ${index}`,
+      environmentId: env,
+      projectId: projectA,
+      pinnedAt: null,
+      pinOrderKey: null,
+      group: null,
+      settledOverride: null,
+    }));
+
+    const layout = buildThreadListItems({
+      threads: [...unpinnedThreads, ...pinnedThreads],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      projectFolders: {
+        groups: [
+          { key: "folder-a", memberProjectRefs: [{ environmentId: env, projectId: projectA }] },
+        ],
+        collapsedKeys: new Set(),
+        showAllKeys: new Set(),
+      },
+    });
+
+    expect(layout.projectFolders).toEqual([
+      expect.objectContaining({
+        key: "folder-a",
+        collapsed: false,
+        startIndex: 0,
+        rowCount: pinnedCount,
+        hiddenCount: unpinnedThreads.length,
+        canShowLess: false,
+      }),
+    ]);
+    expect(layout.items.every((item) => item.pinned && item.variant === "folder")).toBe(true);
+  });
+
+  it("does not pull unpinned group members into pinnedThreads when sortActiveBySend is enabled", () => {
+    const group = { id: "shared-group", name: "Shared Group" };
+    const base: EnvironmentThreadShell = active!;
+    const pinnedMember: EnvironmentThreadShell = {
+      ...base,
+      id: ThreadId.make("group-pinned"),
+      pinnedAt: "2026-06-01T00:00:00.000Z",
+      pinOrderKey: "a1",
+      group,
+      settledOverride: null,
+    };
+    const unpinnedMember: EnvironmentThreadShell = {
+      ...base,
+      id: ThreadId.make("group-unpinned"),
+      pinnedAt: null,
+      pinOrderKey: null,
+      group,
+      settledOverride: null,
+    };
+
+    const result = partitionThreadList({
+      threads: [unpinnedMember, pinnedMember],
+      now: NOW,
+      sortActiveBySend: true,
+    });
+
+    expect(result.pinnedThreads.map((thread) => thread.id)).toEqual(["group-pinned"]);
+    expect(result.activeThreads.map((thread) => thread.id)).toEqual(["group-unpinned"]);
   });
 });

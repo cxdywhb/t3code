@@ -115,7 +115,7 @@ export function SettingsLabsRouteScreen() {
             />
           </SettingsSection>
           <Text className="px-2 text-sm text-foreground-muted">
-            {gt`Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.`}
+            {gt`Group sidebar threads into project folders. Pinned threads stay at the top of their project folder, and Snoozed and Settled stay below the folders.`}
           </Text>
         </View>
         <MachineBetaSection

@@ -2,7 +2,12 @@ import { mSource, msg } from "gt-react-native";
 import type { ViewStyle } from "react-native";
 
 import type { MessageResolver } from "../../i18n/messages";
-import type { MobileThemeVariables } from "../../lib/mobileTheme";
+import {
+  flattenThemeColor,
+  isDarkThemeColor,
+  themeColorWithAlpha,
+  type MobileThemeVariables,
+} from "../../lib/mobileTheme";
 
 export const THREAD_LIST_ROW_CONTENT_CLASS_NAME = "px-5 py-2.5";
 export const THREAD_LIST_FOLDER_ROW_CONTENT_CLASS_NAME = "pl-[45px] pr-5";
@@ -45,20 +50,34 @@ export function getThreadListRowAppearance(
   theme: MobileThemeVariables,
   sidebarPane: boolean,
   selected: boolean,
+  pinned = false,
 ) {
   const selectedBackgroundColor = theme["--color-thread-selected"];
+  const baseBg = theme[sidebarPane ? "--color-drawer" : "--color-screen"];
+  const flatBaseBg = flattenThemeColor(baseBg, theme["--color-screen"]);
+  const pinnedBackgroundColor =
+    pinned && !selected
+      ? flattenThemeColor(
+          themeColorWithAlpha("#10b981", isDarkThemeColor(flatBaseBg) ? 0.12 : 0.08),
+          flatBaseBg,
+        )
+      : undefined;
   const style: ViewStyle | undefined = sidebarPane
     ? {
-        backgroundColor: selected ? selectedBackgroundColor : theme["--color-drawer"],
+        backgroundColor: selected
+          ? selectedBackgroundColor
+          : (pinnedBackgroundColor ?? theme["--color-drawer"]),
         borderRadius: THREAD_LIST_SIDEBAR_ROW_STYLE.borderRadius,
       }
-    : undefined;
+    : pinnedBackgroundColor
+      ? { backgroundColor: pinnedBackgroundColor }
+      : undefined;
   const swipeContainerStyle: ViewStyle | undefined = sidebarPane
     ? THREAD_LIST_SIDEBAR_ROW_CONTAINER_STYLE
     : undefined;
 
   return {
-    className: sidebarPane ? undefined : "bg-screen",
+    className: sidebarPane || pinnedBackgroundColor ? undefined : "bg-screen",
     interactionClassName: sidebarPane ? "bg-thread-hover" : "bg-row-hover",
     interactionOpacity: selected ? 0 : 1,
     foregroundClassName: sidebarPane ? "text-drawer-foreground" : "text-foreground",
@@ -75,13 +94,13 @@ export function getThreadListRowAppearance(
       ? "accent-drawer-foreground-muted"
       : "accent-foreground-tertiary",
     style,
-    cardStyle: sidebarPane ? { ...style, ...THREAD_LIST_SIDEBAR_ROW_STYLE } : undefined,
+    cardStyle: sidebarPane ? { ...style, ...THREAD_LIST_SIDEBAR_ROW_STYLE } : style,
     swipeContainerStyle,
-    swipeBackgroundColor: theme[sidebarPane ? "--color-drawer" : "--color-screen"],
+    swipeBackgroundColor: pinnedBackgroundColor ?? baseBg,
     providerIconSurfaceColor: sidebarPane
       ? selected
         ? selectedBackgroundColor
-        : theme["--color-drawer"]
-      : theme["--color-screen"],
+        : (pinnedBackgroundColor ?? theme["--color-drawer"])
+      : (pinnedBackgroundColor ?? theme["--color-screen"]),
   };
 }

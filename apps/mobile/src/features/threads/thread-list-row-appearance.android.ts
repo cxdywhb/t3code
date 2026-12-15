@@ -2,7 +2,12 @@ import { mSource, msg } from "gt-react-native";
 import type { ViewStyle } from "react-native";
 
 import type { MessageResolver } from "../../i18n/messages";
-import type { MobileThemeVariables } from "../../lib/mobileTheme";
+import {
+  flattenThemeColor,
+  isDarkThemeColor,
+  themeColorWithAlpha,
+  type MobileThemeVariables,
+} from "../../lib/mobileTheme";
 
 export const THREAD_LIST_ROW_CONTENT_CLASS_NAME = "px-3 py-2.5";
 export const THREAD_LIST_FOLDER_ROW_CONTENT_CLASS_NAME = "pl-[37px] pr-3";
@@ -48,11 +53,23 @@ export function getThreadListRowAppearance(
   theme: MobileThemeVariables,
   sidebarPane: boolean,
   selected: boolean,
+  pinned = false,
 ) {
   const selectedBackgroundColor = theme["--color-thread-selected"];
   const backgroundColor = theme[sidebarPane ? "--color-drawer" : "--color-screen"];
+  const flatBaseBg = flattenThemeColor(backgroundColor, theme["--color-screen"]);
+  const pinnedBackgroundColor =
+    pinned && !selected
+      ? flattenThemeColor(
+          themeColorWithAlpha("#10b981", isDarkThemeColor(flatBaseBg) ? 0.12 : 0.08),
+          flatBaseBg,
+        )
+      : undefined;
+  const resolvedBackground = selected
+    ? selectedBackgroundColor
+    : (pinnedBackgroundColor ?? backgroundColor);
   const style: ViewStyle = {
-    backgroundColor: selected ? selectedBackgroundColor : backgroundColor,
+    backgroundColor: resolvedBackground,
     borderRadius: THREAD_LIST_SIDEBAR_ROW_STYLE.borderRadius,
   };
   const swipeContainerStyle = THREAD_LIST_SIDEBAR_ROW_CONTAINER_STYLE;
@@ -77,7 +94,7 @@ export function getThreadListRowAppearance(
     style,
     cardStyle: sidebarPane ? { ...style, ...THREAD_LIST_SIDEBAR_ROW_STYLE } : style,
     swipeContainerStyle,
-    swipeBackgroundColor: backgroundColor,
-    providerIconSurfaceColor: selected ? selectedBackgroundColor : backgroundColor,
+    swipeBackgroundColor: pinnedBackgroundColor ?? backgroundColor,
+    providerIconSurfaceColor: resolvedBackground,
   };
 }

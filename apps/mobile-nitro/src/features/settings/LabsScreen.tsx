@@ -189,7 +189,7 @@ function LabsSettings() {
         title={m(msg("Sidebar"))}
         footer={m(
           msg(
-            "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.",
+            "Group sidebar threads into project folders. Pinned threads stay at the top of their project folder, and Snoozed and Settled stay below the folders.",
           ),
         )}
       >
