@@ -148,14 +148,72 @@ const renderNightlyBackground = Effect.fn("androidIcons.renderNightlyBackground"
   return yield* composite("nightly-background", background, overlays);
 });
 
+const renderXCodeLayers = (source: string) =>
+  Effect.tryPromise({
+    try: async () => {
+      const icon = sharp(source);
+      const { width: tileWidth, height: tileHeight } = await icon.metadata();
+      const {
+        data: rgba,
+        info: { width, height },
+      } = await icon
+        .extract({
+          left: Math.round(tileWidth * 0.125),
+          top: Math.round(tileHeight * 0.175),
+          width: Math.round(tileWidth * 0.75),
+          height: Math.round(tileHeight * 0.65),
+        })
+        .ensureAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      const raw = { width, height, channels: 4 as const };
+      // Android uses the silver X's alpha only for monochrome launcher and notification icons.
+      for (let offset = 0; offset < rgba.length; offset += 4) {
+        const brightness = Math.min(rgba[offset]!, rgba[offset + 1]!, rgba[offset + 2]!);
+        const alpha = Math.max(0, Math.min(1, (brightness - 78) / 32));
+        const opacity = Math.round(rgba[offset + 3]! * alpha);
+        rgba.fill(255, offset, offset + 3);
+        rgba[offset + 3] = opacity;
+      }
+      const pad = (image: Buffer | string, inner: number) => {
+        const padding = (ADAPTIVE_CANVAS - inner) / 2;
+        return sharp(image)
+          .resize(inner, inner, { fit: "contain", background: "#00000000" })
+          .extend({
+            top: padding,
+            bottom: padding,
+            left: padding,
+            right: padding,
+            background: "#00000000",
+          })
+          .png()
+          .toBuffer();
+      };
+      const mark = await sharp(rgba, { raw })
+        .trim({ background: "#00000000", threshold: 1 })
+        .png()
+        .toBuffer();
+      return Promise.all([
+        pad(source, (ADAPTIVE_CANVAS * 2) / 3),
+        pad(mark, Math.round((ADAPTIVE_CANVAS * 0.52) / 2) * 2),
+      ]);
+    },
+    catch: (cause) => new AndroidIconRenderError({ layer: "xcode", cause }),
+  });
+
 const exportAndroidIcons = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const repositoryRoot = path.resolve(import.meta.dirname, "..");
   const wordmark = yield* renderForeground(repositoryRoot, ADAPTIVE_CANVAS);
+  const [xcodeForeground, xcodeMark] = yield* renderXCodeLayers(
+    path.join(repositoryRoot, "assets/code/icon-1024.png"),
+  );
   const outputs = [
     ["android-icon-foreground.png", wordmark],
     ["android-icon-mark.png", wordmark],
+    ["xcode-android-foreground.png", xcodeForeground],
+    ["xcode-android-mark.png", xcodeMark],
     [
       "android-icon-background-dev.png",
       yield* renderDevelopmentBackground(repositoryRoot, ADAPTIVE_CANVAS),

@@ -34,6 +34,7 @@ export function sidebarCollectionRowId(collectionId: string) {
 export const SidebarProjectCollectionHeader = memo(function SidebarProjectCollectionHeader(props: {
   collection: SidebarProjectCollection;
   collapsed: boolean;
+  canReorder: boolean;
   projectCount: number;
   hiddenThreads: readonly EnvironmentThreadShell[];
   onToggle: (collection: SidebarProjectCollection) => void;
@@ -75,6 +76,8 @@ export const SidebarProjectCollectionHeader = memo(function SidebarProjectCollec
       <button
         type="button"
         data-sidebar-row={rowId}
+        data-sort-collection={collection.id}
+        draggable={props.canReorder}
         aria-expanded={!collapsed}
         onClick={() => props.onToggle(collection)}
         onContextMenu={(event) => {
@@ -85,13 +88,13 @@ export const SidebarProjectCollectionHeader = memo(function SidebarProjectCollec
             contextMenuSourceOf(event),
           );
         }}
-        className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="flex h-8 w-full cursor-pointer [&[draggable=true]]:cursor-grab items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <ProjectCollectionIcon
           icon={collection.icon}
           color={collection.color}
           open={!collapsed}
-          className="size-4"
+          className="pointer-events-none size-4"
           defaultColorClassName="text-sidebar-foreground/70"
         />
         <span className="min-w-0 flex-1 truncate text-sm font-semibold text-sidebar-foreground">

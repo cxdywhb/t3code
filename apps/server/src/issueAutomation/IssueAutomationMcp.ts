@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalFetchInEffect:off
+// oxlint-disable effecttsgo/global-fetch -- The MCP transport passes a fetch implementation that rejects redirects.
 import * as NodeDns from "node:dns";
 import * as NodeModule from "node:module";
 import * as NodeNet from "node:net";

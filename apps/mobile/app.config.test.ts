@@ -6,7 +6,7 @@ import assetLinks from "../web/public/.well-known/assetlinks.json";
 
 // Keep config parsing independent of local env files and build credentials.
 vi.mock("../../scripts/lib/public-config.ts", () => ({
-  loadRepoEnv: () => ({ APP_VARIANT: process.env.APP_VARIANT }),
+  loadRepoEnv: () => ({ ...process.env }),
 }));
 
 afterEach(() => {
@@ -26,12 +26,36 @@ it.each(["prod"])("rejects APP_VARIANT=%j before selecting production IDs", asyn
 });
 
 it.each([
+  ["production", "com.cxdywhb.xcode", "X Code"],
+  ["preview", "com.cxdywhb.xcode.preview", "X Code Preview"],
+])("gives the %s APK a distinct install identity and build number", async (variant, id, name) => {
+  vi.stubEnv("XCODE_ANDROID_VERSION_CODE", "1001101");
+  vi.stubEnv("T3CODE_MOBILE_VERSION", "3.1.37");
+  const config = await loadConfig(variant);
+  expect(config.name).toBe(name);
+  expect(config.version).toBe("3.1.37");
+  expect(config.android).toMatchObject({
+    package: id,
+    versionCode: 1001101,
+    icon: "../../assets/code/icon-1024.png",
+    adaptiveIcon: {
+      foregroundImage: "./assets/xcode-android-foreground.png",
+      monochromeImage: "./assets/xcode-android-mark.png",
+    },
+  });
+  expect(config.extra?.xcodeAndroid).toBe(true);
+});
+
+it.each([
   [undefined, "com.t3tools.t3code"],
   ["production", "com.t3tools.t3code"],
 ])("keeps the iOS and Android identifiers for APP_VARIANT=%j", async (value, identifier) => {
   const config = await loadConfig(value);
   expect(config.ios?.bundleIdentifier).toBe(identifier);
   expect(config.android?.package).toBe(identifier);
+  expect(config.android?.adaptiveIcon?.foregroundImage).toBe(
+    "./assets/android-icon-foreground.png",
+  );
   // Copied thread links open this app only while app.t3.codes lists it.
   const host = new URL(DEFAULT_HOSTED_APP_URL).host;
   expect(config.ios?.associatedDomains).toContain(`applinks:${host}`);

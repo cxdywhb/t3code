@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Node's incremental digests hash installers without buffering them.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Node's incremental digests hash installers without buffering them.
 import * as NodeCrypto from "node:crypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";

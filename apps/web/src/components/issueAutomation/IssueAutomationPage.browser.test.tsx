@@ -761,9 +761,7 @@ it("opens the saved repair commit in the associated thread without approving it"
   await page.getByRole("button", { name: `View commit ${sha}` }).click();
   const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
   expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, ref)).toBe("diff");
-  expect(
-    selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, ref),
-  ).toMatchObject({
+  expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), ref)).toMatchObject({
     kind: "commit",
     sha,
   });

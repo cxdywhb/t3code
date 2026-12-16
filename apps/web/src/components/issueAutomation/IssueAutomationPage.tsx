@@ -22,7 +22,7 @@ import type {
 } from "@t3tools/contracts";
 import { issueAutomationWorkbenchTitleZh } from "@t3tools/shared/issueAutomationTitle";
 import { useNavigate } from "@tanstack/react-router";
-import { T, part, plural, useGT, useLocale } from "gt-react";
+import { T, part, plural, useGT, useLocale, useMessages } from "gt-react";
 import {
   ActivityIcon,
   BarChart3Icon,
@@ -211,6 +211,7 @@ function TaskDurationBadge({
 
 export function IssueAutomationPage() {
   const gt = useGT();
+  const m = useMessages();
   const locale = useLocale();
   const pageTitle =
     locale === "zh" ? issueAutomationWorkbenchTitleZh : gt`ZenTao Issue Auto-Analysis`;
@@ -881,7 +882,7 @@ export function IssueAutomationPage() {
       toastManager.add({
         type: "error",
         title: gt`Could not scan issues`,
-        description: formatEnvironmentQueryError(result.cause),
+        description: formatEnvironmentQueryError(result.cause, m),
       });
       return;
     }

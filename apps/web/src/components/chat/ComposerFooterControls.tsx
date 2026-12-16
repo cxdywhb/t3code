@@ -143,7 +143,9 @@ export function ComposerPermissionsSection(props: {
                 '[role="menuitemradio"]:not([data-disabled])',
               ),
             );
-            const index = items.findIndex((item) => item === document.activeElement);
+            const index = items.findIndex(
+              (item) => item === event.currentTarget.ownerDocument.activeElement,
+            );
             const rtl = getComputedStyle(event.currentTarget).direction === "rtl";
             const next = items[index + ((event.key === "ArrowRight") !== rtl ? 1 : -1)];
             if (index < 0 || !next) return;
@@ -220,6 +222,7 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
   followUpBehavior: "queue" | "steer";
   canSteer: boolean;
   alternateShortcutLabel: string | null;
+  stopShortcutLabel?: string | null;
   voiceInputActive?: boolean;
   isSendBusy: boolean;
   isSendHeld?: boolean;
@@ -250,6 +253,7 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
         followUpBehavior={props.followUpBehavior}
         canSteer={props.canSteer}
         alternateShortcutLabel={props.alternateShortcutLabel}
+        stopShortcutLabel={props.stopShortcutLabel ?? null}
         voiceInputActive={props.voiceInputActive ?? false}
         isSendBusy={props.isSendBusy}
         isSendHeld={props.isSendHeld ?? false}

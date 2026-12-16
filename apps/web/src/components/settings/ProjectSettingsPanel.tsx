@@ -1,6 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useComposerMenuState } from "../chat/useComposerMenuState";
-import { m as resolveMessage } from "../../i18n/messages";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
@@ -12,13 +11,17 @@ import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
 import { T, useGT, useMessages, plural, part } from "gt-react";
 
 import {
-  assignProjectToCollection,
+  assignProjectToCollectionState,
   findCollectionForProject,
   normalizeProjectCollections,
 } from "@t3tools/client-runtime/state/project-collections";
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
+import { mutateProjectCollections } from "../../state/projectCollectionsSync";
 import { ProjectCollectionDialog } from "../sidebar/ProjectCollectionDialog";
-import { derivePhysicalProjectKey } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  derivePhysicalProjectKey,
+  SCRATCH_PROJECT_TITLE,
+} from "@t3tools/client-runtime/state/project-grouping";
 import {
   PROJECT_GROUPING_MODE_LABELS,
   withProjectGroupingOverride,
@@ -52,7 +55,6 @@ import {
   defaultProjectIcon,
   hasDefaultProjectIcon,
   projectGroupTitleNeedsUpdate,
-  SCRATCH_PROJECT_TITLE,
   scopeProjectSettingsGroup,
 } from "./ProjectSettingsPanel.logic";
 import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
@@ -98,14 +100,9 @@ function ProjectCollectionAssignmentRow({ projectKey }: { readonly projectKey: s
                 onValueChange={(value) => {
                   if (typeof value !== "string") return;
                   const targetId = value === NO_COLLECTION_VALUE ? null : value;
-                  void persistClientSettingsUpdate((current) => ({
-                    ...current,
-                    sidebarProjectCollections: assignProjectToCollection(
-                      current.sidebarProjectCollections,
-                      projectKey,
-                      targetId,
-                    ),
-                  }));
+                  void mutateProjectCollections((current, now) =>
+                    assignProjectToCollectionState(current, projectKey, targetId, now),
+                  );
                 }}
               >
                 <SelectTrigger size="sm" aria-label={gt`Project collection`}>
@@ -177,7 +174,7 @@ function CheckoutGroupingSelect({ member }: { member: SidebarProjectGroupMember 
               title: gt`Could not save grouping rule`,
               description:
                 error instanceof Error
-                  ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+                  ? (thrownErrorMessage(error, m) ?? error.message)
                   : gt`An error occurred.`,
             }),
           );
@@ -571,6 +568,7 @@ function ProjectDetail({
                 key={`${group.projectKey}:${group.displayName}`}
                 size="sm"
                 className="w-full sm:w-64"
+                dir="auto"
                 aria-label={gt`Project name`}
                 disabled={!canEditGroup}
                 defaultValue={group.displayName}

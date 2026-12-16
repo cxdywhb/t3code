@@ -112,6 +112,31 @@ function resolveAppVariant(value: string | undefined): AppVariant {
 }
 
 const variant = VARIANT_CONFIG[APP_VARIANT];
+const xcodeVersionCode = repoEnv.XCODE_ANDROID_VERSION_CODE;
+const xcodeAndroid = xcodeVersionCode !== undefined;
+if (
+  xcodeAndroid &&
+  (!/^[1-9]\d*$/.test(xcodeVersionCode) ||
+    Number(xcodeVersionCode) > 2_100_000_000 ||
+    APP_VARIANT === "development")
+) {
+  throw new Error("Invalid X Code Android version code or build variant.");
+}
+const xcodeVariant =
+  APP_VARIANT === "preview"
+    ? { appName: "X Code Preview", androidPackage: "com.cxdywhb.xcode.preview" }
+    : { appName: "X Code", androidPackage: "com.cxdywhb.xcode" };
+const androidAssets = xcodeAndroid
+  ? {
+      appIcon: fromRepoRoot("assets/code/icon-1024.png"),
+      androidAdaptiveForeground: "./assets/xcode-android-foreground.png",
+      androidAdaptiveBackgroundColor: "#141416",
+      androidAdaptiveBackgroundImage: undefined,
+      androidMonochromeIcon: "./assets/xcode-android-mark.png",
+      androidNotificationIcon: "./assets/xcode-android-mark.png",
+      androidNotificationColor: "#FFFFFF",
+    }
+  : variant.assets;
 // Copied thread links open the app. app.t3.codes/.well-known lists every variant's identifiers.
 const HOSTED_APP_HOST = "app.t3.codes";
 const iosBundleIdentifier = isIosPersonalTeamBuild
@@ -234,11 +259,11 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
 // Match iOS PostScript names on Android so RN and the native composer share fonts before runtime loading.
 
 const config: ExpoConfig = {
-  name: variant.appName,
+  name: xcodeAndroid ? xcodeVariant.appName : variant.appName,
   slug: "t3-code",
   platforms: ["ios", "android"],
   scheme: variant.scheme,
-  version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.5.0",
+  version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.6.1",
   runtimeVersion: {
     // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
     policy: runtimeVersionPolicy,
@@ -299,18 +324,19 @@ const config: ExpoConfig = {
     },
   },
   android: {
-    icon: variant.assets.appIcon,
-    package: variant.androidPackage,
+    icon: androidAssets.appIcon,
+    package: xcodeAndroid ? xcodeVariant.androidPackage : variant.androidPackage,
+    ...(xcodeAndroid ? { versionCode: Number(xcodeVersionCode) } : {}),
     ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
       : {}),
     adaptiveIcon: {
-      backgroundColor: variant.assets.androidAdaptiveBackgroundColor,
-      ...(variant.assets.androidAdaptiveBackgroundImage
-        ? { backgroundImage: variant.assets.androidAdaptiveBackgroundImage }
+      backgroundColor: androidAssets.androidAdaptiveBackgroundColor,
+      ...(androidAssets.androidAdaptiveBackgroundImage
+        ? { backgroundImage: androidAssets.androidAdaptiveBackgroundImage }
         : {}),
-      foregroundImage: variant.assets.androidAdaptiveForeground,
-      monochromeImage: variant.assets.androidMonochromeIcon,
+      foregroundImage: androidAssets.androidAdaptiveForeground,
+      monochromeImage: androidAssets.androidMonochromeIcon,
     },
     // JS back dispatch needs RN's Android 16 shim and withAndroidPredictiveBackCompat on Android 13-15.
     predictiveBackGestureEnabled: true,
@@ -381,8 +407,8 @@ const config: ExpoConfig = {
     [
       "expo-notifications",
       {
-        icon: variant.assets.androidNotificationIcon,
-        color: variant.assets.androidNotificationColor,
+        icon: androidAssets.androidNotificationIcon,
+        color: androidAssets.androidNotificationColor,
         mode: APP_VARIANT === "development" ? "development" : "production",
       },
     ],
@@ -437,6 +463,17 @@ const config: ExpoConfig = {
         dark: {
           backgroundColor: "#0a0a0a",
         },
+        // The welcome animation starts from this exact frame (WelcomeIntro). The legacy
+        // full-screen mode is the only way to fit it to the screen width.
+        ios: {
+          image: "./assets/splash/welcome-light.png",
+          resizeMode: "contain",
+          enableFullScreenImage_legacy: true,
+          dark: {
+            image: "./assets/splash/welcome-dark.png",
+            backgroundColor: "#000000",
+          },
+        },
       },
     ],
     [
@@ -479,6 +516,7 @@ const config: ExpoConfig = {
   ],
   extra: {
     appVariant: APP_VARIANT,
+    ...(xcodeAndroid ? { xcodeAndroid } : {}),
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
     relay: {
       url: repoEnv.T3CODE_RELAY_URL ?? null,

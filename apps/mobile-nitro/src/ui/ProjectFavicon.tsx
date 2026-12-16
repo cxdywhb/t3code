@@ -27,7 +27,10 @@ const SVG_PIXEL_SIZE = 144;
 type ProjectIcon = NonNullable<EnvironmentProject["projectIcon"]>;
 
 // apps/mobile's resolveProjectIconSymbol: the lucide icons it draws as a symbol, not a monogram.
-const SYMBOL_BY_LUCIDE_NAME = new Map([["message-square-dashed", "text.bubble"]]);
+const SYMBOL_BY_LUCIDE_NAME = new Map([
+  ["folder", "folder"],
+  ["message-square-dashed", "text.bubble"],
+]);
 
 class FaviconLoadError extends Schema.TaggedError<FaviconLoadError>()("FaviconLoadError", {
   cause: Schema.Defect(),
@@ -189,7 +192,7 @@ export type ProjectFaviconSource = Pick<
  * favicon loads or when none of them has one.
  */
 function ProjectFaviconView(props: {
-  readonly environmentId: EnvironmentId;
+  readonly environmentId?: EnvironmentId;
   readonly projectTitle: string;
   readonly workspaceRoot?: string | null;
   readonly faviconPath?: string | null;
@@ -202,7 +205,7 @@ function ProjectFaviconView(props: {
   const scheme = useTheme().appearance;
   const icon = props.projectIcon ?? null;
   const store =
-    icon !== null || !props.workspaceRoot
+    icon !== null || !props.workspaceRoot || props.environmentId === undefined
       ? NO_FAVICON_STORE
       : faviconStoreFor({
           environmentId: props.environmentId,

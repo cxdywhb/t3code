@@ -4,6 +4,7 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 
 const { setMobileVersion } = require("./set-mobile-version.cjs");
+const { androidVersion } = require("./xcode-android-version.cjs");
 const { RELEASE_PACKAGE_FILES, setReleaseVersion } = require("./set-release-version.cjs");
 
 const read = (path) => readFileSync(join(__dirname, "..", path), "utf8");
@@ -259,6 +260,21 @@ for (const [permission, consumed] of [
     });
   });
 }
+
+test("Android builds stay ahead of upstream and increase on retries and new runs", () => {
+  const assets = ["t3code-android-beta-2.5.0-859.apk", "t3code-android-internal-3.0.0-902.apk"];
+  const first = androidVersion(assets, "0.1.37", 11, 1);
+  assert.equal(first.versionName, "4.1.37");
+  assert.equal(first.upstreamCode, 902);
+  assert.ok(first.versionCode > first.upstreamCode);
+  const retry = androidVersion(assets, "0.1.37", 11, 2);
+  assert.ok(retry.versionCode > first.versionCode);
+  assert.ok(androidVersion(assets, "0.1.38", 12, 1).versionCode > retry.versionCode);
+  assert.throws(() => androidVersion([], "0.1.37", 11, 1));
+  assert.throws(() => androidVersion(["t3code-android-new.apk"], "0.1.37", 11, 1));
+  assert.throws(() => androidVersion(assets, "0.1.37", 11, 100));
+  assert.throws(() => androidVersion(assets, "0.1.37", 21_000_000, 1));
+});
 
 test("a version override rewrites only the app version", () => {
   const config = read("../apps/mobile/app.config.ts");

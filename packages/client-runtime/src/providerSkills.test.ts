@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createProviderWorkspaceSnapshotRefreshAtomFamily,
+  dedupeSlashMenuItems,
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
   isProviderWorkspaceSnapshotScanning,
@@ -74,6 +75,30 @@ describe("getProviderSlashCommandsForSlashMenu", () => {
         (command) => command.name,
       ),
     ).toEqual(["compact"]);
+  });
+
+  it("prefers a matching native Antigravity command and keeps the skill as a fallback", () => {
+    const driver = ProviderDriverKind.make("antigravity");
+    const skill = { name: "review", path: "/review/SKILL.md", enabled: true };
+    const command = { name: "Review" };
+    const skillItem = { type: "skill", skill };
+    const commandItem = { type: "provider-slash-command", command };
+
+    expect(
+      getProviderSlashCommandsForSlashMenu(
+        { ...provider, slashCommands: [command], skills: [skill], driver },
+        null,
+      ),
+    ).toEqual([command]);
+    expect(dedupeSlashMenuItems([skillItem, commandItem])).toEqual([commandItem]);
+    expect(dedupeSlashMenuItems([skillItem])).toEqual([skillItem]);
+    expect(
+      getProviderSlashCommandsForSlashMenu(
+        { ...provider, slashCommands: [command], skills: [skill], driver },
+        null,
+        false,
+      ),
+    ).toEqual([]);
   });
 });
 

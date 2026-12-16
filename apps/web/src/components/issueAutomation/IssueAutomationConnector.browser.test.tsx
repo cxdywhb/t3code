@@ -84,7 +84,13 @@ it.each([false, true])(
       // AppRoot mounts the actual routes.
       router: false,
     });
-    using openBrowser = vi.spyOn(window, "open").mockReturnValue(null);
+    const signInTab = { document: document.implementation.createHTMLDocument() } as Window;
+    const followLink = vi.fn();
+    signInTab.document.addEventListener("click", (event) => {
+      event.preventDefault();
+      followLink(event.target);
+    });
+    using openBrowser = vi.spyOn(window, "open").mockReturnValue(signInTab);
     await page.getByRole("button", { name: "Authorize MCP", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Edit platform connection" });
     const endpoint = page.getByRole("textbox", { name: "MCP service URL" });
@@ -111,10 +117,10 @@ it.each([false, true])(
       callbackBaseUrl: window.location.origin,
     });
     await dialog.getByRole("button", { name: "Open sign-in page" }).click();
-    expect(openBrowser).toHaveBeenCalledExactlyOnceWith(
-      authorizationUrl,
-      "_blank",
-      "noopener,noreferrer",
+    expect(openBrowser).toHaveBeenCalledExactlyOnceWith("", "_blank");
+    expect(signInTab.opener).toBeNull();
+    expect(followLink).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ href: authorizationUrl, rel: "noreferrer" }),
     );
     await expect
       .element(dialog.getByRole("textbox", { name: "Address of the page your browser opened" }))
