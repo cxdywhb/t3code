@@ -52,6 +52,7 @@ import {
 
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubRest from "./GitHubRest.ts";
+import * as GitHubPullRequestScreenshots from "./gitHubPullRequestScreenshots.ts";
 import * as GitHubPullRequestEvents from "./gitHubPullRequestEvents.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
@@ -342,6 +343,7 @@ class GitHubMergeMethodUnavailableError extends Schema.TaggedError<GitHubMergeMe
 }
 
 export type GitHubPullRequestApiError =
+  | GitHubPullRequestScreenshots.GitHubScreenshotError
   | GitHubBranchDeletionRefusedError
   | GitHubMergeMethodUnavailableError
   | GitHubStackActionError
@@ -925,6 +927,7 @@ export class GitHubPullRequestApi extends Context.Service<
 
     readonly updatePullRequest: (input: {
       readonly maintainerCanModify?: boolean | undefined;
+      readonly screenshots?: readonly string[] | undefined;
       readonly cwd: string;
       readonly repository: string;
       readonly host: string;
@@ -1177,6 +1180,7 @@ interface RestReadInput<A> {
 /** @public */
 export const make = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
+  const attachScreenshots = yield* GitHubPullRequestScreenshots.make;
   const appAccess = yield* GitHubAppAccess.GitHubAppAccess;
   const policy = yield* GitHubRequestPolicy.GitHubRequestPolicy;
   const httpClient = yield* HttpClient.HttpClient;
@@ -3700,22 +3704,27 @@ export const make = Effect.gen(function* () {
       );
     }),
 
-    updatePullRequest: Effect.fn("GitHubPullRequestApi.updatePullRequest")(function (input) {
-      return pullRequestNodeId({ ...input, operation: "updatePullRequest" }).pipe(
-        Effect.flatMap((pullRequestId) =>
-          client
-            .UpdatePullRequest({
-              pullRequestId,
-              ...(input.maintainerCanModify === undefined
-                ? {}
-                : { maintainerCanModify: input.maintainerCanModify }),
-              ...(input.title === undefined ? {} : { title: input.title }),
-              ...(input.body === undefined ? {} : { body: input.body }),
-            })
-            .pipe(graphql({ ...input, operation: "updatePullRequest" })),
-        ),
-        Effect.asVoid,
-      );
+    updatePullRequest: Effect.fn("GitHubPullRequestApi.updatePullRequest")(function* (input) {
+      const target = { ...input, operation: "updatePullRequest" };
+      const pullRequestId = yield* pullRequestNodeId(target);
+      const body = input.screenshots
+        ? yield* attachScreenshots({
+            ...parseRepositorySelector(input.repository),
+            host: input.host,
+            screenshots: input.screenshots,
+            ...(input.body === undefined ? { number: input.number } : { body: input.body }),
+          })
+        : input.body;
+      yield* client
+        .UpdatePullRequest({
+          pullRequestId,
+          ...(input.maintainerCanModify === undefined
+            ? {}
+            : { maintainerCanModify: input.maintainerCanModify }),
+          ...(input.title === undefined ? {} : { title: input.title }),
+          ...(body === undefined ? {} : { body }),
+        })
+        .pipe(graphql(target));
     }),
 
     updateComment: Effect.fn("GitHubPullRequestApi.updateComment")(function (input) {

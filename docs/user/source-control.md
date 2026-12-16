@@ -43,6 +43,7 @@ A turn's diff shows only that turn's own edits, commits, and conflict fixes—ex
 ## Create, review, and merge pull requests
 
 - **Create**: Commit, push, and open PRs from a thread's Git actions. Configure AI-generated commit/PR writing style in **Settings → Source control & issues → Commits & pull requests** (**Repository conventions** or **Custom instructions**).
+- **Screenshots**: In a **Full access** thread, ask the agent to include screenshots in a new GitHub.com PR or append them to an existing one. The files must be on the machine running the agent, and the signed-in account needs push access to the base repository. Each request can include up to eight PNG, JPEG, GIF, or WebP files (10 MiB per file, 20 MiB total).
 - **Review**: Open **Pull requests** to inspect diffs, comments, checks, commits, and request reviewers. Draft line comments stay local until submitted. If new commits are pushed while you review, click **Load new commits** before merging or submitting.
 - **Saved views**: Save and update filter/sort setups under **Views → Save current view** (stored per device).
 - **Mark files viewed**: Check off files in the **Code** tab to collapse them (reopens as **Changed** on new pushes). Syncs natively with GitHub; stored on your T3 Code server for other hosts.

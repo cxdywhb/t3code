@@ -562,14 +562,21 @@ describe("GitHubSourceControlProvider.getChangeRequest", () => {
 describe("GitHubSourceControlProvider writes", () => {
   it.effect("creates a cross-repository pull request with an owner:branch head", () => {
     const requests: Array<GitHubRest.GitHubRestInput> = [];
+    const url = "https://github.com/user-attachments/assets/abc-123";
     const { layer } = harness({
       remotes: remotesOutput(
         ["origin", "git@github.com:me/web.git"],
         ["upstream", "git@github.com:acme/web.git"],
       ),
       api: {
+        uploadScreenshot: ({ repositoryId }) => {
+          assert.strictEqual(repositoryId, 41);
+          return Effect.succeed(restResponse({ url }, 201));
+        },
         rest: (input) =>
           Effect.sync(() => {
+            if (input.path === "repos/acme/web")
+              return restResponse({ id: 41, permissions: { push: true } });
             requests.push(input);
             return restResponse({ number: 1 }, 201);
           }),
@@ -597,6 +604,9 @@ describe("GitHubSourceControlProvider writes", () => {
         body: "Body",
         maintainer_can_modify: true,
       });
+      const screenshot = yield* fs.makeTempFileScoped({ suffix: ".jpg" });
+      yield* fs.writeFile(screenshot, new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+      yield* fs.writeFileString(bodyFile, "![Preview](screenshot:1)");
       yield* gh.createChangeRequest({
         cwd: "/repo",
         baseRefName: "main",
@@ -604,8 +614,10 @@ describe("GitHubSourceControlProvider writes", () => {
         title: "Title",
         bodyFile,
         draft: true,
+        screenshots: [screenshot],
       });
       assert.strictEqual((requests[1]!.body as { draft?: unknown }).draft, true);
+      assert.strictEqual((requests[1]!.body as { body: string }).body, `![Preview](${url})`);
     }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)));
   });
 

@@ -446,6 +446,30 @@ const make = Effect.gen(function* () {
   const maxRuntimeMode = (yield* ServerSettings.ServerSettingsService).managedPolicy?.limits
     ?.maxRuntimeMode;
 
+  const hasFullAccess = (thread: OrchestrationV2ThreadShell) =>
+    TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) === "permitted";
+
+  // 由服务器读取本地文件，受监督的调用方不能借 PR 写权限绕过文件读取审批。
+  const checkScreenshots = Effect.fn("PullRequestsToolkit.checkScreenshots")(function* (
+    thread: OrchestrationV2ThreadShell,
+    screenshots: readonly string[] | undefined,
+  ) {
+    if (!screenshots) return;
+    if (!hasFullAccess(thread)) {
+      return yield* new PullRequestForgeError({
+        detail: "Uploading local screenshots requires a Full access thread.",
+      });
+    }
+    if (
+      screenshots.some((file) => !path.isAbsolute(file)) ||
+      new Set(screenshots).size !== screenshots.length
+    ) {
+      return yield* new PullRequestForgeError({
+        detail: "Pass distinct absolute screenshot paths on the target machine.",
+      });
+    }
+  });
+
   const commandId = (tag: string, threadId: ThreadId) =>
     random.uuidV4().pipe(
       Effect.orDie,
@@ -1303,6 +1327,7 @@ const make = Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestForgeError, undefined).pipe(
           Effect.mapError(projectUnreadable),
         );
+        yield* checkScreenshots(thread, input.screenshots);
         const project = yield* projectOf(thread, PullRequestForgeError).pipe(
           Effect.mapError(projectUnreadable),
         );
@@ -1322,6 +1347,7 @@ const make = Effect.gen(function* () {
               projectId: project.id,
               title: input.title,
               body: input.body,
+              screenshots: input.screenshots,
               baseBranch: input.base,
               draft: input.draft,
               private: input.private,
@@ -1339,9 +1365,7 @@ const make = Effect.gen(function* () {
             );
         // The repository's push hooks are its owner's code. Below Full access the agent's own
         // commands wait for a person, so these do too: by the rule a worktree's commands follow.
-        const fullAccess =
-          TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
-          "permitted";
+        const fullAccess = hasFullAccess(thread);
         let hooksSkipped = false;
         const createOnceApproved = Effect.gen(function* () {
           // A client asked by the last call's answer is back with the reply. It is read before
@@ -1403,6 +1427,11 @@ const make = Effect.gen(function* () {
         const target = yield* resolveTarget({ url: created.url }, project);
         yield* linkToThread(thread, target);
         const notes = [
+          ...(input.screenshots && created.status === "opened_existing"
+            ? [
+                "PR already open. No screenshots uploaded. Use pull_request_update with screenshots to append them.",
+              ]
+            : []),
           ...(hooksSkipped ? [PUSH_HOOKS_SKIPPED] : []),
           ...(created.labelsAdded === false ? [LABELS_NOT_ADDED] : []),
           ...(created.notDrafted === undefined
@@ -1427,6 +1456,7 @@ const make = Effect.gen(function* () {
         if (
           input.title === undefined &&
           input.body === undefined &&
+          input.screenshots === undefined &&
           input.ready === undefined &&
           input.state === undefined &&
           input.addLabels === undefined &&
@@ -1434,14 +1464,21 @@ const make = Effect.gen(function* () {
           input.requestReviewers === undefined
         ) {
           return yield* new PullRequestNothingToDoError({
-            detail: "Pass title, body, ready, state, addLabels, removeLabels, or requestReviewers.",
+            detail:
+              "Pass title, body, screenshots, ready, state, addLabels, removeLabels, or requestReviewers.",
           });
         }
-        const { target, ref } = yield* locate(input);
-        if (input.title !== undefined || input.body !== undefined) {
+        const { thread, target, ref } = yield* locate(input);
+        yield* checkScreenshots(thread, input.screenshots);
+        if (
+          input.title !== undefined ||
+          input.body !== undefined ||
+          input.screenshots !== undefined
+        ) {
           yield* pullRequests
             .update({
               ...ref,
+              ...(input.screenshots === undefined ? {} : { screenshots: input.screenshots }),
               ...(input.title === undefined ? {} : { title: input.title }),
               ...(input.body === undefined ? {} : { body: input.body }),
             })

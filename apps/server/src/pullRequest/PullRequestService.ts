@@ -309,7 +309,9 @@ export class PullRequestService extends Context.Service<
     readonly rerunChecks: (
       input: PullRequestRef & { readonly check?: string },
     ) => Effect.Effect<ReadonlyArray<ProviderCheckRerun>, PullRequestError>;
-    readonly update: (input: PullRequestUpdateInput) => Effect.Effect<void, PullRequestError>;
+    readonly update: (
+      input: PullRequestUpdateInput & { readonly screenshots?: readonly string[] },
+    ) => Effect.Effect<void, PullRequestError>;
     readonly comment: (input: PullRequestCommentInput) => Effect.Effect<void, PullRequestError>;
     readonly updateComment: (
       input: PullRequestCommentUpdateInput,
@@ -3058,6 +3060,14 @@ const make = Effect.gen(function* () {
     requireProject(input).pipe(
       Effect.flatMap((project): Effect.Effect<void, PullRequestError> => {
         const rewrite = project.api.updateChangeRequest;
+        if (input.screenshots && project.api.kind !== "github") {
+          return Effect.fail(
+            new PullRequestOperationError({
+              operation: "update",
+              detail: "Screenshot uploads are only available on GitHub.com.",
+            }),
+          );
+        }
         if (project.api.capabilities.edit?.changeRequest !== true || rewrite === undefined) {
           return Effect.fail(
             new PullRequestOperationError({
@@ -3080,6 +3090,7 @@ const make = Effect.gen(function* () {
         if (
           input.title === undefined &&
           input.body === undefined &&
+          input.screenshots === undefined &&
           input.maintainerCanModify === undefined
         ) {
           return Effect.fail(
@@ -3099,6 +3110,7 @@ const make = Effect.gen(function* () {
             : { maintainerCanModify: input.maintainerCanModify }),
           ...(input.title === undefined ? {} : { title: input.title }),
           ...(input.body === undefined ? {} : { body: input.body }),
+          ...(input.screenshots ? { screenshots: input.screenshots } : {}),
         }).pipe(Effect.mapError(toPullRequestError("update")));
       }),
     );

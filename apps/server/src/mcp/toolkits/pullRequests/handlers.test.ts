@@ -1273,6 +1273,27 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       }),
     );
 
+    it.effect("does not read local screenshots on behalf of a supervised PR writer", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          thread: { ...branchThread, runtimeMode: "auto-accept-edits" },
+        });
+        const screenshots = ["/tmp/screen.png"];
+        const create = yield* harness
+          .call("pull_request_create", {
+            title: "Changes",
+            body: "Preview",
+            screenshots,
+          })
+          .pipe(Effect.flip);
+        const update = yield* harness
+          .call("pull_request_update", { screenshots })
+          .pipe(Effect.flip);
+        expect(create.message).toContain("Full access");
+        expect(update.message).toContain("Full access");
+      }),
+    );
+
     it.effect("opens a PR from the thread's worktree and links it even if dismissed", () =>
       Effect.gen(function* () {
         const opened: Array<{

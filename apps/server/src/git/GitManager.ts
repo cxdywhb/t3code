@@ -297,6 +297,7 @@ export class GitManager extends Context.Service<
       readonly projectId: ProjectId;
       readonly title: string;
       readonly body: string;
+      readonly screenshots?: readonly string[] | undefined;
       readonly baseBranch?: string | undefined;
       readonly draft?: boolean | undefined;
       /**
@@ -3180,7 +3181,14 @@ export const make = Effect.gen(function* () {
       readonly baseBranch: string;
       readonly baseRef: string;
       readonly headBranch: string;
-    }) => Effect.Effect<{ readonly title: string; readonly body: string }, E>,
+    }) => Effect.Effect<
+      {
+        readonly title: string;
+        readonly body: string;
+        readonly screenshots?: readonly string[] | undefined;
+      },
+      E
+    >,
     expectedBranch?: string,
   ) {
     const provider = yield* sourceControlProvider(cwd);
@@ -3288,6 +3296,7 @@ export const make = Effect.gen(function* () {
           : {}),
         title: generated.title,
         bodyFile,
+        ...(generated.screenshots ? { screenshots: generated.screenshots } : {}),
         ...(draft ? { draft: true } : {}),
       })
       .pipe(Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)));
@@ -3602,7 +3611,8 @@ export const make = Effect.gen(function* () {
           : undefined,
         input.baseBranch,
         input.draft === true,
-        () => Effect.succeed({ title: input.title, body: input.body }),
+        () =>
+          Effect.succeed({ title: input.title, body: input.body, screenshots: input.screenshots }),
         input.headBranch,
       );
       if (!status.branch || (push === null && !status.hasUpstream)) return yield* opened;
@@ -3691,6 +3701,13 @@ export const make = Effect.gen(function* () {
       request.headBranch === undefined
         ? request
         : { ...request, cwd: yield* worktreeOfBranch(request.cwd, request.headBranch) };
+    if (input.screenshots && (yield* sourceControlProvider(input.cwd)).kind !== "github") {
+      return yield* new GitManagerError({
+        operation: "createPullRequest",
+        cwd: input.cwd,
+        detail: "Screenshot uploads are only available on GitHub.com.",
+      });
+    }
     const opening =
       input.private === true ? openPrivatePullRequest(input) : pushAndOpenPullRequest(input);
     const opened = yield* input.pushHooks === undefined

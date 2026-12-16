@@ -51,6 +51,12 @@ export class GitHubRest extends Context.Service<
   GitHubRest,
   {
     readonly rest: (input: GitHubRestInput) => Effect.Effect<GitHubRestResponse, GitHubApiError>;
+    readonly uploadScreenshot: (input: {
+      readonly repositoryId: number;
+      readonly name: string;
+      readonly contentType: string;
+      readonly bytes: Uint8Array;
+    }) => Effect.Effect<GitHubRestResponse, GitHubApiError>;
     readonly credential: GitHubRequestPolicy.GitHubRequestPolicy["Service"]["credential"];
     readonly appCredential: GitHubRequestPolicy.GitHubRequestPolicy["Service"]["appCredential"];
   }
@@ -220,6 +226,30 @@ export const make = Effect.gen(function* () {
 
   return GitHubRest.of({
     rest,
+    // 与 GitHub CLI 的 --attach 使用同一上传地址。凭据只发往固定的 GitHub 上传域名。
+    uploadScreenshot: Effect.fn("GitHubRest.uploadScreenshot")(
+      ({ repositoryId, name, contentType, bytes }) =>
+        send({
+          host: "github.com",
+          operation: "uploadScreenshot",
+          request: HttpClientRequest.post(
+            "https://uploads.github.com/user-attachments/assets",
+          ).pipe(
+            HttpClientRequest.setHeader("accept", "application/vnd.github+json"),
+            HttpClientRequest.setUrlParams({
+              repository_id: String(repositoryId),
+              name,
+              content_type: contentType,
+            }),
+            HttpClientRequest.bodyUint8Array(bytes, "application/octet-stream"),
+          ),
+          maxResponseBytes: 64 * 1024,
+          timeout: "60 seconds",
+          allowReserve: true,
+          acceptNotModified: false,
+          discardSuccessBody: false,
+        }),
+    ),
     credential: policy.credential,
     appCredential: policy.appCredential,
   });
