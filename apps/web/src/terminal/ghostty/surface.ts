@@ -1,8 +1,5 @@
 import { resolveEventKeys } from "@t3tools/shared/keybindingMatching";
-import {
-  countThreadSearchOccurrences,
-  findThreadSearchOccurrences,
-} from "@t3tools/shared/threadSearch";
+import { findThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
 import { isMacPlatform, isWindowsPlatform } from "../../lib/utils";
 import { SELECTION_MULTI_CLICK_INTERVAL_MS } from "../../lib/selectionActions";
 import {
@@ -15,6 +12,7 @@ import {
   GhosttyTerminalCore,
   ghosttyColorsEqual,
   type GhosttyCell,
+  type GhosttyRow,
   type GhosttyScrollbar,
   type GhosttySnapshot,
   type GhosttyTheme,
@@ -268,8 +266,8 @@ function isSameTerminalLink(
 
 function terminalColumnAtOffset(row: GhosttySnapshot["rowData"][number], offset: number): number {
   for (let column = 0; column < row.cells.length; column += 1) {
-    const nextOffset = terminalColumnOffset(row, column + 1);
-    if (offset < nextOffset) return column;
+    offset -= terminalCellText(row.cells[column]!).length;
+    if (offset < 0) return column;
   }
   return Math.max(0, row.cells.length - 1);
 }
@@ -550,10 +548,12 @@ export function advanceTerminalSelectionClickSequence(
   };
 }
 
-/** A find match: the `index`th one on screen row `row`, scrollback included. */
+/** 屏幕行号包含回滚历史，行内偏移按 UTF-16 计，定位时再换算成终端列。 */
 export interface TerminalFindMatch {
   readonly row: number;
   readonly index: number;
+  readonly endRow: number;
+  readonly endIndex: number;
 }
 
 export interface GhosttySelectionPosition {
@@ -617,6 +617,9 @@ export class GhosttyTerminalSurface {
   private readonly stopObservingResize: () => void;
   private readonly scrollbarThumb: HTMLDivElement;
   private snapshot: GhosttySnapshot | null = null;
+  private searchBuffer: ReturnType<GhosttyTerminalCore["searchSnapshot"]> = null;
+  private searchResult: { query: string; matches: TerminalFindMatch[] } | null = null;
+  private searchSelection = false;
   private frame = 0;
   private synchronizedRenderTimer: number | null = null;
   private cursorTimer: number | null = null;
@@ -853,6 +856,7 @@ export class GhosttyTerminalSurface {
 
   write(data: string): void {
     if (this.disposed) return;
+    this.invalidateSearch();
     this.core.write(
       data,
       this.synchronizedRenderTimer === null
@@ -869,6 +873,7 @@ export class GhosttyTerminalSurface {
     if (this.disposed) return;
     this.cancelSynchronizedRenderTimer();
     this.lastMouseMotionData = null;
+    this.invalidateSearch();
     this.core.resetAndWrite(data);
     this.synchronizeMouseTrackingState();
     this.cursorOn = true;
@@ -917,6 +922,7 @@ export class GhosttyTerminalSurface {
   private applyFontMetrics(): void {
     this.metrics = measureGhosttyCell(this.context, this.fontSize, this.fontFamily);
     if (this.composing) this.sizeComposition();
+    this.invalidateSearch();
     this.core.resize(this.cols, this.rows, this.metrics.width, this.metrics.height);
     this.inputLeft = -1;
     this.inputTop = -1;
@@ -1029,6 +1035,7 @@ export class GhosttyTerminalSurface {
     if (cols === this.cols && rows === this.rows) return false;
     this.cols = cols;
     this.rows = rows;
+    this.invalidateSearch();
     this.core.resize(cols, rows, this.metrics.width, this.metrics.height);
     this.forceFullRender = true;
     this.scrollbarDirty = true;
@@ -1105,6 +1112,7 @@ export class GhosttyTerminalSurface {
   }
 
   selectAll(): void {
+    this.searchSelection = false;
     this.linkActivationRequestId += 1;
     this.clearPrimedCopy();
     const range = this.core.selectAll();
@@ -1131,6 +1139,7 @@ export class GhosttyTerminalSurface {
   clearSelection({ source = "user" }: { source?: "user" | "output" } = {}): void {
     if (source === "user") this.linkActivationRequestId += 1;
     this.clearPrimedCopy();
+    this.searchSelection = false;
     this.core.clearSelection();
     this.selectionEnd = null;
     this.selectionAnchorScreen = null;
@@ -1143,64 +1152,85 @@ export class GhosttyTerminalSurface {
     this.requestRender();
   }
 
-  /** Matches in the scrollback and screen, top to bottom. A match does not span a soft wrap. */
+  private invalidateSearch(): void {
+    this.searchBuffer = null;
+    this.searchResult = null;
+  }
+
+  endFind(): void {
+    this.invalidateSearch();
+    if (this.searchSelection) this.clearSelection();
+  }
+
   findMatches(query: string): TerminalFindMatch[] {
-    if (query.length === 0) return [];
-    const previous = this.core.selectionRange();
-    const all = this.core.selectAll();
-    const text = all ? this.core.selectionText({ unwrap: false }) : "";
-    if (previous) {
-      this.core.setSelection({ ...previous.start, tag: 2 }, { ...previous.end, tag: 2 });
-    } else {
-      this.core.clearSelection();
+    if (!query) {
+      this.endFind();
+      return [];
     }
-    if (!all) return [];
+    // 日志写入和窗口重排只让缓存失效，用户再次查找时才重新读取回滚历史。
+    if (this.searchResult?.query === query) return this.searchResult.matches;
+    const buffer = (this.searchBuffer ??= this.core.searchSnapshot());
+    if (!buffer) return [];
     const matches: TerminalFindMatch[] = [];
-    text.split(/\r?\n/).forEach((line, offset) => {
-      // Ghostty's select-all starts after the first row's leading blanks; reveal reads the whole row.
-      const row = offset === 0 ? " ".repeat(all.start.x) + line : line;
-      const count = countThreadSearchOccurrences(row, query);
-      for (let index = 0; index < count; index += 1) {
-        matches.push({ row: all.start.y + offset, index });
+    let lineStart = 0;
+    let row = 0;
+    for (const line of buffer.text.split("\n")) {
+      const lengths: number[] = [];
+      const offsets = findThreadSearchOccurrences(line, query, lengths);
+      for (let i = 0; i < offsets.length; i++) {
+        const start = lineStart + offsets[i]!;
+        const end = start + lengths[i]! - 1;
+        while (row + 1 < buffer.offsets.length && buffer.offsets[row + 1]! <= start) row++;
+        const first = row;
+        while (row + 1 < buffer.offsets.length && buffer.offsets[row + 1]! <= end) row++;
+        matches.push({
+          row: buffer.firstRow + first,
+          index: start - buffer.offsets[first]!,
+          endRow: buffer.firstRow + row,
+          endIndex: end - buffer.offsets[row]!,
+        });
       }
-    });
+      lineStart += line.length + 1;
+    }
+    this.searchResult = { query, matches };
     return matches;
   }
 
-  /** Scrolls a match into view and selects it, which paints it in the selection color. */
-  revealMatch(match: TerminalFindMatch, query: string): void {
+  revealMatch(match: TerminalFindMatch): boolean {
     const state = this.readScrollbarState();
-    if (state !== null && (match.row < state.offset || match.row >= state.offset + state.len)) {
-      this.scrollViewport(match.row - state.offset - Math.floor(state.len / 2));
+    const height = match.endRow - match.row + 1;
+    let end: number | undefined;
+    const endColumn = (row: GhosttyRow) => {
+      const last = terminalColumnAtOffset(row, match.endIndex);
+      return row.cells[last + 1]?.wide === GHOSTTY_CELL_WIDE.spacerTail ? last + 1 : last;
+    };
+    if (state) {
+      // 当匹配跨越整屏时，先在末行读取实际字符宽度，再在同一帧定位到开头。
+      if (height > state.len) {
+        this.scrollViewport(match.endRow - state.len + 1 - state.offset);
+        end = endColumn(this.core.snapshot().rowData.at(-1)!);
+      }
+      const margin = Math.max(0, Math.floor((state.len - height) / 2));
+      this.scrollViewport(match.row - margin - (this.scrollbarState?.offset ?? state.offset));
     }
     const point = this.core.screenPointToViewport(0, match.row);
-    if (point === null) return;
-    // Columns come from the cells, as wide characters take two columns for one character.
-    // Read them directly: a render can defer during synchronized output and leave the snapshot stale.
-    // The full render requested below repaints every row this read marked clean.
+    if (!point) return false;
+    // 同步输出期间渲染可能延迟，需要读取当前网格才能定位宽字符和组合字符。
     this.snapshot = this.core.snapshot();
-    const row = this.snapshot.rowData[point.y];
-    if (!row) return;
-    const lengths: number[] = [];
-    const offsets = findThreadSearchOccurrences(terminalRowText(row, false), query, lengths);
-    const index = Math.min(match.index, offsets.length - 1);
-    if (index < 0) return;
-    const start = terminalColumnAtOffset(row, offsets[index]!);
-    const lastColumn = terminalColumnAtOffset(row, offsets[index]! + lengths[index]! - 1);
-    const end =
-      row.cells[lastColumn + 1]?.wide === GHOSTTY_CELL_WIDE.spacerTail
-        ? lastColumn + 1
-        : lastColumn;
+    const start = terminalColumnAtOffset(this.snapshot.rowData[point.y]!, match.index);
+    end ??= endColumn(this.snapshot.rowData[point.y + height - 1]!);
     this.linkActivationRequestId += 1;
     this.clearPrimedCopy();
-    this.core.setSelection({ x: start, y: point.y }, { x: end, y: point.y });
+    this.core.setSelection({ x: start, y: match.row, tag: 2 }, { x: end, y: match.endRow, tag: 2 });
+    this.searchSelection = true;
     this.selectionAnchorScreen = { x: start, y: match.row };
-    this.selectionEnd = { x: end, y: point.y };
+    this.selectionEnd = this.core.screenPointToViewport(end, match.endRow);
     this.selectionMode = "cell";
     this.selectionBase = null;
     this.options.onSelectionChange();
     this.forceFullRender = true;
     this.requestRender();
+    return point.y < 3;
   }
 
   scrollToBottom(): void {
@@ -1280,7 +1310,7 @@ export class GhosttyTerminalSurface {
       !event.metaKey &&
       (event.key === "PageUp" || event.key === "PageDown");
     const jumpHistory =
-      event.shiftKey &&
+      (mac || event.shiftKey) &&
       !event.altKey &&
       primaryModifier &&
       (event.key === "Home" || event.key === "End");
@@ -1622,6 +1652,7 @@ export class GhosttyTerminalSurface {
 
   private beginSelection(event: { clientX: number; clientY: number }, clickCount: number): void {
     const cell = this.cellAt(event.clientX, event.clientY);
+    this.searchSelection = false;
     this.selectionMoved = false;
     this.selectionMode = clickCount >= 3 ? "line" : clickCount === 2 ? "word" : "cell";
     const range =

@@ -7,12 +7,14 @@ import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../termina
 export type TerminalFocusOwner = "drawer" | "right-panel";
 
 /** `doc` is the window to ask about: each thread pop-out has its own focus. */
-export function getTerminalFocusOwner(doc: Document = document): TerminalFocusOwner | null {
+export function getTerminalFocusOwner(
+  doc: Document = document,
+): TerminalFocusOwner | "global" | null {
   const activeElement = doc.activeElement;
   if (!(activeElement instanceof HTMLElement)) return null;
   if (!activeElement.isConnected) return null;
   const owner = activeElement.closest<HTMLElement>("[data-terminal-owner]")?.dataset.terminalOwner;
-  if (owner === "drawer" || owner === "right-panel") return owner;
+  if (owner === "drawer" || owner === "right-panel" || owner === "global") return owner;
   return null;
 }
 

@@ -280,6 +280,23 @@ describe("GhosttyTerminalSurface visibility", () => {
     vi.restoreAllMocks();
   });
 
+  it("selects exact matches across soft wraps and scrollback but not hard line breaks", async () => {
+    const harness = createHarness();
+    const surface = await harness.create();
+    surface.write("  开始 🙂e\u0301 [Log]测试\r\n" + "row\r\n".repeat(5000) + "[LOG]测试");
+    const matches = surface.findMatches("[log]测试");
+    expect(matches).toHaveLength(2);
+    surface.revealMatch(matches[0]!);
+    expect(surface.getSelection()).toBe("[Log]测试");
+    expect(surface.findMatches("测试row")).toHaveLength(0);
+    const query = "中文".repeat(45) + "end";
+    surface.resetAndWrite("prefix " + query + " suffix");
+    surface.revealMatch(surface.findMatches(query)[0]!);
+    expect(surface.getSelection()).toBe(query);
+    surface.endFind();
+    expect(surface.hasSelection()).toBe(false);
+  });
+
   it("preserves shell Ctrl+A and ordinary application navigation", async () => {
     vi.stubGlobal("navigator", { platform: "Linux x86_64" });
     const harness = createHarness();

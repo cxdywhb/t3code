@@ -55,7 +55,7 @@ import { Button } from "~/components/ui/button";
 import { PanelTabCloseButton } from "~/components/ui/panel-tab-close-button";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { readTextFromClipboard, writeTextToClipboard } from "~/hooks/useCopyToClipboard";
-import { cn } from "~/lib/utils";
+import { cn, isMacPlatform } from "~/lib/utils";
 import { type TerminalContextSelection } from "~/lib/terminalContext";
 import {
   GhosttyTerminalSurface,
@@ -70,7 +70,11 @@ import { isTerminalUrl, resolveTerminalLinkTarget } from "../terminal-links";
 import {
   isDiffToggleShortcut,
   isTerminalClearShortcut,
-  isTerminalFindShortcut,
+  findStepFromShortcut,
+  formatShortcutKeyLabel,
+  formatShortcutLabel,
+  matchesTerminalMenuShortcut,
+  terminalMenuShortcut,
   isTerminalNewShortcut,
   isTerminalCycleShortcut,
   isTerminalSplitShortcut,
@@ -436,44 +440,48 @@ export type TerminalContextMenuAction =
   | "copy"
   | "paste"
   | "select-all"
+  | "find"
   | "clear-all"
   | "scroll-to-bottom";
-
-function terminalSelectionMenuItems(
-  m: M,
-  options?: {
-    canAddToChat?: boolean;
-  },
-): ContextMenuItem<"add-to-chat" | "copy">[] {
-  return [
-    ...(options?.canAddToChat === false
-      ? []
-      : ([
-          { id: "add-to-chat", label: m(msg("Add to chat")) },
-        ] satisfies ContextMenuItem<"add-to-chat">[])),
-    { id: "copy", label: m(msg("Copy")) },
-  ];
-}
 
 function terminalContextMenuItems(
   m: M,
   options: {
     hasSelection: boolean;
-    canAddToChat?: boolean;
-    readOnly?: boolean;
+    canAddToChat: boolean;
+    readOnly: boolean;
   },
 ): ContextMenuItem<TerminalContextMenuAction>[] {
-  const { hasSelection, canAddToChat = true } = options;
-  return [
-    ...terminalSelectionMenuItems(m, { canAddToChat }).map((item) => ({
-      ...item,
-      disabled: !hasSelection,
-    })),
-    { id: "paste", label: m(msg("Paste")), ...(options.readOnly ? { disabled: true } : {}) },
-    { id: "select-all", label: m(msg({ context: "select all terminal text" })`Select all`) },
-    { id: "scroll-to-bottom", label: m(msg("Jump to latest")) },
-    { id: "clear-all", label: m(msg("Clear all")), disabled: options.readOnly === true },
-  ];
+  const shortcut = (key: string) => {
+    const binding = terminalMenuShortcut(key);
+    const modifier = isMacPlatform(navigator.platform) ? "Command" : "Ctrl";
+    return {
+      detail: formatShortcutLabel(binding),
+      accelerator: `${modifier}+${binding.shiftKey ? "Shift+" : ""}${formatShortcutKeyLabel(key)}`,
+    };
+  };
+  const items: ContextMenuItem<TerminalContextMenuAction>[] = [];
+  if (options.canAddToChat) {
+    items.push({
+      id: "add-to-chat",
+      label: m(msg("Add to chat")),
+      disabled: !options.hasSelection,
+      ...shortcut("enter"),
+    });
+  }
+  items.push(
+    { id: "copy", label: m(msg("Copy")), disabled: !options.hasSelection, ...shortcut("c") },
+    { id: "paste", label: m(msg("Paste")), disabled: options.readOnly, ...shortcut("v") },
+    {
+      id: "select-all",
+      label: m(msg({ context: "select all terminal text" })`Select all`),
+      ...shortcut("a"),
+    },
+    { id: "find", label: m(msg({ context: "find text in the terminal" })`Find`), ...shortcut("f") },
+    { id: "scroll-to-bottom", label: m(msg("Jump to latest")), ...shortcut("end") },
+    { id: "clear-all", label: m(msg("Clear all")), disabled: options.readOnly, ...shortcut("k") },
+  );
+  return items;
 }
 
 const isTerminalProcessChanged = Schema.is(TerminalProcessChangedError);
@@ -579,9 +587,67 @@ function TerminalSessionViewport({
     readonly query: string;
     readonly matches: readonly TerminalFindMatch[];
     readonly active: number;
-  }>({ open: false, focusId: 0, query: "", matches: [], active: -1 });
-  const showFind = () =>
+    readonly nearTop: boolean;
+  }>({ open: false, focusId: 0, query: "", matches: [], active: -1, nearTop: false });
+  const changeFindQuery = (query: string) => {
+    const terminal = terminalRef.current;
+    const matches = terminal?.findMatches(query) ?? [];
+    // The newest match first, nearest the prompt.
+    const active = matches.length - 1;
+    const nearTop = active >= 0 && terminal?.revealMatch(matches[active]!) === true;
+    if (active < 0 && find.active >= 0) terminal?.clearSelection();
+    setFind((current) => ({ ...current, query, matches, active, nearTop }));
+  };
+  const stepFind = (forward: boolean) => {
+    const terminal = terminalRef.current;
+    if (!terminal || find.query.length === 0) return;
+    // Output since the last step can add or move matches, so search again from the current one.
+    const current = find.matches[find.active];
+    const matches = terminal.findMatches(find.query);
+    const at =
+      matches === find.matches
+        ? find.active
+        : current
+          ? matches.findIndex(
+              (match) =>
+                match.row > current.row ||
+                (match.row === current.row && match.index >= current.index),
+            )
+          : -1;
+    const after = at === -1 ? matches.length : at;
+    const exact =
+      at !== -1 && matches[at]!.row === current?.row && matches[at]!.index === current.index;
+    const next = forward ? (exact ? after + 1 : after) : after - 1;
+    const active = matches.length === 0 ? -1 : (next + matches.length) % matches.length;
+    const nearTop = active >= 0 && terminal.revealMatch(matches[active]!);
+    if (active < 0 && find.active >= 0) terminal.clearSelection();
+    setFind((state) => ({ ...state, matches, active, nearTop }));
+  };
+  const closeFind = () => {
+    const terminal = terminalRef.current;
+    // A selected match would turn the next Ctrl+C into a copy.
+    terminal?.endFind();
+    setFind((current) => ({
+      ...current,
+      open: false,
+      query: "",
+      matches: [],
+      active: -1,
+      nearTop: false,
+    }));
+    terminal?.focus();
+  };
+  const showFind = () => {
+    const terminal = terminalRef.current;
+    const selected =
+      terminal && terminal.getSelectionCellCount() <= MAX_COMPARED_SELECTION_CELLS
+        ? terminal.getSelection()
+        : "";
+    if (!find.open && selected && selected.length <= 200 && !selected.includes("\n")) {
+      changeFindQuery(selected);
+    }
     setFind((current) => ({ ...current, open: true, focusId: current.focusId + 1 }));
+  };
   const openFind = useEffectEvent(showFind);
   const metadataThreadRef = useContext(FileMetadataThreadContext);
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
@@ -659,6 +725,7 @@ function TerminalSessionViewport({
   const runTerminalClear = useAtomCommand(terminalEnvironment.clear);
   const clearCurrentTerminal = useEffectEvent(() => {
     if (!hasTerminalWriteAccess()) return;
+    if (find.open) closeFind();
     return runTerminalClear({ environmentId, input: { threadId, terminalId } });
   });
   const hasHandledExitRef = useRef(false);
@@ -912,10 +979,9 @@ function TerminalSessionViewport({
         selection: TerminalContextSelection;
       } | null => {
         const activeTerminal = terminalRef.current;
-        if (!activeTerminal || !activeTerminal.hasSelection()) {
-          return null;
-        }
+        if (!activeTerminal) return null;
         const selectionText = activeTerminal.getSelection();
+        if (!selectionText) return null;
         const selectionPosition = activeTerminal.getSelectionPosition();
         const normalizedText = selectionText.replace(/\r\n/g, "\n").replace(/^\n+|\n+$/g, "");
         if (!selectionPosition || normalizedText.length === 0) {
@@ -937,11 +1003,12 @@ function TerminalSessionViewport({
         };
       };
 
-      const addSelectionToChat = (clipboardText: string) => {
+      const addSelectionToChat = (menuSelection?: string) => {
         // Output keeps moving the selected rows while a menu is open, so take
         // the line numbers now, and only if the same text is still selected.
         const current = readSelectionAction();
-        if (current?.clipboardText !== clipboardText) return;
+        if (!current || (menuSelection !== undefined && current.clipboardText !== menuSelection))
+          return;
         handleAddTerminalContext(current.selection);
         terminalRef.current?.clearSelection();
         terminalRef.current?.focus();
@@ -1049,6 +1116,9 @@ function TerminalSessionViewport({
           case "select-all":
             terminalRef.current?.selectAll();
             focusIfCurrent(requestId);
+            return;
+          case "find":
+            openFind();
             return;
           case "scroll-to-bottom":
             terminalRef.current?.scrollToBottom();
@@ -1206,7 +1276,8 @@ function TerminalSessionViewport({
         if (preventTerminalCloseShortcut(event, currentKeybindings)) {
           return false;
         }
-        if (isTerminalFindShortcut(event)) {
+        if (event.isComposing || event.keyCode === 229) return true;
+        if (matchesTerminalMenuShortcut(event, "f")) {
           event.preventDefault();
           event.stopPropagation();
           openFind();
@@ -1222,6 +1293,19 @@ function TerminalSessionViewport({
           // Match Sidebar's context, or a key it will reject skips the shell.
           isThreadNavigationShortcut(event, currentKeybindings, options)
         ) {
+          return false;
+        }
+
+        if (matchesTerminalMenuShortcut(event, "k")) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) void clearCurrentTerminal();
+          return false;
+        }
+        if (matchesTerminalMenuShortcut(event, "enter") && canAddSelectionToChat()) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) addSelectionToChat();
           return false;
         }
 
@@ -1408,42 +1492,6 @@ function TerminalSessionViewport({
       containerRef.current = null;
     };
   };
-  const changeFindQuery = (query: string) => {
-    const terminal = terminalRef.current;
-    const matches = terminal?.findMatches(query) ?? [];
-    // The newest match first, nearest the prompt.
-    const active = matches.length - 1;
-    if (active >= 0) terminal?.revealMatch(matches[active]!, query);
-    else if (find.active >= 0) terminal?.clearSelection();
-    setFind((current) => ({ ...current, query, matches, active }));
-  };
-  const stepFind = (forward: boolean) => {
-    const terminal = terminalRef.current;
-    if (!terminal || find.query.length === 0) return;
-    // Output since the last step can add or move matches, so search again from the current one.
-    const current = find.matches[find.active];
-    const matches = terminal.findMatches(find.query);
-    const at = current
-      ? matches.findIndex(
-          (match) =>
-            match.row > current.row || (match.row === current.row && match.index >= current.index),
-        )
-      : -1;
-    const after = at === -1 ? matches.length : at;
-    const exact =
-      at !== -1 && matches[at]!.row === current?.row && matches[at]!.index === current.index;
-    const next = forward ? (exact ? after + 1 : after) : after - 1;
-    const active = matches.length === 0 ? -1 : (next + matches.length) % matches.length;
-    if (active >= 0) terminal.revealMatch(matches[active]!, find.query);
-    setFind((state) => ({ ...state, matches, active }));
-  };
-  const closeFind = () => {
-    const terminal = terminalRef.current;
-    // A selected match would turn the next Ctrl+C into a copy.
-    if (find.active >= 0) terminal?.clearSelection();
-    setFind((current) => ({ ...current, open: false, query: "", matches: [], active: -1 }));
-    terminal?.focus();
-  };
   const findTotal = find.matches.length;
 
   return (
@@ -1452,10 +1500,12 @@ function TerminalSessionViewport({
       onKeyDown={(event) => {
         const native = event.nativeEvent;
         if (event.defaultPrevented || native.isComposing || native.keyCode === 229) return;
-        if (!isTerminalFindShortcut(native)) return;
+        const step = find.open ? findStepFromShortcut(native) : null;
+        if (step === null && !matchesTerminalMenuShortcut(native, "f")) return;
         event.preventDefault();
         event.stopPropagation();
-        showFind();
+        if (step !== null) stepFind(step > 0);
+        else showFind();
       }}
     >
       <div
@@ -1469,13 +1519,12 @@ function TerminalSessionViewport({
           query={find.query}
           countLabel={find.query ? formatThreadFindCount(find.active, findTotal) : ""}
           noResults={find.query.length > 0 && findTotal === 0}
-          navigationDisabled={findTotal === 0}
+          navigationDisabled={find.query.length === 0}
           focusRequestId={find.focusId}
           onQueryChange={changeFindQuery}
           onStep={stepFind}
           onClose={closeFind}
-          // Over the drawer's split, new and close buttons, which share this corner.
-          className="top-2 right-2"
+          className={find.nearTop ? "top-auto right-2 bottom-2" : "top-2 right-2"}
         />
       ) : null}
     </div>

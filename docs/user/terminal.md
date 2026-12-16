@@ -28,13 +28,21 @@ Example for Git Bash on Windows (PowerShell, then fully quit and reopen T3 Code)
 
 Each terminal retains up to **5,000 lines** and **8 MiB** of scrollback on the server.
 
-| Action                     | macOS                              | Windows / Linux                              |
-| -------------------------- | ---------------------------------- | -------------------------------------------- |
-| Scroll page up/down        | `Shift+PageUp` / `Shift+PageDown`  | `Shift+PageUp` / `Shift+PageDown`            |
-| Jump to start / latest     | `Cmd+Shift+Home` / `Cmd+Shift+End` | `Ctrl+Shift+Home` / `Ctrl+Shift+End`         |
-| Select all retained output | `Cmd+A`                            | `Ctrl+Shift+A` (`Ctrl+A` stays shell home)   |
-| Paste                      | `Cmd+V`                            | `Ctrl+V` on Windows, `Ctrl+Shift+V` on Linux |
-| Next / previous terminal   | `Cmd+Shift+]` / `Cmd+Shift+[`      | `Ctrl+Alt+]` / `Ctrl+Alt+[`                  |
+Right-click **Find** in a global or conversation terminal to search the current tab’s output. Search starts at the latest match and includes text wrapped onto another line. Press `Enter` or `Shift+Enter` to cycle through matches and `Esc` to return to the terminal. On macOS you can also use `Cmd+G` and `Cmd+Shift+G` in the search field.
+
+| Action                     | macOS                             | Windows / Linux                              |
+| -------------------------- | --------------------------------- | -------------------------------------------- |
+| Find text                  | `Cmd+F`                           | `Ctrl+Shift+F`                               |
+| Copy                       | `Cmd+C`                           | `Ctrl+Shift+C`                               |
+| Paste                      | `Cmd+V`                           | `Ctrl+V` on Windows, `Ctrl+Shift+V` on Linux |
+| Clear all                  | `Cmd+K`                           | `Ctrl+Shift+K`                               |
+| Add selection to chat      | `Cmd+Shift+Enter`                 | `Ctrl+Shift+Enter`                           |
+| Scroll page up/down        | `Shift+PageUp` / `Shift+PageDown` | `Shift+PageUp` / `Shift+PageDown`            |
+| Jump to start / latest     | `Cmd+Home` / `Cmd+End`            | `Ctrl+Shift+Home` / `Ctrl+Shift+End`         |
+| Select all retained output | `Cmd+A`                           | `Ctrl+Shift+A` (`Ctrl+A` stays shell home)   |
+| Next / previous terminal   | `Cmd+Shift+]` / `Cmd+Shift+[`     | `Ctrl+Alt+]` / `Ctrl+Alt+[`                  |
+
+**Add selection to chat** is available in conversation terminals only. `Ctrl+L` still sends the shell’s clear-screen command.
 
 On iOS/iPadOS, long-press the terminal to paste or choose **Select Text**.
 

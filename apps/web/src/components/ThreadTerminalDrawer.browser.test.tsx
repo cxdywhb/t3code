@@ -423,19 +423,28 @@ function setup(originalStatus: "starting" | "running" | "exited" = "exited") {
   return { original, other };
 }
 
-it("clears only the current terminal tab through its context menu", async () => {
+it.each(["menu", "shortcut"])("clears only the current terminal tab via the %s", async (action) => {
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   const { original } = setup("starting");
   await using _screen = await render(<Drawer threadRef={original} onCloseTerminal={() => {}} />);
   await act(async () => {
     fixture.pendingSurfaces.shift()?.();
   });
-  fixture.menuReply = "clear-all";
-  await act(async () => {
-    fixture.surfaceOptions.at(-1)!.onContextMenu?.(new MouseEvent("contextmenu"));
-  });
-  expect(fixture.menuItems).toContainEqual(
-    expect.objectContaining({ id: "clear-all", disabled: false }),
-  );
+  const surface = fixture.surfaceOptions.at(-1)!;
+  if (action === "menu") {
+    fixture.menuReply = "clear-all";
+    await act(async () => {
+      surface.onContextMenu?.(new MouseEvent("contextmenu"));
+    });
+    expect(fixture.menuItems).toContainEqual(
+      expect.objectContaining({ id: "clear-all", disabled: false }),
+    );
+  } else {
+    for (const repeat of [false, true]) {
+      const event = new KeyboardEvent("keydown", { key: "k", code: "KeyK", metaKey: true, repeat });
+      expect(surface.beforeKey(event)).toBe(false);
+    }
+  }
   expect(fixture.clears).toEqual([
     {
       environmentId: original.environmentId,
