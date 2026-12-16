@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { zenTaoBugStatusLabel } from "./connectors/zentao/ZenTaoClient.ts";
+import { repairBlockerText } from "./repairSync.ts";
 
 type FeishuTask = Pick<
   IssueAutomationTask,
@@ -18,6 +19,10 @@ type FeishuTask = Pick<
   | "platform"
   | "scopeName"
   | "stage"
+  | "workspaceSync"
+  | "execution"
+  | "stateSyncedAt"
+  | "commentSyncedAt"
 >;
 
 function repairFailureStatus(task: FeishuTask): string {
@@ -33,6 +38,13 @@ function repairFailureStatus(task: FeishuTask): string {
 function formatTaskStatus(task: FeishuTask, hasConfirmedRepair: boolean) {
   switch (task.stage) {
     case "needs_human":
+      if (task.actionMode === "diagnose_only") return "诊断待人工复核";
+      if (task.workspaceSync?.waitingOn) return "修复等待同步";
+      if (
+        task.workspaceSync?.status === "committed" &&
+        (task.workspaceSync.resolveAfterCommit || task.workspaceSync.commentAfterCommit)
+      )
+        return "修复已同步，禅道待写回";
       return "修复待人工复核";
     case "failed":
       return task.actionMode === "diagnose_only" ? "诊断失败" : repairFailureStatus(task);
@@ -42,6 +54,36 @@ function formatTaskStatus(task: FeishuTask, hasConfirmedRepair: boolean) {
     default:
       return undefined;
   }
+}
+
+function repairSummary(task: FeishuTask) {
+  if (task.actionMode === "diagnose_only") return [];
+  const sync = task.workspaceSync;
+  if (!sync) {
+    if (task.execution?.repairPreparation === "no_changes") return ["代码同步：暂无修改"];
+    if (task.execution?.repairPreparation === "failed")
+      return ["代码同步：未保存提交，请检查修复工作区"];
+    return [];
+  }
+  const status =
+    sync.status === "committed"
+      ? "已同步"
+      : sync.waitingOn
+        ? "等待自动重试"
+        : sync.blocker === "git_error"
+          ? "同步失败，可手动重试"
+          : "已保留修复，待人工确认";
+  const reason = sync.blocker
+    ? repairBlockerText[sync.blocker]
+    : sync.waitingOn
+      ? "修复涉及的文件有本地编辑"
+      : undefined;
+  return [
+    `代码同步：${status} · ${sync.branch}${sync.committedHead ? "@" + sync.committedHead.slice(0, 12) : ""}`,
+    `修复提交：${sync.repair.slice(0, 12)}`,
+    ...(reason ? [`阻塞原因：${reason}`] : []),
+    `禅道写回：${task.stateSyncedAt ? "已核对解决状态" : task.commentSyncedAt ? "已写入评论" : "未写回"}`,
+  ];
 }
 
 const FeishuResponse = Schema.Union([
@@ -81,6 +123,9 @@ export const sendFeishuTaskNotification = Effect.fn("IssueAutomation.sendFeishuT
               title: `${result.appDisplayName} · ${issueAutomationWorkbenchTitleZh}`,
               content: [
                 [text(`任务状态：${status}`)],
+                ...(result.awaitingUserInput
+                  ? []
+                  : repairSummary(task).map((line) => [text(line)])),
                 [
                   text("禅道 Bug："),
                   { tag: "a", text: `${task.displayKey} ${task.issueTitle}`, href: task.issueUrl },

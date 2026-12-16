@@ -62,8 +62,12 @@ export function assessIssueEvidence(
   lastChange = -1,
   viewedImages: ReadonlyArray<{ path: string; ordinal: number }> = [],
 ) {
-  const matches = [...report.matchAll(/^```t3-evidence\s*\n([\s\S]*?)\n```\s*$/gm)];
-  const parsed = matches.length === 1 ? decode(matches[0]![1]) : null;
+  const markers = report.match(/^[ \t]*```t3-evidence\b/gim);
+  const receiptBlock =
+    markers?.length === 1
+      ? /^[ \t]*```t3-evidence[ \t]*\r?\n([\s\S]*?)\n[ \t]*```\s*$/im.exec(report)
+      : null;
+  const parsed = receiptBlock ? decode(receiptBlock[1]) : null;
   const facts = parsed?._tag === "Some" ? parsed.value : null;
   const observations = facts?.observations ?? [];
   const observed = (id: string) => observations.find((o) => o.id === id);
@@ -99,23 +103,18 @@ export function assessIssueEvidence(
         ordinal: c.ordinal,
       };
     });
-  const conflicting =
-    Boolean(facts?.blocked.trim()) ||
-    !aligned ||
-    sources.some((s) => {
-      if (observations.filter((o) => o.id === s.id).length !== 1) return true;
-      if (s.kind === "log") return false;
-      if (!observed(s.id)?.event.trim()) return true;
-      if (s.kind === "image" && viewedImages.some((view) => view.path === s.path)) return false;
-      return !reads.some(
-        (read) =>
-          read.program === "ffmpeg" &&
-          read.args.some((arg, i) => arg === "-i" && read.args[i + 1] === s.path) &&
-          viewedImages.some(
-            (view) => view.path === read.args.at(-1) && view.ordinal > read.ordinal,
-          ),
-      );
-    });
+  const unverified = sources.some((s) => {
+    if (observations.filter((o) => o.id === s.id).length !== 1) return true;
+    if (s.kind === "log") return false;
+    if (!observed(s.id)?.event.trim()) return true;
+    if (s.kind === "image" && viewedImages.some((view) => view.path === s.path)) return false;
+    return !reads.some(
+      (read) =>
+        read.program === "ffmpeg" &&
+        read.args.some((arg, i) => arg === "-i" && read.args[i + 1] === s.path) &&
+        viewedImages.some((view) => view.path === read.args.at(-1) && view.ordinal > read.ordinal),
+    );
+  });
   const logs = sources
     .filter((s) => s.kind === "log")
     .map((s) => {
@@ -198,7 +197,14 @@ export function assessIssueEvidence(
         return 5;
       return !event && typeof incidentTime === "number" && contents.some(hasAnchor) ? 3 : 0;
     });
-  const blocked = conflicting || logs.includes(0);
+  const conflict = Boolean(facts?.blocked.trim()) || (!aligned && !anchors.includes(null));
+  const missing = unverified || !aligned || logs.includes(0) || (!facts && markers !== null);
+  const blocker = conflict
+    ? ("evidence_conflict" as const)
+    : missing
+      ? ("evidence_missing" as const)
+      : undefined;
+  const blocked = blocker !== undefined;
   const log = Math.max(0, ...logs);
   const root = facts?.location.trim() ? (facts.cause.trim() ? 2 : 1) : 0;
   function matchesCommand(input: string, command: string | undefined) {
@@ -238,7 +244,26 @@ export function assessIssueEvidence(
     score,
     eligible,
     blocked,
+    blocker,
     summary: `日志 ${log}/5，根因 ${root}/2，原故障 ${verified ? 2 : 0}/2，正常路径 ${normalPassed ? 1 : 0}/1`,
     commandIds: verified ? [red.id, green.id, ...(normal ? [normal.id] : [])] : [],
   };
+}
+
+export function assessCrossReview(report: string | null) {
+  if (!report?.trim()) return "review_unavailable" as const;
+  const plainText = report.replace(/[*_`]/g, "");
+  if (
+    /(?:【|^[ \t]*(?:(?:#{1,6}|[-+>])[ \t]+)?|结论[ \t]*[：:][ \t]*)(?:需人工复核|审查未通过|审查不通过|不通过|拒绝合并|拒绝通过)(?:[】。，：:]|\s|$)/m.test(
+      plainText,
+    )
+  )
+    return "review_rejected" as const;
+  const lastLine = report.trim().split("\n").at(-1)!.trim();
+  if (
+    report.split("【审查通过】").length !== 2 ||
+    !/^(?:#{1,6}\s+)?(\*\*|__|`)?【审查通过】[。.]?\1[。.]?$/.test(lastLine)
+  )
+    return "review_unavailable" as const;
+  return undefined;
 }

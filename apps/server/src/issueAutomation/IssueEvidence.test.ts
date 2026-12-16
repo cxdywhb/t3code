@@ -1,7 +1,7 @@
 import { TurnItemId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import { feedbackLogPlan, feedbackSkillInstructions } from "./FeedbackLogs.ts";
-import { assessIssueEvidence } from "./IssueEvidence.ts";
+import { assessCrossReview, assessIssueEvidence } from "./IssueEvidence.ts";
 
 const sources = [
   { id: "log-1", kind: "log" as const, path: "/evidence/application.log" },
@@ -40,6 +40,62 @@ const assess = (commands = runs, edit = 3, receipt = report(), images = views) =
   assessIssueEvidence(receipt, sources, commands, edit, images);
 
 describe("issue evidence release decisions", () => {
+  it("distinguishes unverified material from conflicting observations and optional logs", () => {
+    expect(assessIssueEvidence("No feedback log", [], []).blocker).toBeUndefined();
+    expect(
+      assess(
+        runs,
+        3,
+        report()
+          .split("\n")
+          .map((line) => "  " + line)
+          .join("\r\n"),
+      ).eligible,
+    ).toBe(true);
+    expect(assessIssueEvidence(report() + "\n" + report(), [], []).blocker).toBe(
+      "evidence_missing",
+    );
+    expect(assessIssueEvidence("```t3-evidence\n{broken}\n```", [], []).blocker).toBe(
+      "evidence_missing",
+    );
+    expect(assess(runs, 3, report(), []).blocker).toBe("evidence_missing");
+    expect(assess(runs, 3, report({ blocked: "device mismatch" })).blocker).toBe(
+      "evidence_conflict",
+    );
+    expect(
+      assess(
+        runs,
+        3,
+        report({
+          observations: [observations[0]!, { ...observations[1]!, anchor: "2026-01-03T08:42:19Z" }],
+        }),
+      ).blocker,
+    ).toBe("evidence_conflict");
+  });
+
+  it("allows formatting on one final review verdict but never an ambiguous or negative verdict", () => {
+    for (const line of ["【审查通过】", "**【审查通过】**。", "### 【审查通过】", "`【审查通过】`"])
+      expect(assessCrossReview("检查完成\n" + line)).toBeUndefined();
+    for (const report of [
+      null,
+      "",
+      "没有【审查通过】",
+      "【审查通过】\n有风险",
+      "【审查通过】\n【审查通过】",
+    ])
+      expect(assessCrossReview(report)).toBe("review_unavailable");
+    for (const report of [
+      "【需人工复核】",
+      "【审查未通过】\n【审查通过】",
+      "审查结论：不通过\n**【审查通过】**",
+      "【需人工复核】\n**【审查通过】**",
+      "【不通过】\n【审查通过】",
+      "### **审查结论：** 不通过\n【审查通过】",
+      "- **需人工复核**。\n【审查通过】",
+    ])
+      expect(assessCrossReview(report)).toBe("review_rejected");
+  });
+
   it("requires a repair between the failing and passing runs and a passing normal path", () => {
     expect(assess()).toMatchObject({
       score: 10,

@@ -283,6 +283,9 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     let resolutionBranch = "";
     let resolutionMessageId = MessageId.make("resolution");
     let waitForEdits = false;
+    let gitBusy = false;
+    let syncAttempts = 0;
+    let evidenceReport: string | undefined;
     let pathChecks = 0;
     let movedHead: string | undefined;
     const confirmedHeads: Array<string | undefined> = [];
@@ -293,7 +296,21 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     let holdWriteBack = false;
     const writeStarted = yield* Deferred.make<void>();
     const releaseWrite = yield* Deferred.make<void>();
-    const autoResolveIssues = ["2860", "2861", "2862", "2863", "2864", "2865", "2866", "2867"];
+    const autoResolveIssues = [
+      "2860",
+      "2861",
+      "2862",
+      "2863",
+      "2864",
+      "2865",
+      "2866",
+      "2867",
+      "2868",
+      "2869",
+      "2870",
+      "2871",
+      "2872",
+    ];
     let repairWaitTimedOut = false;
     const timeoutRunId = RunId.make("run:issue-2846:timeout");
     let failedModelRun: OrchestrationV2Run | undefined;
@@ -576,7 +593,10 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       runs: [repairRun()],
       messages: [
         {
-          ...reply(repairRunId, reviewChangedCandidate ? reviewReport : repairReport),
+          ...reply(
+            repairRunId,
+            reviewChangedCandidate ? reviewReport : (evidenceReport ?? repairReport),
+          ),
           threadId: repairThreadId,
         },
       ],
@@ -804,6 +824,14 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
             return waitForEdits;
           }),
         syncWorkspaceRepair: (_cwd, sync, _message, confirmed, approvedHead) => {
+          syncAttempts++;
+          if (gitBusy)
+            return Effect.succeed({
+              status: "pending" as const,
+              blocker: "git_busy" as const,
+              confirmationHead: "base",
+              message: "index locked",
+            });
           if (confirmed) confirmedHeads.push(approvedHead);
           if (movedHead && approvedHead !== movedHead)
             return Effect.succeed({
@@ -1658,6 +1686,23 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       yield* replay(movedHead, "resolved");
       expect((yield* repository.getTask(replayId))?.stage).toBe("completed");
       movedHead = undefined;
+      const confirmations = confirmedHeads.length;
+      yield* repository.upsertTask({
+        ...replayTask,
+        workspaceSync: {
+          ...replaySync,
+          status: "pending",
+          blocker: "git_error",
+          confirmationHead: "A",
+        },
+      });
+      yield* replay("A", "resolved");
+      expect(confirmedHeads).toHaveLength(confirmations);
+      expect((yield* repository.getTask(replayId))?.workspaceSync).toMatchObject({
+        status: "pending",
+        requiresConfirmation: true,
+        confirmationHead: "main-head",
+      });
       yield* repository.upsertTask({
         ...replayTask,
         workspaceSync: {
@@ -1884,8 +1929,15 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       yield* whenSettled(uncertain.id);
       expect(yield* repository.getTask(uncertain.id)).toMatchObject({
         stage: "needs_human",
-        workspaceSync: { status: "pending" },
+        workspaceSync: {
+          status: "pending",
+          blocker: "review_unavailable",
+          requiresConfirmation: true,
+        },
       });
+      expect(
+        (yield* repository.getTask(uncertain.id))?.workspaceSync?.resolveAfterCommit,
+      ).toBeUndefined();
       expect(startedTitles.filter((title) => title.startsWith("[冲突处理]"))).toHaveLength(
         beforeReview,
       );
@@ -1921,7 +1973,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       expect(yield* repository.getTask(changedAfterReview.id)).toMatchObject({
         stage: "needs_human",
         reviewReport,
-        workspaceSync: { repair: "new-repair", status: "pending" },
+        workspaceSync: { repair: "new-repair", status: "pending", blocker: "review_changed" },
       });
       expect(writeBacks).toHaveLength(0);
       reviewChangedCandidate = false;
@@ -1930,10 +1982,117 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       yield* whenSettled(emptyRepair.id);
       expect(yield* repository.getTask(emptyRepair.id)).toMatchObject({
         stage: "needs_human",
+        execution: { repairPreparation: "no_changes" },
         stateSyncedAt: null,
       });
       expect(writeBacks).toEqual([]);
       producesRepair = true;
+      const beforeBlocked = syncAttempts;
+      evidenceReport = "";
+      const noReport = (yield* autoResolve("2872")).tasks[0]!;
+      yield* whenSettled(noReport.id);
+      expect(yield* repository.getTask(noReport.id)).toMatchObject({
+        stage: "needs_human",
+        diagnosisReport: null,
+        workspaceSync: {
+          status: "pending",
+          repair: "repair",
+          blocker: "report_missing",
+          requiresConfirmation: true,
+        },
+      });
+      yield* service.cancelTask({ taskId: noReport.id });
+      evidenceReport = "```t3-evidence\n{malformed}\n```";
+      const blocked = (yield* autoResolve("2868")).tasks[0]!;
+      yield* whenSettled(blocked.id);
+      evidenceReport = undefined;
+      const retainedRepair = yield* repository.getTask(blocked.id);
+      expect(retainedRepair).toMatchObject({
+        stage: "needs_human",
+        execution: { repairTarget: { branch: "feature", base: "base" } },
+        workspaceSync: {
+          status: "pending",
+          repair: "repair",
+          blocker: "evidence_missing",
+          requiresConfirmation: true,
+        },
+      });
+      expect(retainedRepair?.workspaceSync?.resolveAfterCommit).toBeUndefined();
+      expect(retainedRepair?.workspaceSync?.waitingOn).toBeUndefined();
+      yield* TestClock.adjust("30 seconds");
+      expect(syncAttempts).toBe(beforeBlocked);
+      const pinnedRepair = {
+        workspaceBranch: "feature",
+        targetHead: "base",
+        repairCommit: "repair",
+      };
+      expect(
+        (yield* Effect.result(
+          service.confirmRepair({ taskId: blocked.id, ...pinnedRepair, repairCommit: "other" }),
+        ))._tag,
+      ).toBe("Failure");
+      yield* service.confirmRepair({ taskId: blocked.id, ...pinnedRepair });
+      expect(yield* repository.getTask(blocked.id)).toMatchObject({
+        stage: "completed",
+        workspaceSync: { status: "committed" },
+        stateSyncedAt: null,
+      });
+      expect(writeBacks).toEqual([]);
+
+      gitBusy = true;
+      const locked = (yield* autoResolve("2869", false)).tasks[0]!;
+      yield* whenSettled(locked.id);
+      const launchesBeforeRetry = startedMessages.length;
+      const attemptsBeforeRetry = syncAttempts;
+      for (let n = 0; n < 4; n++) yield* TestClock.adjust("30 seconds");
+      expect(syncAttempts - attemptsBeforeRetry).toBe(3);
+      const exhausted = (yield* repository.getTask(locked.id))?.workspaceSync;
+      expect(exhausted).toMatchObject({
+        status: "pending",
+        blocker: "git_error",
+        repair: "repair",
+      });
+      expect(exhausted?.waitingOn).toBeUndefined();
+      gitBusy = false;
+      yield* service.confirmRepair({ taskId: locked.id, ...pinnedRepair });
+      expect((yield* repository.getTask(locked.id))?.stage).toBe("completed");
+      expect(startedMessages).toHaveLength(launchesBeforeRetry);
+
+      gitBusy = true;
+      const moved = (yield* autoResolve("2870")).tasks[0]!;
+      yield* whenSettled(moved.id);
+      gitBusy = false;
+      movedHead = "elsewhere";
+      yield* TestClock.adjust("30 seconds");
+      expect((yield* repository.getTask(moved.id))?.workspaceSync).toMatchObject({
+        status: "pending",
+        requiresConfirmation: true,
+        confirmationHead: movedHead,
+      });
+      movedHead = undefined;
+      expect(writeBacks).toEqual([]);
+      yield* service.cancelTask({ taskId: moved.id });
+
+      gitBusy = true;
+      const waitingComment = (yield* service.analyzeIssues({
+        connectorId: connector.id,
+        scopeId: scope.id,
+        scopeName: scope.name,
+        issueKeys: ["2871"],
+        overridePolicy: {
+          ...input.policy,
+          actionMode: "fix_worktree_review",
+          autoWriteComment: true,
+        },
+      })).tasks[0]!;
+      yield* whenSettled(waitingComment.id);
+      expect(writeBacks).toEqual([]);
+      gitBusy = false;
+      yield* TestClock.adjust("30 seconds");
+      expect((yield* repository.getTask(waitingComment.id))?.stage).toBe("completed");
+      yield* service.confirmRepair({ taskId: waitingComment.id, ...pinnedRepair });
+      expect(writeBacks).toMatchObject([{ kind: "comment", issueKey: "2871" }]);
+      writeBacks.length = 0;
       targetBranch = "main";
 
       testRulePause = true;
@@ -2453,6 +2612,54 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           ],
         });
       }
+      holdResolver = false;
+      const inFlight = (yield* repository.getTask(
+        IssueAutomationTaskId.make("recovery-diagnosing"),
+      ))!;
+      const target = { branch: "feature", base: "base" };
+      const prepared = { ...target, repair: "repair", status: "pending" as const };
+      const ready = {
+        ...prepared,
+        waitingOn: { head: "base", tree: "repair", approved: false, attempts: 0 },
+      };
+      for (const [key, overrides] of [
+        ["unsaved", {}],
+        ["unreviewed", { stage: "reviewing", workspaceSync: prepared }],
+        ["validated", { workspaceSync: ready }],
+        ["conflict", { workspaceSync: { ...ready, branch: "main" } }],
+        [
+          "committed",
+          { workspaceSync: { ...prepared, status: "committed", committedHead: "target-sha" } },
+        ],
+        [
+          "writing",
+          {
+            stage: "writing_back",
+            workspaceSync: {
+              ...prepared,
+              status: "committed",
+              commentAfterCommit: true,
+              committedHead: "target-sha",
+            },
+          },
+        ],
+      ] as const) {
+        yield* repository.upsertTask({
+          ...inFlight,
+          ...overrides,
+          id: IssueAutomationTaskId.make("recovery-" + key),
+          issueKey: key,
+          actionMode: "fix_worktree_review",
+          worktreeBranch: repairBranch,
+          execution: {
+            ...inFlight.execution!,
+            requiresWorkspaceSync: true,
+            repairTarget: target,
+            autoWriteComment: key === "writing",
+          },
+        });
+      }
+      const syncsBeforeRestart = syncAttempts;
       yield* Effect.gen(function* () {
         const restarted = yield* IssueAutomationService.IssueAutomationService;
         const recovered = yield* restarted.subscribe.pipe(
@@ -2461,7 +2668,14 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
               state.activeRunCount === 0 &&
               state.tasks.filter(
                 (task) => task.id.startsWith("recovery-") && task.completedAt !== null,
-              ).length === 7,
+              ).length === 13 &&
+              state.tasks.some(
+                (task) =>
+                  task.id === "recovery-conflict" && task.workspaceSync?.blocker === "conflict",
+              ) &&
+              state.tasks.some(
+                (task) => task.id === "recovery-validated" && task.stage === "completed",
+              ),
           ),
           Stream.runHead,
           Effect.map(Option.getOrThrow),
@@ -2479,6 +2693,30 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           reviewReport: repairProjection().messages[0]!.text,
         });
         expect(taskAt("writing_back")?.stage).toBe("needs_human");
+        for (const key of ["unsaved", "unreviewed"])
+          expect(taskAt(key)).toMatchObject({
+            stage: "needs_human",
+            workspaceSync: {
+              status: "pending",
+              repair: "repair",
+              blocker: "interrupted",
+              requiresConfirmation: true,
+            },
+          });
+        expect(taskAt("committed")).toMatchObject({
+          stage: "completed",
+          workspaceSync: { status: "committed", committedHead: "target-sha" },
+        });
+        expect(taskAt("writing")).toMatchObject({
+          stage: "needs_human",
+          workspaceSync: { status: "committed", committedHead: "target-sha" },
+        });
+        expect(taskAt("conflict")?.workspaceSync).toMatchObject({
+          status: "pending",
+          requiresConfirmation: true,
+        });
+        expect(taskAt("conflict")?.workspaceSync?.waitingOn).toBeUndefined();
+        expect(syncAttempts - syncsBeforeRestart).toBe(2);
         for (const stage of ["diagnosing", "reviewing"]) {
           const saved = taskAt("old-feedback-" + stage);
           expect(saved).toMatchObject({
@@ -2520,6 +2758,15 @@ it.effect.each([
     hasConfirmedRepair: true,
     lastError: null,
     expectedStatus: "修复完成",
+    workspaceSync: {
+      branch: "feature",
+      repair: "abc123",
+      base: "base",
+      status: "committed",
+      committedHead: "def456",
+      message: "fake-cookie-example",
+    },
+    expectedSync: ["代码同步：已同步 · feature@def456", "修复提交：abc123", "禅道写回：未写回"],
   },
   {
     actionMode: "auto_resolve",
@@ -2541,6 +2788,18 @@ it.effect.each([
     hasConfirmedRepair: true,
     lastError: null,
     expectedStatus: "修复待人工复核",
+    workspaceSync: {
+      branch: "main",
+      repair: "abc123",
+      base: "base",
+      status: "pending",
+      blocker: "evidence_missing",
+      message: "fake-cookie-example",
+    },
+    expectedSync: [
+      "代码同步：已保留修复，待人工确认 · main",
+      "阻塞原因：现场材料、读取记录或证据格式无法核实",
+    ],
   },
   {
     actionMode: "auto_resolve",
@@ -2579,8 +2838,9 @@ it.effect.each([
   },
 ] as const)(
   "formats the Feishu result for $actionMode / $stage / repair evidence $hasConfirmedRepair",
-  ({ actionMode, stage, hasConfirmedRepair, lastError, expectedStatus }) =>
+  (example) =>
     Effect.gen(function* () {
+      const { actionMode, stage, hasConfirmedRepair, lastError, expectedStatus } = example;
       const http = yield* HttpClient.HttpClient;
       const sent = yield* sendFeishuTaskNotification(
         http,
@@ -2589,6 +2849,9 @@ it.effect.each([
           platform: IssueAutomationPlatformKind.make("zentao"),
           stage,
           actionMode,
+          ...("workspaceSync" in example ? { workspaceSync: example.workspaceSync } : {}),
+          stateSyncedAt: null,
+          commentSyncedAt: null,
           lastError,
           displayKey: "#2846",
           issueTitle: "Pairing screen stays blank",
@@ -2605,6 +2868,8 @@ it.effect.each([
       ).pipe(
         Effect.provideService(FetchHttpClient.Fetch, async (_url, init) => {
           expect(String(init?.body)).not.toContain("fake-cookie-example");
+          if ("expectedSync" in example)
+            for (const line of example.expectedSync) expect(String(init?.body)).toContain(line);
           const payload = JSON.parse(String(init?.body));
           expect(payload.content.post.zh_cn.title).toBe("Example T3 (Dev) · 禅道问题自动分析");
           expect(payload.content.post.zh_cn.content[0]).toEqual([

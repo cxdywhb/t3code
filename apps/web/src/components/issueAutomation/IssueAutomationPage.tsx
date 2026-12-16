@@ -78,6 +78,8 @@ import {
   WorkspacePageTitle,
 } from "~/components/WorkspacePageHeader";
 import { isElectron } from "~/env";
+import { useDiffPanelStore } from "~/diffPanelStore";
+import { useRightPanelStore } from "~/rightPanelStore";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { useNowMinute } from "~/hooks/useNowMinute";
@@ -162,6 +164,7 @@ import {
   StageBadge,
   TaskStageGlyph,
   useActionModeLabel,
+  WorkspaceSyncBadge,
 } from "./issueAutomationPresentation";
 import { IssueAutomationRulesView } from "./IssueAutomationRulesView";
 
@@ -811,9 +814,14 @@ export function IssueAutomationPage() {
     environmentId !== null;
   const desktopInspectorVisible = inspectorActive && isWideDesktop;
 
-  const openThread = (threadId: ThreadId) => {
+  const openThread = (threadId: ThreadId, commit?: string) => {
     if (!environmentId) return;
-    const params = buildThreadRouteParams(scopeThreadRef(environmentId, threadId));
+    const ref = scopeThreadRef(environmentId, threadId);
+    if (commit) {
+      useDiffPanelStore.getState().selectCommit(ref, commit, null);
+      useRightPanelStore.getState().open(ref, "diff");
+    }
+    const params = buildThreadRouteParams(ref);
     void navigate({
       to: "/$environmentId/$threadId",
       params,
@@ -2036,7 +2044,7 @@ export function IssueAutomationPage() {
               </div>
 
               {/* Independent Scrollable Run Rows */}
-              <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-16 sm:px-7">
+              <div className="@container/runs topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-16 sm:px-7">
                 {serverHistory && history.isPending && !history.data ? (
                   <Spinner className="mx-auto my-12" />
                 ) : serverHistory && (history.error || filteredCounts.error || firstPass.error) ? (
@@ -2097,7 +2105,7 @@ export function IssueAutomationPage() {
                                 <Collapsible key={key}>
                                   <div
                                     className={cn(
-                                      "flex flex-col items-stretch gap-1 rounded-md px-3 py-1 transition-colors sm:flex-row sm:items-center sm:gap-2",
+                                      "flex flex-col items-stretch gap-1 rounded-md px-3 py-1 transition-colors @min-[52rem]/runs:flex-row @min-[52rem]/runs:items-center @min-[52rem]/runs:gap-2",
                                       selected
                                         ? "bg-accent text-accent-foreground"
                                         : "hover:bg-accent/60",
@@ -2117,40 +2125,40 @@ export function IssueAutomationPage() {
                                           </span>
                                         }
                                         title={cleanIssueText(task.issueTitle)}
-                                        signals={
+                                        signals={<SeverityIndicator severity={task.severity} />}
+                                        metaClassName="flex-wrap gap-y-1"
+                                        meta={
                                           <>
-                                            <SeverityIndicator severity={task.severity} />
                                             <StageBadge stage={task.stage} task={task} />
-                                            {task.commentSyncedAt ? (
+                                            <WorkspaceSyncBadge task={task} />
+                                            {task.commentSyncedAt || task.stateSyncedAt ? (
                                               <Badge variant="outline" size="sm">
-                                                <T>Synced</T>
+                                                <T>Synced to ZenTao</T>
                                               </Badge>
                                             ) : null}
+                                            <PullRequestMetaLine className="min-w-0 max-w-full truncate">
+                                              {repoTitle ? (
+                                                <span className="inline-flex shrink-0 items-center gap-1">
+                                                  <FolderGit2Icon className="size-3" />
+                                                  {repoTitle}
+                                                </span>
+                                              ) : null}
+                                              <span className="truncate font-mono">
+                                                {task.assignedModelLabel}
+                                              </span>
+                                              {task.worktreeBranch ? (
+                                                <span className="inline-flex shrink-0 items-center gap-1 font-mono">
+                                                  <GitBranchIcon className="size-3" />
+                                                  {task.worktreeBranch}
+                                                </span>
+                                              ) : null}
+                                            </PullRequestMetaLine>
                                           </>
-                                        }
-                                        meta={
-                                          <PullRequestMetaLine className="min-w-0 truncate">
-                                            {repoTitle ? (
-                                              <span className="inline-flex shrink-0 items-center gap-1">
-                                                <FolderGit2Icon className="size-3" />
-                                                {repoTitle}
-                                              </span>
-                                            ) : null}
-                                            <span className="truncate font-mono">
-                                              {task.assignedModelLabel}
-                                            </span>
-                                            {task.worktreeBranch ? (
-                                              <span className="inline-flex shrink-0 items-center gap-1 font-mono">
-                                                <GitBranchIcon className="size-3" />
-                                                {task.worktreeBranch}
-                                              </span>
-                                            ) : null}
-                                          </PullRequestMetaLine>
                                         }
                                       />
                                     </button>
 
-                                    <div className="flex flex-wrap items-center justify-end gap-2 sm:shrink-0 sm:gap-3 sm:pl-2">
+                                    <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[52rem]/runs:max-w-[55%] @min-[52rem]/runs:justify-end @min-[52rem]/runs:gap-3">
                                       {hasHistory ? (
                                         <CollapsibleTrigger
                                           render={<Button variant="ghost-muted" size="xs" />}
@@ -2159,16 +2167,16 @@ export function IssueAutomationPage() {
                                           {gt`Execution history · ${{ count: attempts.length }} runs`}
                                         </CollapsibleTrigger>
                                       ) : null}
-                                      <div className="flex min-w-16 items-center justify-end">
+                                      <div className="flex items-center @min-[52rem]/runs:min-w-16 @min-[52rem]/runs:justify-end">
                                         <TaskDurationBadge
                                           task={task}
                                           environmentId={environmentId}
                                         />
                                       </div>
-                                      <span className="hidden w-16 shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground tabular-nums sm:inline-block">
+                                      <span className="shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground tabular-nums @min-[52rem]/runs:w-16">
                                         <RelativeTime timestamp={task.updatedAt} />
                                       </span>
-                                      <div className="flex w-22 shrink-0 items-center justify-end">
+                                      <div className="ms-auto flex shrink-0 items-center justify-end @min-[52rem]/runs:min-w-22">
                                         {task.repairOfTaskId !== undefined ? (
                                           <Button
                                             size="xs"
@@ -2246,6 +2254,7 @@ export function IssueAutomationPage() {
                                               {gt`Run ${{ number: attempts.length - index }}`}
                                             </span>
                                             <StageBadge stage={attempt.stage} task={attempt} />
+                                            <WorkspaceSyncBadge task={attempt} />
                                             <RelativeTime timestamp={attempt.createdAt} />
                                             <Button
                                               size="xs"

@@ -860,6 +860,7 @@ const make = Effect.gen(function* () {
           last_error = excluded.last_error,
           repair_confirmed_at = excluded.repair_confirmed_at,
           workspace_sync_json = excluded.workspace_sync_json,
+          execution_json = excluded.execution_json,
           steps_json = excluded.steps_json,
           updated_at = excluded.updated_at,
           completed_at = excluded.completed_at

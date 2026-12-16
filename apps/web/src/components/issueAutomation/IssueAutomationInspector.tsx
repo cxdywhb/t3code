@@ -22,6 +22,7 @@ import {
   ExternalLinkIcon,
   FolderGit2Icon,
   GitBranchIcon,
+  GitCommitHorizontalIcon,
   LayersIcon,
   MessageSquareIcon,
   PlayIcon,
@@ -59,6 +60,7 @@ import {
   MenuTrigger,
 } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Skeleton } from "../ui/skeleton";
 import { Spinner } from "../ui/spinner";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
@@ -79,6 +81,7 @@ import {
   stageStepIndex,
   TaskStageGlyph,
   useActionModeLabel,
+  WorkspaceSyncBadge,
 } from "./issueAutomationPresentation";
 
 export type InspectorSubTab = "detail" | "trace";
@@ -210,7 +213,7 @@ export function IssueAutomationInspectorContent({
   readonly writingBack: boolean;
   readonly onManualWriteBack: (payload: ManualWriteBackPayload) => Promise<boolean>;
   readonly onCancelTask: (taskId: IssueAutomationTask["id"]) => void;
-  readonly onOpenThread: (threadId: ThreadId) => void;
+  readonly onOpenThread: (threadId: ThreadId, commit?: string) => void;
   readonly onEditConnector?: (() => void) | undefined;
   readonly onClose: () => void;
 }) {
@@ -271,10 +274,20 @@ export function IssueAutomationInspectorContent({
       ? activeTask.issueUrl
       : (issueDetail?.url ?? issueSummary?.url ?? activeTask?.issueUrl ?? "");
   const sync = activeTask?.workspaceSync;
-  const approvalTarget =
-    activeTask?.stage === "needs_human" && sync && !sync.waitingOn
-      ? `${sync.branch}@${issueAutomationRepairTargetHead(sync)}`
-      : null;
+  const repairThreadId = sync?.resolutionThreadId ?? activeTask?.primaryThreadId;
+  const targetHead =
+    sync?.committedHead ??
+    sync?.waitingOn?.head ??
+    (sync && activeTask?.stage === "needs_human"
+      ? issueAutomationRepairTargetHead(sync)
+      : undefined);
+  const pendingSync = activeTask?.stage === "needs_human" && sync?.status === "pending";
+  const awaitingCode =
+    sync?.status === "pending" || (activeTask?.execution?.requiresWorkspaceSync && !sync);
+  const retryWriteBack =
+    activeTask?.stage === "needs_human" &&
+    sync?.status === "committed" &&
+    (sync.resolveAfterCommit || sync.commentAfterCommit);
   const targetIssueKey = issueDetail?.key ?? issueSummary?.key ?? activeTask?.issueKey ?? null;
   const formattedBugKey = formatIssueNumber(displayKey, targetIssueKey ?? undefined);
 
@@ -868,7 +881,14 @@ export function IssueAutomationInspectorContent({
                   { idx: 6, label: gt`Done` },
                 ].map((step) => {
                   const currentIdx = stageStepIndex(activeTask.stage);
-                  const done = currentIdx > step.idx || activeTask.stage === "completed";
+                  const done =
+                    step.idx === 5
+                      ? Boolean(activeTask.commentSyncedAt || activeTask.stateSyncedAt)
+                      : step.idx === 4
+                        ? Boolean(activeTask.reviewReport)
+                        : step.idx === 3
+                          ? Boolean(activeTask.diagnosisReport)
+                          : currentIdx > step.idx || activeTask.stage === "completed";
                   const current = currentIdx === step.idx && isStageActive(activeTask.stage);
                   return (
                     <div key={step.idx} className="flex min-w-0 items-center gap-1.5">
@@ -898,19 +918,101 @@ export function IssueAutomationInspectorContent({
                 })}
               </div>
 
-              {sync?.message || approvalTarget ? (
-                <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-                  {sync?.message ? <p>{sync.message}</p> : null}
-                  {approvalTarget ? <code className="break-all">{approvalTarget}</code> : null}
-                  {sync?.resolutionThreadId ? (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      onClick={() => onOpenThread(sync.resolutionThreadId!)}
-                    >
-                      <MessageSquareIcon className="size-3.5" />
-                      <T>Open thread</T>
-                    </Button>
+              {sync || activeTask.execution?.repairPreparation ? (
+                <div className="mt-3 space-y-2 rounded-xl border border-border/70 p-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <GitBranchIcon className="size-3.5 text-muted-foreground" />
+                    <span className="font-medium">
+                      <T>Code sync</T>
+                    </span>
+                    <WorkspaceSyncBadge task={activeTask} />
+                    {activeTask.commentSyncedAt || activeTask.stateSyncedAt ? (
+                      <Badge variant="outline" size="sm">
+                        <T>Synced to ZenTao</T>
+                      </Badge>
+                    ) : null}
+                  </div>
+                  {sync ? (
+                    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+                      <dt className="text-muted-foreground">
+                        <T>Repair commit</T>
+                      </dt>
+                      <dd>
+                        <SharedTooltipTrigger
+                          label={sync.repair}
+                          render={
+                            repairThreadId ? (
+                              <InlineButton
+                                aria-label={gt`View commit ${{ sha: sync.repair }}`}
+                                onClick={() => onOpenThread(repairThreadId, sync.repair)}
+                              />
+                            ) : (
+                              <span />
+                            )
+                          }
+                        >
+                          {repairThreadId ? <GitCommitHorizontalIcon className="size-3.5" /> : null}
+                          <code>{sync.repair.slice(0, 12)}</code>
+                        </SharedTooltipTrigger>
+                      </dd>
+                      <dt className="text-muted-foreground">
+                        <T>Target branch</T>
+                      </dt>
+                      <dd className="break-all">
+                        {sync.committedHead ? (
+                          <SharedTooltipTrigger label={sync.committedHead} render={<code />}>
+                            {sync.branch}@{sync.committedHead.slice(0, 12)}
+                          </SharedTooltipTrigger>
+                        ) : (
+                          <code>
+                            {sync.branch}
+                            {targetHead ? `@${targetHead}` : ""}
+                          </code>
+                        )}
+                      </dd>
+                    </dl>
+                  ) : null}
+                  {sync?.message && activeTask.stage !== "cancelled" ? (
+                    <p className="break-words leading-relaxed text-muted-foreground">
+                      {sync.message}
+                    </p>
+                  ) : null}
+                  {pendingSync && (sync.resolveAfterCommit || sync.commentAfterCommit) ? (
+                    <p className="leading-relaxed">
+                      {sync.resolveAfterCommit ? (
+                        <T>After sync, ZenTao will mark the bug as resolved.</T>
+                      ) : (
+                        <T>After sync, the report will be posted to ZenTao.</T>
+                      )}
+                    </p>
+                  ) : null}
+                  {(pendingSync && !sync.waitingOn) || sync?.resolutionThreadId ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {pendingSync && !sync.waitingOn ? (
+                        <Button
+                          size="xs"
+                          className="max-w-full"
+                          disabled={dispatching || !canWriteBack || !onConfirmRepair}
+                          onClick={() => onConfirmRepair?.(activeTask)}
+                        >
+                          <span className="truncate">
+                            {sync.blocker === "git_error"
+                              ? gt`Retry sync to ${{ branch: sync.branch }}`
+                              : gt`Confirm commit to ${{ branch: sync.branch }}`}
+                          </span>
+                        </Button>
+                      ) : null}
+                      {sync?.resolutionThreadId ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          onClick={() => onOpenThread(sync.resolutionThreadId!)}
+                        >
+                          <MessageSquareIcon className="size-3.5" />
+                          <T>Open thread</T>
+                        </Button>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
               ) : null}
@@ -937,20 +1039,15 @@ export function IssueAutomationInspectorContent({
                 }
                 keepMounted
                 actions={
-                  (activeTask.workspaceSync?.status === "pending" ||
-                    activeTask.workspaceSync?.resolveAfterCommit) &&
-                  activeTask.stage === "needs_human" ? (
-                    activeTask.workspaceSync.waitingOn ? null : (
-                      <Button
-                        size="xs"
-                        disabled={dispatching || !canWriteBack || !onConfirmRepair}
-                        onClick={() => onConfirmRepair?.(activeTask)}
-                      >
-                        {activeTask.workspaceSync.status === "committed"
-                          ? gt`Retry now`
-                          : gt`Confirm commit to ${{ branch: activeTask.workspaceSync.branch }}`}
-                      </Button>
-                    )
+                  activeTask.stage === "writing_back" ||
+                  (!onStartRepair && awaitingCode) ? null : retryWriteBack ? (
+                    <Button
+                      size="xs"
+                      disabled={dispatching || !canWriteBack || !onConfirmRepair}
+                      onClick={() => onConfirmRepair?.(activeTask)}
+                    >
+                      <T>Retry ZenTao write-back</T>
+                    </Button>
                   ) : onStartRepair ? (
                     <Button size="xs" disabled={dispatching} onClick={onStartRepair}>
                       {activeTask.repairOfTaskId !== undefined ? (
@@ -963,7 +1060,7 @@ export function IssueAutomationInspectorContent({
                     activeTask.stage === "needs_human" && onConfirmRepair ? (
                       <Button
                         size="xs"
-                        disabled={dispatching}
+                        disabled={dispatching || (sync !== undefined && !canWriteBack)}
                         onClick={() => onConfirmRepair(activeTask)}
                       >
                         <T>Confirm repair</T>

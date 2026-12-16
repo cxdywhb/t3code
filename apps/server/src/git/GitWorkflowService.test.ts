@@ -95,10 +95,22 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
           "fix issue",
           confirmed,
         );
-      assert.equal((yield* sync("main")).status, "pending");
+      const main = yield* sync("main");
+      assert.equal(main.status, "pending");
+      assert.equal(main.blocker, "protected_branch");
+      assert.isUndefined(main.waitingOn);
       assert.equal(yield* git(["rev-parse", "HEAD"]), base);
       yield* git(["switch", "-c", "feature"]);
       assert.equal((yield* sync("main", true)).status, "pending");
+      const lock = `${cwd}/.git/index.lock`;
+      yield* fs.writeFileString(lock, "another process");
+      const locked = yield* sync("feature");
+      assert.equal(locked.status, "pending");
+      assert.equal(locked.blocker, "git_busy");
+      assert.equal(locked.confirmationHead, base);
+      assert.equal(yield* fs.readFileString(lock), "another process");
+      assert.equal(yield* git(["rev-parse", "HEAD"]), base);
+      yield* fs.remove(lock);
       yield* fs.writeFileString(`${cwd}/unrelated`, "staged");
       yield* git(["add", "unrelated"]);
       yield* fs.writeFileString(`${cwd}/unrelated`, "unstaged");
@@ -115,7 +127,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       assert.isFalse(
         yield* workflow.repairPathsBusy(cwd, waiting.waitingOn.head, waiting.waitingOn.tree),
       );
-      assert.equal((yield* sync("feature")).status, "committed");
+      const applied = yield* sync("feature");
+      assert.equal(applied.status, "committed");
+      assert.equal(applied.confirmationHead, base);
+      assert.equal(applied.committedHead, yield* git(["rev-parse", "HEAD"]));
       assert.deepEqual(yield* fs.readFile(`${cwd}/new.bin`), Uint8Array.from([0, 1, 255]));
       assert.equal(yield* git(["diff", "--name-only", "HEAD^", "HEAD"]), "file\nnew.bin");
       assert.equal(yield* git(["show", ":unrelated"]), "staged");
@@ -142,7 +157,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
         "confirmationHead" in staleApproval && staleApproval.confirmationHead,
         published,
       );
-      assert.equal((yield* sync("feature", true)).status, "committed");
+      const repeated = yield* sync("feature", true);
+      assert.equal(repeated.status, "committed");
+      assert.equal(repeated.committedHead, published);
       assert.equal(yield* git(["rev-parse", "HEAD"]), published);
       yield* git(["remote", "add", "origin", cwd]);
       yield* git(["update-ref", "refs/remotes/origin/feature", base]);

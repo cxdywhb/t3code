@@ -166,6 +166,55 @@ export function TaskStageGlyph({
   );
 }
 
+export function WorkspaceSyncBadge({ task }: { readonly task: IssueAutomationTask }) {
+  const sync = task.workspaceSync;
+  if (!sync) {
+    if (task.execution?.repairPreparation === "no_changes")
+      return (
+        <Badge variant="outline" size="sm">
+          <T>No code changes</T>
+        </Badge>
+      );
+    if (task.execution?.repairPreparation === "failed")
+      return (
+        <Badge variant="error" size="sm">
+          <T>Commit failed</T>
+        </Badge>
+      );
+    return null;
+  }
+  if (sync.status === "committed")
+    return (
+      <Badge variant="success" size="sm">
+        <T>Code synced</T>
+      </Badge>
+    );
+  if (task.stage === "needs_human") {
+    if (sync.waitingOn)
+      return (
+        <Badge variant="info" size="sm">
+          <T>Sync pending</T>
+        </Badge>
+      );
+    if (sync.blocker === "git_error")
+      return (
+        <Badge variant="error" size="sm">
+          <T>Sync failed</T>
+        </Badge>
+      );
+    return (
+      <Badge variant="warning" size="sm">
+        <T>Sync needs approval</T>
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" size="sm">
+      <T>Repair saved</T>
+    </Badge>
+  );
+}
+
 export function StageBadge({
   stage,
   size = "sm",

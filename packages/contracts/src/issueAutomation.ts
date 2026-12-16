@@ -232,8 +232,27 @@ export type IssueAutomationStepLog = typeof IssueAutomationStepLog.Type;
 export const IssueAutomationWorkspaceSync = Schema.Struct({
   requireValidatedBase: Schema.optionalKey(Schema.Boolean),
   resolveAfterCommit: Schema.optionalKey(Schema.Boolean),
+  commentAfterCommit: Schema.optionalKey(Schema.Boolean),
   requiresConfirmation: Schema.optionalKey(Schema.Boolean),
   confirmationHead: Schema.optionalKey(TrimmedNonEmptyString),
+  committedHead: Schema.optionalKey(TrimmedNonEmptyString),
+  blocker: Schema.optionalKey(
+    Schema.Literals([
+      "report_missing",
+      "evidence_missing",
+      "evidence_conflict",
+      "validation",
+      "review_unavailable",
+      "review_rejected",
+      "review_changed",
+      "branch_changed",
+      "protected_branch",
+      "conflict",
+      "git_busy",
+      "git_error",
+      "interrupted",
+    ]),
+  ),
   resolutionThreadId: Schema.optionalKey(ThreadId),
   resolutionRunId: Schema.optionalKey(RunId),
   resolution: Schema.optionalKey(
@@ -245,7 +264,13 @@ export const IssueAutomationWorkspaceSync = Schema.Struct({
     }),
   ),
   waitingOn: Schema.optionalKey(
-    Schema.Struct({ head: Schema.String, tree: Schema.String, approved: Schema.Boolean }),
+    Schema.Struct({
+      head: Schema.String,
+      tree: Schema.String,
+      approved: Schema.Boolean,
+      // A missing counter means we are only watching dirty paths, without attempting a write.
+      attempts: Schema.optionalKey(Schema.Int),
+    }),
   ),
   branch: Schema.String,
   base: Schema.String,
@@ -265,6 +290,8 @@ export const IssueAutomationExecution = Schema.Struct({
   requiresWorkspaceSync: Schema.Boolean,
   autoWriteComment: Schema.Boolean,
   reviewRequired: Schema.Boolean,
+  repairTarget: Schema.optionalKey(Schema.Struct({ branch: Schema.String, base: Schema.String })),
+  repairPreparation: Schema.optionalKey(Schema.Literals(["no_changes", "failed"])),
 });
 export const IssueAutomationTask = Schema.Struct({
   execution: Schema.optionalKey(IssueAutomationExecution),

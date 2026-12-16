@@ -15,6 +15,7 @@ import {
   type IssueAutomationTask,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { createMemoryHistory } from "@tanstack/react-router";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -24,16 +25,21 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { AppRoot } from "~/AppRoot";
+import { selectThreadDiffPanelSelection, useDiffPanelStore } from "~/diffPanelStore";
+import { selectActiveRightPanel, useRightPanelStore } from "~/rightPanelStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { getRouter } from "~/router";
 import {
   CLAUDE_PROVIDER,
   CODEX_PROVIDER,
+  ENVIRONMENT_ID,
   PROJECT_ID,
   answerRpc,
   installFakeEnvironment,
+  threadWithHistory,
   type FakeDriver,
+  type FakeThread,
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
 
@@ -46,12 +52,12 @@ vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
-async function mountWorkbench(stack: AsyncDisposableStack) {
+async function mountWorkbench(stack: AsyncDisposableStack, threads: FakeThread[] = []) {
   appAtomRegistry.reset();
   stack.defer(() => appAtomRegistry.reset());
   const wearId = ProjectId.make("wear");
   stack.use(
-    installFakeEnvironment([], {
+    installFakeEnvironment(threads, {
       extraProjects: [{ id: wearId, title: "Wear" }],
       capabilities: { issueAutomationRepair: true, issueAutomationResolveAfterCommit: true },
       providers: [
@@ -666,6 +672,7 @@ it("confirms and syncs a repair from its diagnosis report", async () => {
     .element(page.getByRole("button", { name: "Sync repair to ZenTao" }))
     .not.toBeInTheDocument();
   await expect.element(page.getByText("Waiting for local edits")).toBeVisible();
+  await expect.element(page.getByText("Sync pending").first()).toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "Confirm commit to main" }))
     .not.toBeInTheDocument();
@@ -674,11 +681,23 @@ it("confirms and syncs a repair from its diagnosis report", async () => {
     workspaceSync: { branch: "main", base: "older-target", repair: "repair", status: "pending" },
   });
   await expect.element(page.getByText("main@older-target")).toBeVisible();
+  publish({
+    ...repair,
+    workspaceSync: {
+      ...repair.workspaceSync,
+      message: "Git needs attention",
+      blocker: "git_error",
+    },
+  });
+  await expect.element(page.getByRole("button", { name: "Retry sync to main" })).toBeVisible();
+  await expect.element(page.getByText("Sync failed").first()).toBeVisible();
   publish(repair);
   await expect.element(page.getByText("Waiting for approval on main")).toBeVisible();
   await expect.element(page.getByText("main@abc123def4567890")).toBeVisible();
   await page.getByRole("button", { name: "Confirm commit to main" }).click();
   await expect.element(page.getByText("Committed to main")).toBeVisible();
+  await expect.element(page.getByText("Code synced").first()).toBeVisible();
+  await expect.element(page.getByText("Synced to ZenTao")).not.toBeInTheDocument();
   expect(confirm).toHaveBeenCalledWith({
     taskId: repair.id,
     workspaceBranch: "main",
@@ -725,6 +744,31 @@ it("confirms and syncs a repair from its diagnosis report", async () => {
     connectorId,
     action: { kind: "sync_repair", taskId: repair.id, writeComment: true, resolvedBuild: "7" },
   });
+});
+
+it("opens the saved repair commit in the associated thread without approving it", async () => {
+  await using stack = new AsyncDisposableStack();
+  const thread = threadWithHistory("saved-repair", 1);
+  const { repair, publish, confirm, writeBack } = await mountWorkbench(stack, [thread]);
+  const sha = "1234567890abcdef1234567890abcdef12345678";
+  await page.getByRole("button", { name: /^Runs/ }).click();
+  publish({
+    ...repair,
+    primaryThreadId: thread.id,
+    workspaceSync: { ...repair.workspaceSync, repair: sha, blocker: "evidence_missing" },
+  });
+  await page.getByRole("button", { name: "Review repair" }).click();
+  await page.getByRole("button", { name: `View commit ${sha}` }).click();
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, ref)).toBe("diff");
+  expect(
+    selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, ref),
+  ).toMatchObject({
+    kind: "commit",
+    sha,
+  });
+  expect(confirm).not.toHaveBeenCalled();
+  expect(writeBack).not.toHaveBeenCalled();
 });
 
 it("opens the all-time analytics view with the keyboard", async () => {

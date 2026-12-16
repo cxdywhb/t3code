@@ -8,7 +8,7 @@ import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
 type RepairPublication = Pick<
   IssueAutomationWorkspaceSync,
-  "waitingOn" | "requiresConfirmation" | "confirmationHead"
+  "waitingOn" | "requiresConfirmation" | "confirmationHead" | "committedHead" | "blocker"
 > &
   ({ status: "pending" } | { status: "committed"; confirmationHead: string }) & {
     message: string;
@@ -34,7 +34,10 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
     new GitCommandError({ operation: "repairWorkspace", cwd, command: "git", detail });
   const resolveRepairBase = (cwd: string, ref: string) =>
     read(cwd, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]);
-  const pending = (message: string) => ({ status: "pending" as const, message });
+  const pending = (
+    message: string,
+    blocker: NonNullable<IssueAutomationWorkspaceSync["blocker"]> = "git_error",
+  ) => ({ status: "pending" as const, message, blocker });
 
   const hasStagedChanges = Effect.fn(function* (cwd: string, head: string) {
     const staged = yield* run(
@@ -227,7 +230,7 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
     sync: IssueAutomationWorkspaceSync,
     message: string,
     confirmed: boolean,
-    approvedHead?: string,
+    expectedHead?: string,
   ) {
     const root = yield* read(cwd, ["rev-parse", "--show-toplevel"]);
     return yield* withWorkspaceLease(
@@ -249,20 +252,36 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
             Effect.map((r) => r.exitCode === 0 && r.stdout.trimEnd() === branchRef),
           );
         if (!(yield* branchMatches()))
-          return pending(`请切回任务开始时的分支 ${sync.branch}，再确认同步。`);
-        const initialBlocker = yield* gitOperationBlocker(root);
-        if (initialBlocker) return pending(initialBlocker);
+          return pending(`请切回任务开始时的分支 ${sync.branch}，再确认同步。`, "branch_changed");
 
         const head = yield* resolveRepairBase(root, "HEAD");
-        const confirmAtHead = (message: string) => ({
-          ...pending(message),
+        const confirmAtHead = (
+          message: string,
+          blocker: "branch_changed" | "protected_branch" = "protected_branch",
+        ) => ({
+          ...pending(message, blocker),
           requiresConfirmation: true,
           confirmationHead: head,
         });
-        if (approvedHead !== undefined && approvedHead !== head)
-          return confirmAtHead("目标分支已偏离上次确认的提交，请重新核对后确认同步。");
+        if (expectedHead !== undefined && expectedHead !== head)
+          return confirmAtHead("目标分支已改变，请重新核对后确认同步。", "branch_changed");
         if (!confirmed && sync.requireValidatedBase && head !== sync.base)
-          return confirmAtHead("目标分支已偏离修复验证时的基线，请重新核对后确认同步。");
+          return confirmAtHead(
+            "目标分支已偏离修复验证时的基线，请重新核对后确认同步。",
+            "branch_changed",
+          );
+        const busy = (message: string) => ({
+          ...pending(message, "git_busy"),
+          confirmationHead: head,
+        });
+        if (
+          yield* fs
+            .exists(`${indexPath}.lock`)
+            .pipe(Effect.mapError(() => failure(root, "无法检查 Git 索引锁。")))
+        )
+          return busy("Git 索引暂时被占用。");
+        const initialBlocker = yield* gitOperationBlocker(root);
+        if (initialBlocker) return busy(initialBlocker);
         const alreadyApplied =
           (yield* run(root, ["merge-base", "--is-ancestor", sync.repair, head], true)).exitCode ===
           0;
@@ -294,7 +313,10 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
             "-m",
             "Prepare workspace repair conflicts",
           ]);
-          return { ...pending("正在准备自动处理修复冲突。"), conflict: { head, start, paths } };
+          return {
+            ...pending("正在准备自动处理修复冲突。", "conflict"),
+            conflict: { head, start, paths },
+          };
         }
         if (merged.exitCode !== 0 || !tree)
           return yield* failure(root, "无法计算修复差异，请检查 Git merge-tree 支持和仓库状态。");
@@ -324,12 +346,14 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
           return {
             status: "committed" as const,
             confirmationHead: head,
+            committedHead: head,
             message: `${sync.branch} 已包含该修复，无需重复提交。`,
           };
         const waitingOn = { head, tree, approved: confirmed };
         if (yield* repairPathsBusy(root, head, tree))
           return {
-            ...pending("修复涉及的文件有未提交的编辑，已保留。文件空闲后将自动重试同步。"),
+            status: "pending" as const,
+            message: "修复涉及的文件有未提交的编辑，已保留。文件空闲后将自动重试同步。",
             waitingOn,
           };
         const commit = yield* read(root, ["commit-tree", tree, "-p", head, "-m", message]);
@@ -377,22 +401,33 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
         );
         if (applied._tag === "Failure" || !applied.success.onTarget) {
           if (!(yield* branchMatches()))
-            return pending(`请切回任务开始时的分支 ${sync.branch}，再确认同步。`);
+            return pending(`请切回任务开始时的分支 ${sync.branch}，再确认同步。`, "branch_changed");
           const current = yield* resolveRepairBase(root, branchRef);
           if (current !== head)
             return {
-              ...pending("目标分支已改变，请核对后重新确认同步。"),
+              ...pending("目标分支已改变，请核对后重新确认同步。", "branch_changed"),
               requiresConfirmation: true,
               confirmationHead: current,
             };
           if (yield* repairPathsBusy(root, head, tree))
-            return { ...pending("同步期间检测到新的编辑，文件空闲后将自动重试。"), waitingOn };
+            return {
+              status: "pending",
+              message: "同步期间检测到新的编辑，文件空闲后将自动重试。",
+              waitingOn,
+            };
           const detail = applied._tag === "Failure" ? applied.failure.detail : "";
+          if (
+            /\.lock\b|cannot lock ref|index is locked|another git process|Git 索引已改变|未完成的 Git 操作|尚未写完的 Git 合并/i.test(
+              detail,
+            )
+          )
+            return busy("Git 暂时被占用或索引发生变化。请先完成当前 Git 操作并检查暂存内容。");
           return pending(`Git 同步失败，可重试。${detail.slice(-400)}`);
         }
         return {
           status: "committed" as const,
           confirmationHead: head,
+          committedHead: commit,
           message: `修复已同步到 ${sync.branch} 并提交 ${commit.slice(0, 12)}，合并由你决定。`,
         };
       }),
