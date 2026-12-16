@@ -6,6 +6,7 @@ import { ChevronDownIcon, PinIcon, PlusIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo, useState } from "react";
 
+import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { contextMenuSourceOf } from "../../contextMenuSource";
@@ -71,6 +72,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   const { group, collapsed, hiddenThreads, collectionId } = props;
   const nested = collectionId !== undefined;
   const [dragOver, setDragOver] = useState(false);
+  const [cutOffName, setCutOffName] = useState<string | null>(null);
   const canDrop =
     props.onDragProject &&
     props.draggedProject &&
@@ -166,15 +168,28 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
           className={cn("pointer-events-none shrink-0", nested ? "size-3.5" : "size-4")}
         />
-        <span
-          className={cn(
-            "min-w-0 flex-1 truncate text-sm font-medium",
-            nested ? "text-sidebar-foreground/85" : "text-sidebar-foreground/90",
-          )}
-          dir={textDirection(group.displayName)}
+        <SharedTooltipTrigger
+          render={
+            <span
+              ref={(name) => {
+                if (name === null) return;
+                return observeResize(name, () =>
+                  setCutOffName(name.scrollWidth > name.clientWidth ? group.displayName : null),
+                );
+              }}
+              className={cn(
+                "min-w-0 flex-1 truncate text-sm font-medium",
+                nested ? "text-sidebar-foreground/85" : "text-sidebar-foreground/90",
+              )}
+              dir={textDirection(group.displayName)}
+            />
+          }
+          label={group.displayName}
+          align="start"
+          disabled={cutOffName !== group.displayName}
         >
           {group.displayName}
-        </span>
+        </SharedTooltipTrigger>
         {group.pinned ? (
           <PinIcon
             aria-label={gt`Pinned`}
