@@ -149,3 +149,55 @@ it.effect("lists a server several agents share once, with each file", () =>
     Effect.provide(AgentMcpServers.layer.pipe(Layer.provideMerge(NodeServices.layer))),
   ),
 );
+
+it.effect(
+  "discovers enabled plugin servers without exposing credentials or merging distinct working directories",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const dir = path.join(home, "custom");
+      for (const name of ["one", "two", "off"]) {
+        const root = path.join(dir, "plugins", "cache", "market", name, "1");
+        yield* fs.makeDirectory(path.join(root, ".codex-plugin"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(root, ".codex-plugin", "plugin.json"),
+          JSON.stringify({ mcpServers: "./servers.json" }),
+        );
+        yield* fs.writeFileString(
+          path.join(root, "servers.json"),
+          JSON.stringify({
+            mcpServers: {
+              example: {
+                command: "node",
+                args: ["server.js"],
+                cwd: ".",
+                env: { TOKEN: "private-value" },
+              },
+            },
+          }),
+        );
+      }
+      yield* fs.writeFileString(
+        path.join(dir, "config.toml"),
+        '[plugins."one@market"]\nenabled=true\n[plugins."two@market"]\nenabled=true\n[plugins."off@market"]\nenabled=false',
+      );
+      const agent = yield* AgentMcpServers.AgentMcpServers;
+      const { servers } = yield* agent.list.pipe(
+        Effect.provideService(HostProcess.HomeDirectory, home),
+        Effect.provideService(HostProcess.Environment, { CODEX_HOME: dir }),
+      );
+      assert.deepStrictEqual(
+        servers.map(({ transport }) => transport?.type === "stdio" && transport.cwd),
+        ["one", "two"].map((name) => path.join(dir, "plugins", "cache", "market", name, "1")),
+      );
+      assert.strictEqual(
+        servers[0]?.transport?.type === "stdio" && servers[0].transport.env[0]?.value,
+        "",
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(AgentMcpServers.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+    ),
+);

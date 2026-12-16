@@ -15,7 +15,7 @@ import { isElectron } from "~/env";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useEnvironment, usePrimaryEnvironmentId } from "~/state/environments";
 import { useEnvironmentQueryRefresh } from "~/state/query";
-import { serverEnvironment } from "~/state/server";
+import { primaryServerSettingsAtom, serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { WorkspacePageHeader, WorkspacePageTitle } from "../WorkspacePageHeader";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
@@ -24,6 +24,7 @@ import { ScheduledTasksSettings } from "../settings/ScheduledTasksSettings";
 import { SettingsScopeProvider } from "../settings/SettingsScopeContext";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SidebarInset } from "../ui/sidebar";
 
 const updateConnection = createEnvironmentRpcCommand(connectionAtomRuntime, {
@@ -104,6 +105,14 @@ export function FeishuBasePage() {
   const gt = useGT();
   const environmentId = usePrimaryEnvironmentId();
   const environment = useEnvironment(environmentId);
+  const settings = useAtomValue(primaryServerSettingsAtom);
+  const connectors = Object.entries(settings?.mcpServers ?? {})
+    .filter(([, config]) => config.enabled && config.transport.type === "stdio")
+    .map(([name]) => name)
+    .toSorted();
+  const selectedConnector = settings?.feishuBaseMcpServer ?? null;
+  const saveSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
+  const [savingConnector, setSavingConnector] = useState(false);
   const canConnect = useAtomValue(updateConnection.permissionAtom(environmentId));
   const refreshTasks = useEnvironmentQueryRefresh(
     environmentId === null
@@ -135,7 +144,23 @@ export function FeishuBasePage() {
     setBusy(null);
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Read the host's MaiCo state when the workbench connects.
+  const selectConnector = async (name: string | null) => {
+    if (!connected || environmentId === null || name === null) return;
+    setSavingConnector(true);
+    setFailed(false);
+    const result = await saveSettings({
+      environmentId,
+      input: { patch: { feishuBaseMcpServer: name } },
+    });
+    if (result._tag === "Failure") {
+      setFailed(true);
+    } else {
+      await update("status");
+    }
+    setSavingConnector(false);
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Read the host's Feishu connection state when the workbench connects.
   useEffect(() => {
     if (!connected || environmentId === null) return;
     const controller = new AbortController();
@@ -154,10 +179,10 @@ export function FeishuBasePage() {
     (state?.status === "needs_consent" && state.authorizationUrl !== null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Authorization is completed by the host, outside this page.
   useEffect(() => {
-    if (!connected || !awaitingAuthorization || busy !== null) return;
+    if (!connected || !awaitingAuthorization || busy !== null || savingConnector) return;
     const timer = setTimeout(() => void update("status"), 2000);
     return () => clearTimeout(timer);
-  }, [connected, awaitingAuthorization, busy, update]);
+  }, [connected, awaitingAuthorization, busy, savingConnector, update]);
 
   const desktopConnect = isElectron && hasCloudPublicConfig();
   const refreshAfterLink = useStableCallback(() => void update("status"));
@@ -173,11 +198,31 @@ export function FeishuBasePage() {
       </WorkspacePageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
         <div className="mx-auto max-w-4xl px-4 py-5 sm:px-6">
+          {connected && environmentId !== null && connectors.length > 0 && (
+            <div className="mb-4 flex flex-wrap items-center gap-2">
+              <Select
+                value={connectors.includes(selectedConnector ?? "") ? selectedConnector : null}
+                disabled={savingConnector || busy !== null}
+                onValueChange={(value) => void selectConnector(value)}
+              >
+                <SelectTrigger aria-label={gt`Feishu MCP connector`}>
+                  <SelectValue placeholder={gt`Select a Feishu MCP connector`} />
+                </SelectTrigger>
+                <SelectPopup>
+                  {connectors.map((name) => (
+                    <SelectItem key={name} value={name}>
+                      {name}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+          )}
           {showTasks ? (
             <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border px-4 py-3">
               <div className="space-y-1">
                 <p className="text-sm font-medium">
-                  <T>MaiCo connected</T>
+                  <T>Feishu app connected</T>
                 </p>
                 {publicBlocked ? (
                   <p className="text-sm text-destructive" role="alert">
@@ -252,25 +297,37 @@ export function FeishuBasePage() {
                   <DatabaseIcon />
                 </EmptyMedia>
                 <EmptyTitle>
-                  <T>Connect MaiCo</T>
+                  <T>Connect a Feishu app</T>
                 </EmptyTitle>
                 <EmptyDescription>
                   {!connected ? (
                     <T>Select a connected environment with permission to manage its settings.</T>
                   ) : failed || state?.status === "unavailable" ? (
-                    <T>Could not check the MaiCo connection.</T>
+                    <T>Could not check the Feishu app connection.</T>
                   ) : state === null ? (
-                    <T>Checking the MaiCo connection…</T>
+                    <T>Checking the Feishu app connection…</T>
                   ) : state.status === "missing" ? (
-                    <T>Install the MaiCo Feishu connector on this environment, then check again.</T>
+                    <T>
+                      Add a compatible stdio MCP server in the environment, then select it here.
+                    </T>
                   ) : awaitingAuthorization ? (
                     <T>Approve access in Feishu to continue.</T>
                   ) : (
-                    <T>Authorize MaiCo to read Feishu Base records for your analysis tasks.</T>
+                    <T>
+                      Authorize a Feishu app to read Feishu Base records for your analysis tasks.
+                    </T>
                   )}
                 </EmptyDescription>
               </EmptyHeader>
               <div className="flex flex-wrap justify-center gap-2">
+                {connected && environmentId !== null && (
+                  <Button
+                    variant="outline"
+                    render={<Link to="/settings/tools" search={{ machine: environmentId }} />}
+                  >
+                    <T>Open MCP settings</T>
+                  </Button>
+                )}
                 {state?.authorizationUrl ? (
                   <Button
                     render={<a href={state.authorizationUrl} target="_blank" rel="noreferrer" />}
@@ -280,15 +337,15 @@ export function FeishuBasePage() {
                 ) : null}
                 {state?.status === "disconnected" || state?.status === "needs_consent" ? (
                   <Button
-                    disabled={!connected || busy !== null}
+                    disabled={!connected || busy !== null || savingConnector}
                     onClick={() => void update("connect")}
                   >
-                    <T>Authorize MaiCo</T>
+                    <T>Authorize Feishu app</T>
                   </Button>
                 ) : null}
                 <Button
                   variant="outline"
-                  disabled={!connected || busy !== null}
+                  disabled={!connected || busy !== null || savingConnector}
                   onClick={() => void update("status")}
                 >
                   <T>Check connection</T>

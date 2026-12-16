@@ -173,6 +173,7 @@ function sameAddress(found: McpServerTransport, saved: McpServerTransport): bool
   }
   return (
     found.command === saved.command &&
+    found.cwd === saved.cwd &&
     found.args.length === saved.args.length &&
     found.args.every((arg, index) => arg === saved.args[index])
   );

@@ -1931,7 +1931,7 @@ function ScheduledTaskEditorForm({
     } else if (result._tag !== "Failure" || !isAtomCommandInterrupted(result)) {
       reportFailure(
         gt`Could not read Feishu form`,
-        gt`Check the form share link and MaiCo access, then try again.`,
+        gt`Check the form share link and Feishu permissions, then try again.`,
       );
     }
   };

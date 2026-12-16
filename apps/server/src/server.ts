@@ -1007,6 +1007,7 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.merge(
       layerPullRequestService,
       FeishuBaseConnection.layer.pipe(
+        Layer.provide(layerServerSettings),
         Layer.provide(layerRelayClient),
         Layer.provide(layerScheduledTaskWebhookOrigin),
       ),

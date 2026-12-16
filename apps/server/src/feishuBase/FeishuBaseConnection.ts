@@ -24,20 +24,24 @@ import { HttpClient } from "effect/http";
 import * as CliTokenManager from "../cloud/CliTokenManager.ts";
 import { CloudLink } from "../cloud/CloudLink.ts";
 import { hasCloudPublicConfig } from "../cloud/publicConfig.ts";
+import { expandEnvironmentReferences } from "../mcp/mcpEnvironmentReferences.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import { ScheduledTaskWebhookOrigin } from "../scheduledTasks/ScheduledTaskService.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { readFeishuFormDetail } from "./formDetail.ts";
 
 const decodeManifest = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      mcpServers: Schema.Struct({
-        "ym-feishu-connector": Schema.Struct({
-          command: Schema.Literal("uv"),
-          args: Schema.Array(Schema.String),
+      mcpServers: Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          command: Schema.String,
+          args: Schema.optionalKey(Schema.Array(Schema.String)),
+          env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
         }),
-      }),
+      ),
     }),
   ),
 );
@@ -46,6 +50,7 @@ const connectionSchema = Schema.Struct({
   authorization_url: Schema.optionalKey(Schema.String),
   error: Schema.optionalKey(Schema.Struct({ code: Schema.String })),
 });
+const encodeLaunch = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeConnection = Schema.decodeUnknownOption(connectionSchema);
 const decodeConnectionJson = Schema.decodeUnknownOption(Schema.fromJsonString(connectionSchema));
 
@@ -78,6 +83,10 @@ const make = Effect.gen(function* () {
   const relayClient = yield* RelayClient;
   const home = yield* HostProcess.HomeDirectory;
   const platform = yield* HostProcess.Platform;
+  const env = yield* HostProcess.Environment;
+  const settings = yield* ServerSettingsService;
+  let activeLaunch: string | undefined;
+  let authorizationOrigin: string | undefined;
   let client: Client | undefined;
   let consentUrl: string | null = null;
   let connectAuthorization: FeishuBaseConnectionState["connectAuthorization"];
@@ -88,87 +97,127 @@ const make = Effect.gen(function* () {
     }),
   );
 
-  // 授权回环监听属于 MaiCo 进程，浏览器回调前必须保持同一个 MCP 会话。
-  const getClient = Effect.fn("FeishuBaseConnection.getClient")(function* () {
-    if (client) return client;
-    const env = yield* HostProcess.Environment;
-    const plugins = path.join(
-      env.CODEX_HOME || path.join(home, ".codex"),
-      "plugins",
-      "cache",
-      "ym-maico-marketplace",
-      "ym-wiki-skills",
-    );
-    const versions = yield* fs.readDirectory(plugins).pipe(Effect.orElseSucceed(() => []));
-    const sorted = versions
-      .filter((entry) => /^\d+\.\d+\.\d+(?:[-.\w]*)?$/.test(entry))
-      .toSorted((a, b) => b.localeCompare(a, "en", { numeric: true }));
-    for (const version of sorted) {
-      const pluginRoot = path.join(plugins, version);
-      const raw = yield* fs
-        .readFileString(path.join(pluginRoot, ".mcp.json"))
-        .pipe(Effect.orElseSucceed(() => ""));
-      if (!raw) continue;
-      const manifest = decodeManifest(raw);
-      if (manifest._tag === "None") continue;
-      const entry = manifest.value.mcpServers["ym-feishu-connector"];
-      const transport = new StdioClientTransport({
-        command: entry.command,
-        args: [...entry.args],
-        cwd: pluginRoot,
-        stderr: "ignore",
-        env: {
-          ...getDefaultEnvironment(),
-          PATH: [path.join(home, ".local", "bin"), "/opt/homebrew/bin", env.PATH ?? ""].join(
-            platform === "win32" ? ";" : ":",
-          ),
-          PLUGIN_ROOT: pluginRoot,
-        },
-      });
-      const next = new Client({ name: "t3code-feishu-base", version: "1" });
-      next.onclose = () => {
-        if (client === next) client = undefined;
+  // 使用环境级配置，防止项目目录或任务内容指定要执行的命令。
+  const readLaunch = Effect.fn("FeishuBaseConnection.readLaunch")(function* () {
+    const current = yield* settings.getSettings.pipe(Effect.option);
+    if (current._tag === "None") return null;
+    const connectorName = current.value.feishuBaseMcpServer;
+    if (connectorName) {
+      const configured = current.value.mcpServers[connectorName];
+      if (!configured?.enabled) return undefined;
+      const { servers } = expandEnvironmentReferences(
+        [{ name: connectorName, transport: configured.transport }],
+        (name) => env[name],
+      );
+      const transport = servers[0]?.transport;
+      if (transport?.type !== "stdio") return null;
+      return {
+        command: transport.command,
+        ...(transport.cwd ? { cwd: transport.cwd } : {}),
+        args: [...transport.args],
+        env: Object.fromEntries(transport.env.map(({ name, value }) => [name, value])),
       };
-      const opened = yield* Effect.promise(async () => {
-        try {
-          await next.connect(transport, { timeout: 15_000 });
-          return true;
-        } catch {
-          await transport.close().catch(() => undefined);
-          return false;
-        }
-      });
-      if (opened) client = next;
-      return opened ? next : null;
     }
-    return undefined;
+
+    const manifestPath = env.T3_FEISHU_CONNECTOR_CONFIG;
+    if (!manifestPath) return undefined;
+    if (!path.isAbsolute(manifestPath)) return null;
+    const raw = yield* fs.readFileString(manifestPath).pipe(Effect.orElseSucceed(() => ""));
+    const manifest = decodeManifest(raw);
+    if (manifest._tag === "None") return null;
+    const entry = manifest.value.mcpServers[env.T3_FEISHU_CONNECTOR_NAME || "feishu-connector"];
+    if (!entry?.command) return null;
+    const cwd = path.dirname(manifestPath);
+    return {
+      command: entry.command,
+      args: [...(entry.args ?? [])],
+      cwd,
+      env: { PLUGIN_ROOT: cwd, ...entry.env } as Record<string, string>,
+    };
   });
 
-  // 补授权与初次连接使用不同的 MaiCo 工具，轮询期间保留补授权入口。
+  // 同一配置复用授权会话。停用或修改配置后，下次检查使用新设置。
+  const getClient = Effect.fn("FeishuBaseConnection.getClient")(function* () {
+    const launch = yield* readLaunch();
+    const fingerprint = yield* encodeLaunch(launch ?? null).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (client && fingerprint !== undefined && activeLaunch === fingerprint) return client;
+    const previous = client;
+    client = undefined;
+    consentUrl = null;
+    activeLaunch = fingerprint;
+    authorizationOrigin = URL.parse(
+      launch?.env.T3_FEISHU_AUTHORIZATION_ORIGIN ?? env.T3_FEISHU_AUTHORIZATION_ORIGIN ?? "",
+    )?.origin;
+    if (previous) yield* Effect.promise(() => previous.close().catch(() => undefined));
+    if (!launch) return launch;
+
+    const transport = new StdioClientTransport({
+      ...launch,
+      stderr: "ignore",
+      env: {
+        ...getDefaultEnvironment(),
+        PATH: [path.join(home, ".local", "bin"), "/opt/homebrew/bin", env.PATH ?? ""].join(
+          platform === "win32" ? ";" : ":",
+        ),
+        ...launch.env,
+      },
+    });
+    const next = new Client({ name: "t3code-feishu-base", version: "1" });
+    next.onclose = () => {
+      if (client === next) client = undefined;
+    };
+    const opened = yield* Effect.promise(async () => {
+      try {
+        await next.connect(transport, { timeout: 15_000 });
+        return true;
+      } catch {
+        await transport.close().catch(() => undefined);
+        return false;
+      }
+    });
+    if (opened) client = next;
+    return opened ? next : null;
+  });
+
+  // 补授权与初次连接使用不同的连接器工具，轮询期间保留补授权入口。
   const readConnection = Effect.fn("FeishuBaseConnection.readConnection")(function* (
     tool: ConnectorTool,
   ) {
     const current = yield* getClient();
     if (current === undefined) return connection("missing");
-    if (current === null) return connection("unavailable", "MAICO_MCP_UNAVAILABLE");
+    if (current === null) return connection("unavailable", "FEISHU_CONNECTOR_MCP_UNAVAILABLE");
     const result = yield* Effect.tryPromise({
       try: (signal) =>
         current.callTool({ name: tool, arguments: {} }, CallToolResultSchema, {
           signal,
           timeout: 15_000,
         }),
-      catch: () => "MAICO_MCP_UNAVAILABLE" as const,
+      catch: () => "FEISHU_CONNECTOR_MCP_UNAVAILABLE" as const,
     }).pipe(Effect.option);
-    if (result._tag === "None") return connection("unavailable", "MAICO_MCP_UNAVAILABLE");
+    if (result._tag === "None")
+      return connection("unavailable", "FEISHU_CONNECTOR_MCP_UNAVAILABLE");
     const message = CallToolResultSchema.safeParse(result.value);
-    if (!message.success) return connection("unavailable", "MAICO_INVALID_STATUS");
+    if (!message.success) return connection("unavailable", "FEISHU_CONNECTOR_INVALID_STATUS");
     const decoded = message.data.structuredContent
       ? decodeConnection(message.data.structuredContent)
       : decodeConnectionJson(message.data.content.find((item) => item.type === "text")?.text);
-    if (decoded._tag === "None") return connection("unavailable", "MAICO_INVALID_STATUS");
+    if (decoded._tag === "None")
+      return connection("unavailable", "FEISHU_CONNECTOR_INVALID_STATUS");
     const value = decoded.value;
     const url = URL.parse(value.authorization_url ?? "");
-    const authorizationUrl = url?.origin === "https://maico.iyunmai.com" ? url.href : null;
+    const authorizationUrl =
+      url?.protocol === "https:" &&
+      !url.username &&
+      !url.password &&
+      url.origin === authorizationOrigin
+        ? url.href
+        : null;
+    if (value.authorization_url && authorizationUrl === null) {
+      consentUrl = null;
+      return connection("unavailable", "FEISHU_CONNECTOR_INVALID_AUTHORIZATION_ORIGIN");
+    }
     if (value.status === "NEEDS_CONSENT") {
       consentUrl = authorizationUrl ?? consentUrl;
       return connection("needs_consent", null, consentUrl);
@@ -180,7 +229,7 @@ const make = Effect.gen(function* () {
     if (value.status === "NOT_CONNECTED" || value.error?.code === "AUTHORIZATION_REQUIRED") {
       return connection("disconnected", value.error?.code ?? null);
     }
-    return connection("unavailable", value.error?.code ?? "MAICO_UNAVAILABLE");
+    return connection("unavailable", value.error?.code ?? "FEISHU_CONNECTOR_UNAVAILABLE");
   });
 
   // 授权等待跨越多个 RPC，由服务生命周期管理，并供重新打开页面后继续查询。
@@ -225,7 +274,7 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  // 仅在 MaiCo 已准备好且环境允许公开 Webhook 时发起设备授权。
+  // 仅在 飞书连接器已准备好且环境允许公开 Webhook 时发起设备授权。
   const update = Effect.fn("FeishuBaseConnection.update")(function* (action: Action) {
     const currentAuth = yield* readConnection("feishu_connection_status");
     const auth =
@@ -262,7 +311,7 @@ const make = Effect.gen(function* () {
     } satisfies FeishuBaseConnectionState;
   }, lock.withPermits(1));
 
-  // 复用已经授权的 MaiCo 会话，只执行表单详情查询。
+  // 复用已经授权的 飞书连接器会话，只执行表单详情查询。
   const readForm = Effect.fn("FeishuBaseConnection.readForm")(function* (
     url: string,
   ): Effect.fn.Return<FeishuBaseFormResult> {
@@ -282,7 +331,7 @@ const make = Effect.gen(function* () {
           CallToolResultSchema,
           { signal, timeout: 30_000 },
         ),
-      catch: () => "MAICO_MCP_UNAVAILABLE" as const,
+      catch: () => "FEISHU_CONNECTOR_MCP_UNAVAILABLE" as const,
     }).pipe(Effect.option);
     if (result._tag === "None") return { status: "unavailable", reason: "connector_unavailable" };
     const message = CallToolResultSchema.safeParse(result.value);

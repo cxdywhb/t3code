@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { readFeishuFormDetail } from "./formDetail.ts";
 
 describe("readFeishuFormDetail", () => {
-  it("reads MaiCo's form detail envelope and keeps conditional required questions", () => {
+  it("reads the connector's form detail envelope and keeps conditional required questions", () => {
     const structuredContent = {
       exit_code: 0,
       result: {

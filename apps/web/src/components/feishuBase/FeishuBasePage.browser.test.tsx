@@ -1,5 +1,10 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { EnvironmentId, type FeishuBaseConnectionState } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  type FeishuBaseConnectionState,
+  type ServerSettings,
+} from "@t3tools/contracts";
 import { AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -8,32 +13,34 @@ import { serverEnvironment } from "~/state/server";
 import { act, render } from "../../../test/render";
 import { FeishuBasePage } from "./FeishuBasePage";
 
-const { configured, auth, openAuthPrompt, readCachedTask, reconcile, run } = vi.hoisted(() => {
-  let signedIn = false;
-  const listeners = new Set<() => void>();
-  return {
-    configured: vi.fn(() => false),
-    auth: {
-      read: () => signedIn,
-      subscribe: (listener: () => void) => {
-        listeners.add(listener);
-        return () => {
-          listeners.delete(listener);
-        };
+const { configured, auth, openAuthPrompt, readCachedTask, readSettings, reconcile, run } =
+  vi.hoisted(() => {
+    let signedIn = false;
+    const listeners = new Set<() => void>();
+    return {
+      configured: vi.fn(() => false),
+      auth: {
+        read: () => signedIn,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+        set: (value: boolean) => {
+          signedIn = value;
+          for (const listener of listeners) listener();
+        },
       },
-      set: (value: boolean) => {
-        signedIn = value;
-        for (const listener of listeners) listener();
-      },
-    },
-    openAuthPrompt: vi.fn(),
-    readCachedTask: vi.fn<() => { tasks: Array<{ webhook: { url: string | null } }> }>(() => ({
-      tasks: [],
-    })),
-    reconcile: vi.fn(),
-    run: vi.fn(),
-  };
-});
+      openAuthPrompt: vi.fn(),
+      readCachedTask: vi.fn<() => { tasks: Array<{ webhook: { url: string | null } }> }>(() => ({
+        tasks: [],
+      })),
+      readSettings: vi.fn<() => ServerSettings | undefined>(() => undefined),
+      reconcile: vi.fn(),
+      run: vi.fn(),
+    };
+  });
 
 vi.mock("~/env", async (original) => ({
   ...(await original<typeof import("~/env")>()),
@@ -91,9 +98,14 @@ vi.mock("~/state/server", async (original) => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
   const module = await original<typeof import("~/state/server")>();
   const taskList = Atom.make(() => AsyncResult.success(readCachedTask()));
+  const settings = Atom.make(() => readSettings());
   return {
     ...module,
-    serverEnvironment: { ...module.serverEnvironment, scheduledTasksLive: () => taskList },
+    primaryServerSettingsAtom: settings,
+    serverEnvironment: {
+      ...module.serverEnvironment,
+      scheduledTasksLive: () => taskList,
+    },
   };
 });
 vi.mock("../settings/ScheduledTasksSettings", () => ({ ScheduledTasksSettings: () => null }));
@@ -118,6 +130,50 @@ function CachedTaskUrl() {
     </span>
   );
 }
+
+it("offers MCP setup while checking an unconfigured environment", async () => {
+  const status = Promise.withResolvers<{ _tag: "Success"; value: FeishuBaseConnectionState }>();
+  run.mockReset().mockReturnValue(status.promise);
+
+  await using screen = await render(<FeishuBasePage />);
+  await expect
+    .element(screen.getByRole("link", { name: "Open MCP settings" }))
+    .toHaveAttribute("href", "/settings/tools?machine=laptop");
+  await act(async () =>
+    status.resolve({ _tag: "Success", value: { ...ready, status: "missing" } }),
+  );
+  await expect
+    .element(screen.getByText(/Add a compatible stdio MCP server in the environment/))
+    .toBeVisible();
+});
+
+it("saves a configured connector with a custom name", async () => {
+  readSettings.mockReturnValue({
+    ...DEFAULT_SERVER_SETTINGS,
+    mcpServers: {
+      "my-workspace-app": {
+        enabled: true,
+        transport: { type: "stdio", command: "/example/connector", args: [], env: [] },
+      },
+    },
+  });
+  run.mockReset().mockResolvedValue({ _tag: "Success", value: { ...ready, status: "missing" } });
+  try {
+    await using screen = await render(
+      <RegistryContext.Provider value={AtomRegistry.make()}>
+        <FeishuBasePage />
+      </RegistryContext.Provider>,
+    );
+    await screen.getByRole("combobox", { name: "Feishu MCP connector" }).click();
+    await screen.getByRole("option", { name: "my-workspace-app" }).click();
+    expect(run).toHaveBeenCalledWith({
+      environmentId: "laptop",
+      input: { patch: { feishuBaseMcpServer: "my-workspace-app" } },
+    });
+  } finally {
+    readSettings.mockReset().mockReturnValue(undefined);
+  }
+});
 
 it("shows the current environment's verification code and authorization page", async () => {
   const url = "https://accounts.example.test/device?user_code=BCDF-GHJK";

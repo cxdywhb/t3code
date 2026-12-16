@@ -72,6 +72,6 @@ Choose **On webhook** as a task's schedule to trigger runs from external service
 
 #### Feishu Base workflows
 
-In **Feishu Base issue analysis**, authorize MaiCo and select **Set up T3 Connect**. Sign in and enable T3 Connect for the task's environment in **Sharing & access**. Open or save a task, then copy its **Webhook URL** into Feishu's **Send HTTP request** step. The same URL works after ordinary restarts of the linked environment. Rotating the URL requires updating the Feishu workflow.
+In **Feishu Base issue analysis**, authorize the Feishu app and select **Set up T3 Connect**. Sign in and enable T3 Connect for the task's environment in **Sharing & access**. Open or save a task, then copy its **Webhook URL** into Feishu's **Send HTTP request** step. The same URL works after ordinary restarts of the linked environment. Rotating the URL requires updating the Feishu workflow.
 
 Builds without T3 Connect configuration offer a manually started temporary connection for testing. Each new temporary connection has a different URL. To provide stable URLs in a release, configure its [T3 Connect deployment and build](../operations/02_connect-setup.md).
