@@ -701,9 +701,10 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
               )
             : Effect.succeed(pageResult);
         }
+        const { reactivatedAt: _omitted, ...summary } = detail;
         return Deferred.succeed(pollStarted, undefined).pipe(
           Effect.andThen(Deferred.await(finishPoll)),
-          Effect.as({ items: [{ ...detail, status: "active" }], total: 1, page: 1, pageSize: 30 }),
+          Effect.as({ items: [{ ...summary, status: "active" }], total: 1, page: 1, pageSize: 30 }),
         );
       },
       downloadAttachment: ({ issueKey, maxBytes }) =>
@@ -1253,6 +1254,8 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         ...enable,
         models: { ...input.models, fallbackModel: { instanceId, model: "backup" } },
       });
+      const originalDetail = detail;
+      detail = { ...detail, status: "active" };
       const poll = yield* service.triggerPoll({ profileId: rule.id }).pipe(Effect.forkChild);
       yield* Deferred.await(pollStarted);
       yield* service.saveProfile({ ...enable, feishuNotification: { enabled: false } });
@@ -1272,10 +1275,19 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       });
       const pollAgain = service.triggerPoll({ profileId: rule.id });
       expect((yield* pollAgain).enqueuedCount).toBe(0);
-      yield* repository.upsertTask({
-        ...afterPoll.tasks[0]!,
-        lastError: "runModelTurn: 模型执行超时（超过 25 分钟）",
-      });
+      const first = { ...afterPoll.tasks[0]!, completedAt: "2026-11-24T01:00:00.000Z" };
+      detail = { ...detail, updatedAt: "2026-11-25T00:00:00.000Z" };
+      for (const stage of ["failed", "cancelled", "needs_human"] as const) {
+        yield* repository.upsertTask({
+          ...first,
+          stage,
+          lastError: stage === "failed" ? providerError : null,
+        });
+        expect((yield* pollAgain).enqueuedCount, stage).toBe(0);
+      }
+      yield* repository.upsertTask({ ...first, stage: "completed", lastError: null });
+      expect((yield* pollAgain).enqueuedCount).toBe(0);
+      detail = { ...detail, reactivatedAt: "2026-11-24T00:30:00.000Z" };
       expect((yield* pollAgain).enqueuedCount).toBe(0);
       expect(startedMessages).toHaveLength(1);
       yield* service.saveProfile({
@@ -1283,16 +1295,48 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         policy: { ...input.policy, actionMode: "fix_worktree_review" },
         feishuNotification: { enabled: false },
       });
-      detail = { ...detail, updatedAt: "2026-11-25T00:00:00.000Z" };
-      expect((yield* pollAgain).enqueuedCount).toBe(1);
+      const comment = {
+        id: "1",
+        actor: "bot",
+        action: "commented",
+        createdAt: first.remoteUpdatedMarker!,
+        body: "[T3-Auto-Analysis]",
+      };
+      detail = {
+        ...detail,
+        reactivatedAt: detail.updatedAt,
+        comments: [{ ...comment, createdAt: detail.updatedAt }],
+      };
+      yield* repository.upsertTask({
+        ...first,
+        stage: "completed",
+        lastError: null,
+        commentSyncedAt: first.completedAt,
+      });
+      expect((yield* pollAgain).enqueuedCount).toBe(0);
+      detail = { ...detail, comments: [comment] };
+      const polls = yield* Effect.all([pollAgain, pollAgain], { concurrency: "unbounded" });
+      expect(polls.map((result) => result.enqueuedCount).sort()).toEqual([0, 1]);
       const [updatedTask] = yield* repository.listIssueTasks(
         connector.id,
         detail.key,
         scope.id,
         afterPoll.tasks[0]!.execution!.instanceKey,
       );
-      yield* whenSettled(updatedTask!.id);
+      const afterRepair = yield* whenSettled(updatedTask!.id);
       expect(startedTitles.at(-1)).toBe(`[自动修复] ${detail.displayKey} ${detail.title}`);
+      const repairAttempt = afterRepair.tasks.find((task) => task.id === updatedTask!.id)!;
+      expect(repairAttempt.stage).toBe("failed");
+      expect((yield* pollAgain).enqueuedCount).toBe(0);
+      yield* repository.upsertTask({
+        ...repairAttempt,
+        stage: "completed",
+        lastError: null,
+        completedAt: "2026-11-25T01:00:00.000Z",
+      });
+      detail = { ...detail, updatedAt: "2026-11-26T00:00:00.000Z" };
+      expect((yield* pollAgain).enqueuedCount).toBe(0);
+      detail = originalDetail;
 
       yield* service.saveProfile(enable);
       const run = (issueKey: string) =>

@@ -44,6 +44,8 @@ export interface PlatformIssueSummary {
   readonly assignee: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
+  /** Null if never reactivated, absent if the platform omits activation history. */
+  readonly reactivatedAt?: string | null;
 }
 
 export interface PlatformIssuePage {

@@ -341,6 +341,43 @@ function blocksNewTask(task: IssueAutomationTask): boolean {
   );
 }
 
+function pollMarker(issue: PlatformIssueSummary) {
+  return issue.reactivatedAt && Date.parse(issue.reactivatedAt) > (Date.parse(issue.updatedAt) || 0)
+    ? issue.reactivatedAt
+    : issue.updatedAt;
+}
+
+function isNewActivation(activated: number, previous: IssueAutomationRepository.PollTask) {
+  const completed = Date.parse(previous.completedAt ?? "");
+  const marker = previous.remoteUpdatedMarker ? Date.parse(previous.remoteUpdatedMarker) : 0;
+  return activated > completed && activated > marker;
+}
+
+function shouldCheckPollDetail(
+  item: PlatformIssueSummary,
+  previous: IssueAutomationRepository.PollTask,
+) {
+  if (previous.stage !== "completed") return false;
+  // Some search results only expose the edit date. Check the action history on changes.
+  if (item.reactivatedAt === undefined) return item.updatedAt !== previous.remoteUpdatedMarker;
+  return isNewActivation(Date.parse(item.reactivatedAt ?? ""), previous);
+}
+
+function canPollIssue(
+  detail: PlatformIssueDetail,
+  previous: IssueAutomationRepository.PollTask | undefined,
+) {
+  if (detail.status !== "active") return false;
+  const activated = Date.parse(detail.reactivatedAt ?? "");
+  if (previous && !isNewActivation(activated, previous)) return false;
+  // A report from a previous activation must not suppress the reopened bug.
+  return detail.comments.every(
+    (comment) =>
+      !comment.body.includes(ISSUE_AUTOMATION_COMMENT_MARKER) ||
+      Date.parse(comment.createdAt) < activated,
+  );
+}
+
 function requireSourceWriteAccess(
   policy: IssueAutomationPolicy,
   allowed: boolean,
@@ -1950,7 +1987,7 @@ const make = Effect.gen(function* () {
             priority: detail.priority,
             issueStatus: detail.status,
             assignee: detail.assignee,
-            remoteUpdatedMarker: detail.updatedAt,
+            remoteUpdatedMarker: pollMarker(detail),
           };
           const evidence = yield* Effect.result(
             collectEvidence(plugin, credentials, current, detail),
@@ -2707,22 +2744,21 @@ const make = Effect.gen(function* () {
         continue;
       }
 
-      const blocked = repo
-        .blocksPoll(connector.id, profile.scopeId, item.key, item.updatedAt, instanceKey)
-        .pipe(Effect.mapError(mapRepoErr("blocksPoll")));
-      if (yield* blocked) {
+      const pollTask = repo
+        .getPollTask(connector.id, profile.scopeId, item.key, instanceKey)
+        .pipe(Effect.mapError(mapRepoErr("getPollTask")));
+      const previous = yield* pollTask;
+      if (previous && !shouldCheckPollDetail(item, previous)) {
         skippedCount += 1;
         continue;
       }
 
-      // Double-check latest comment for bot signature anti-loop protection
       const detailCheck = yield* Effect.result(
         plugin.getIssueDetail({ credentials, scopeId: profile.scopeId, issueKey: item.key }),
       );
-      if (
-        detailCheck._tag === "Success" &&
-        detailCheck.success.comments.some((c) => c.body.includes(ISSUE_AUTOMATION_COMMENT_MARKER))
-      ) {
+      const detail =
+        detailCheck._tag === "Success" ? { ...item, ...detailCheck.success } : undefined;
+      if (!detail || !canPollIssue(detail, previous)) {
         skippedCount += 1;
         continue;
       }
@@ -2762,7 +2798,7 @@ const make = Effect.gen(function* () {
         reviewReport: null,
         commentSyncedAt: null,
         stateSyncedAt: null,
-        remoteUpdatedMarker: item.updatedAt,
+        remoteUpdatedMarker: pollMarker(detail),
         lastError: null,
         steps: [
           {
@@ -2780,7 +2816,7 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           if (pollGenerations.get(profile.id) !== generation) return false;
           if (!(yield* canRunProfile(profile))) return false;
-          if (yield* blocked) return false;
+          if ((yield* pollTask)?.id !== previous?.id) return false;
           yield* repo.upsertTask(task).pipe(Effect.mapError(mapRepoErr("enqueuePollTask")));
           yield* spawnTaskExecution(
             task,

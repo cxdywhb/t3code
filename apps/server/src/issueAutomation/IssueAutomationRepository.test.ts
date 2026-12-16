@@ -21,13 +21,13 @@ it.effect("aggregates the original attempt beyond the 1,000-row snapshot", () =>
     yield* sql`INSERT INTO issue_automation_connectors(connector_id,platform,name,base_url,status,updated_at)
       VALUES ('tracker','zentao','Tracker','https://example.test','connected','2026-12-01')`;
     const tracker = IssueAutomationConnectorId.make("tracker");
-    const guard = () => repo.blocksPoll(tracker, "7", "4", null, "B");
+    const pollTask = repo.getPollTask(tracker, "7", "4", "B");
     const resume = () => repo.hasPendingResume(IssueAutomationProfileId.make("rule"), "B");
     yield* sql`UPDATE issue_automation_tasks SET stage='paused', profile_id='rule' WHERE task_id='00000'`;
-    expect(yield* guard()).toBe(false);
+    expect(yield* pollTask).toBeUndefined();
     expect(yield* resume()).toBe(false);
     yield* sql`UPDATE issue_automation_tasks SET legacy_instance_key='B' WHERE task_id='00000'`;
-    expect(yield* guard()).toBe(true);
+    expect(yield* pollTask).toMatchObject({ id: "00000", stage: "paused" });
     expect(yield* resume()).toBe(true);
     yield* sql`UPDATE issue_automation_tasks SET stage='completed', legacy_instance_key=NULL WHERE task_id='00000'`;
     const completedPage = yield* repo.firstPass({
@@ -84,8 +84,15 @@ it.effect("aggregates the original attempt beyond the 1,000-row snapshot", () =>
     }>`EXPLAIN QUERY PLAN SELECT 1 FROM issue_automation_tasks
       WHERE connector_id='tracker' AND scope_id='7' AND issue_key='4' AND history_instance_key='B' AND (created_at,task_id)<('2026-12-01','00300')`;
     expect(plan.some((row) => row.detail.includes("idx_automation_first_attempt"))).toBe(true);
+    yield* sql`UPDATE issue_automation_tasks SET stage='completed' WHERE task_id='01001'`;
+    expect(yield* pollTask).toMatchObject({ id: "01001", stage: "completed" });
+    yield* sql`UPDATE issue_automation_tasks SET stage='needs_human',
+      workspace_sync_json='{"status":"pending"}' WHERE task_id='00003'`;
+    expect(yield* pollTask).toMatchObject({ id: "00003", stage: "needs_human" });
+    yield* sql`UPDATE issue_automation_tasks SET workspace_sync_json=NULL WHERE task_id='00003'`;
     yield* sql`UPDATE issue_automation_tasks SET stage='enriching' WHERE task_id='00001'`;
     yield* sql`UPDATE issue_automation_tasks SET stage='paused' WHERE task_id='00002'`;
+    expect(yield* pollTask).toMatchObject({ id: "00002", stage: "paused" });
     expect((yield* repo.listInterruptedTasks).map((task) => task.id)).toEqual(["00001"]);
     expect((yield* repo.activeEvidencePaths).map((row) => row.task_id)).toContain("00002");
     const waitingPlan = yield* sql<{

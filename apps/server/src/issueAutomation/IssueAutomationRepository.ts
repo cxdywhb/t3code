@@ -120,6 +120,11 @@ export type StoredProfile = IssueAutomationProfile & {
   readonly feishuWebhookSecretId: string | null;
 };
 
+export type PollTask = Pick<
+  IssueAutomationTask,
+  "id" | "stage" | "remoteUpdatedMarker" | "completedAt"
+>;
+
 interface TaskRow {
   readonly execution_json: string | null;
   readonly history_instance_key: string | null;
@@ -244,13 +249,12 @@ export class IssueAutomationRepository extends Context.Service<
     readonly firstPass: (
       input: IssueAutomationFirstPassInput,
     ) => Effect.Effect<IssueAutomationFirstPassResult, IssueAutomationRepositoryError>;
-    readonly blocksPoll: (
+    readonly getPollTask: (
       connectorId: IssueAutomationConnectorId,
       scopeId: string,
       issueKey: string,
-      version: string | null,
       instanceKey: string,
-    ) => Effect.Effect<boolean, IssueAutomationRepositoryError>;
+    ) => Effect.Effect<PollTask | undefined, IssueAutomationRepositoryError>;
     readonly listIssueTasks: (
       connectorId: IssueAutomationConnectorId,
       issueKey: string,
@@ -710,25 +714,25 @@ const make = Effect.gen(function* () {
     sql.withTransaction,
     Effect.mapError(toRepoError("firstPass", "IssueAutomationTask")),
   );
-  const blocksPoll: IssueAutomationRepository["Service"]["blocksPoll"] = (
+  const getPollTask: IssueAutomationRepository["Service"]["getPollTask"] = (
     connectorId,
     scopeId,
     issueKey,
-    version,
     instanceKey,
   ) =>
-    sql`
-    SELECT 1 FROM issue_automation_tasks WHERE connector_id = ${connectorId} AND scope_id = ${scopeId}
+    sql<PollTask>`
+    SELECT task_id AS id, stage, remote_updated_marker AS remoteUpdatedMarker,
+      coalesce(repair_confirmed_at, completed_at) AS completedAt
+    FROM issue_automation_tasks WHERE connector_id = ${connectorId} AND scope_id = ${scopeId}
       AND issue_key = ${issueKey} AND history_instance_key = ${instanceKey}
-      AND (stage NOT IN ('completed','needs_human','failed','cancelled')
-        OR (stage = 'needs_human' AND (repair_of_task_id IS NOT NULL OR json_extract(workspace_sync_json,'$.status') = 'pending'
+      ORDER BY CASE WHEN stage NOT IN ('completed','needs_human','failed','cancelled')
+        OR (stage = 'needs_human' AND (repair_of_task_id IS NOT NULL
+          OR json_extract(workspace_sync_json,'$.status') = 'pending'
           OR json_extract(workspace_sync_json,'$.resolveAfterCommit') = 1))
-        OR (stage = 'failed' AND remote_updated_marker IS ${version} AND (last_error = 'runModelTurn: 模型执行超时（超过 25 分钟）'
-          OR last_error GLOB 'waitForModelResult: *'))
-        OR (stage IN ('completed','needs_human') AND (remote_updated_marker IS ${version} OR comment_synced_at IS NOT NULL)))
+        THEN 1 ELSE 0 END DESC, created_at DESC, rowid DESC
       LIMIT 1`.pipe(
-      Effect.map((rows) => rows.length > 0),
-      Effect.mapError(toRepoError("blocksPoll", "IssueAutomationTask")),
+      Effect.map((rows) => rows[0]),
+      Effect.mapError(toRepoError("getPollTask", "IssueAutomationTask")),
     );
   const listPauseRelatedTasks = sql<TaskRow>`
     SELECT * FROM issue_automation_tasks
@@ -883,7 +887,7 @@ const make = Effect.gen(function* () {
     listPauseRelatedTasks,
     listInterruptedTasks,
     listWaitingWorkspaceSyncs,
-    blocksPoll,
+    getPollTask,
     firstPass,
     history,
     hasPendingResume,

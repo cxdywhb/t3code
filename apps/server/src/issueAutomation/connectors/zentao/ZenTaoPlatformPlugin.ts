@@ -150,6 +150,7 @@ function summarize(
   const status = text(bug.status);
   const createdAt = text(bug.openedDate);
   const editedAt = text(bug.lastEditedDate);
+  const activatedAt = text(bug.activatedDate);
   const moduleId = text(bug.module);
   const author = text(bug.openedBy);
   const assignee = text(bug.assignedTo);
@@ -178,6 +179,11 @@ function summarize(
           : null,
     createdAt,
     updatedAt: editedAt && !editedAt.startsWith("0000-00-00") ? editedAt : createdAt,
+    ...(activatedAt && !activatedAt.startsWith("0000-00-00")
+      ? { reactivatedAt: activatedAt }
+      : text(bug.activatedCount) === "0"
+        ? { reactivatedAt: null }
+        : {}),
   };
 }
 
@@ -393,12 +399,20 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
           throw McpConnectionError.create("禅道 MCP 返回的 Bug 或产品编号与请求不符。");
         }
         const stepsHtml = text(bug.steps);
+        const actions = records(data.actions);
+        let reactivatedAt = issue.reactivatedAt;
+        for (const action of actions) {
+          if (text(action.action).toLowerCase() !== "activated") continue;
+          const date = text(action.date);
+          if (Date.parse(date) > (Date.parse(reactivatedAt ?? "") || 0)) reactivatedAt = date;
+        }
         const builds = entries(data.builds);
         const modulePath = records(data.modulePath)
           .map((item) => text(item.name))
           .filter(Boolean);
         return {
           ...issue,
+          ...(reactivatedAt ? { reactivatedAt } : {}),
           moduleName: modulePath.length ? modulePath.join(" / ") : issue.moduleName,
           stepsHtml,
           stepsMarkdown: zenTaoHtmlToMarkdown(stepsHtml, credentials.baseUrl, false),
@@ -412,7 +426,7 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
               account: id,
               name: cleanUserDisplayName(name, id),
             })),
-          comments: records(data.actions)
+          comments: actions
             .map((action) => ({
               id: text(action.id) || "0",
               actor:
