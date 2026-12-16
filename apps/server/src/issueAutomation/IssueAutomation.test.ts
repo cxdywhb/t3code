@@ -84,6 +84,7 @@ describe("ZenTaoClient helpers", () => {
       <p>1. 打开系统设置页</p>
       <p><img onload="setImageSize(this,0)" src="/zentao/file-read-10001.png" alt="" /></p>
       <p><img src="{10002.jpg}" alt="" /></p>
+      <p><a href="https://feedback.pt.xiaomi.com/#/detail?id=8492&amp;token=private">查看反馈</a></p>
     `;
     const base = "https://zentao.example.com/zentao";
     const images = extractZenTaoImageUrls(html, base);
@@ -95,6 +96,8 @@ describe("ZenTaoClient helpers", () => {
     const md = zenTaoHtmlToMarkdown(html, base);
     expect(md).toContain("**【重现步骤】**");
     expect(md).toContain("https://zentao.example.com/zentao/file-read-10001.png");
+    expect(md).toContain("小米运动健康反馈 ID 8492");
+    expect(md).not.toContain("private");
   });
 
   it("converts Markdown diagnosis reports into ZenTao HTML comments", () => {
@@ -368,13 +371,12 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     let oldPermissions = false;
     const diagnosisReport = [
       "New diagnosis",
+      "执行依据：本机 AGENTS.md、src/AGENTS.md，技能 example-review",
       "代码位置：/repos/example-app/records.ts",
       "",
       "## 禅道评论",
       "问题原因：保存记录后，列表仍显示旧数据。",
       "解决方案：建议在保存成功后刷新列表。",
-      "",
-      "本次使用 skill：example-review",
     ].join("\n");
     const finalItem = (runId: RunId, owner = threadId) => ({
       id: TurnItemId.make(`final:${runId}`),
@@ -554,12 +556,14 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
     });
     const repairReport = [
       "Applied and tested the repair",
+      "执行依据：本机 AGENTS.md、src/AGENTS.md，未使用技能",
       "发布版本：v1.1.9 → +1",
       "",
       "## 禅道评论",
       "问题原因：保存记录后，列表仍显示旧数据。",
       "解决方案：保存成功后会刷新列表。",
     ].join("\n");
+    const reviewReport = "执行依据：本机 AGENTS.md，技能 example-review\n【审查通过】";
     const repairProjection = () => ({
       ...baseProjection,
       thread: {
@@ -572,7 +576,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       runs: [repairRun()],
       messages: [
         {
-          ...reply(repairRunId, reviewChangedCandidate ? "【审查通过】" : repairReport),
+          ...reply(repairRunId, reviewChangedCandidate ? reviewReport : repairReport),
           threadId: repairThreadId,
         },
       ],
@@ -1102,6 +1106,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
             expect(input).toMatchObject({
               threadId,
               freshContext: true,
+              text: expect.stringContaining("~/.codex/AGENTS.md"),
               context: { issueAutomation: { attemptNumber: 2 } },
             });
             const run = makeRun(newRunId, input.messageId, "completed");
@@ -1848,12 +1853,30 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         scopeName: scope.name,
         issueKeys: ["2866"],
         overrideModels: { ...input.models, reviewModel: modelSelection },
-        overridePolicy: { ...input.policy, actionMode: "auto_resolve", autoWriteComment: true },
+        overridePolicy: {
+          ...input.policy,
+          actionMode: "auto_resolve",
+          autoWriteComment: true,
+          customPromptInstructions: "Check the stale record regression",
+        },
       })).tasks[0]!;
       yield* whenSettled(changedAfterReview.id);
+      const reviewedPrompts = startedMessages.filter(
+        (message) => message.context?.issueAutomation?.issueKey === "#2866",
+      );
+      expect(reviewedPrompts.map((message) => message.context?.issueAutomation?.mode)).toEqual([
+        "repair",
+        "review",
+      ]);
+      for (const message of reviewedPrompts) {
+        expect(message.text).toContain("Check the stale record regression");
+      }
+      for (const message of startedMessages) {
+        expect(message.text.split("~/.codex/AGENTS.md")).toHaveLength(2);
+      }
       expect(yield* repository.getTask(changedAfterReview.id)).toMatchObject({
         stage: "needs_human",
-        reviewReport: "【审查通过】",
+        reviewReport,
         workspaceSync: { repair: "new-repair", status: "pending" },
       });
       expect(writeBacks).toHaveLength(0);
@@ -2045,19 +2068,18 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       expect(rerouted?.steps.findLast((step) => step.evidenceSources)?.evidenceSources).toEqual([
         source,
       ]);
-      for (const [taskId, message] of [
-        [legacyId, "旧任务的反馈日志"],
-        [addedId, "当前产品尚未绑定"],
-        ...budgetIds.map((id) => [id, "下载上限"] as const),
-      ] as const) {
+      for (const taskId of [legacyId, addedId, ...budgetIds]) {
         const task = yield* service.subscribe.pipe(
           Stream.map((snapshot) => snapshot.tasks.find((row) => row.id === taskId)),
           Stream.filter((task) => task?.completedAt != null),
           Stream.runHead,
           Effect.map(Option.getOrThrow),
         );
-        expect(task).toMatchObject({ stage: "needs_human", primaryThreadId: null });
-        expect(task?.steps.at(-1)?.message).toContain(message);
+        const inputs = task?.steps.findLast((step) => step.evidenceSources)?.evidenceSources;
+        expect(inputs?.map((file) => file.id)).toEqual(
+          taskId === addedId ? [source.id] : taskId === legacyId ? [] : ["attachment-1"],
+        );
+        expect(task?.steps.some((step) => step.stage === "diagnosing")).toBe(true);
       }
 
       const staleResumeId = IssueAutomationTaskId.make("stale-resuming");
@@ -2324,18 +2346,22 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       expect(writeBacks).toHaveLength(beforeProgress);
       const launchesBeforeEvidence = startedMessages.length;
       detail = { ...detail, stepsMarkdown: "米家反馈日志，反馈 ID 4120" };
-      const pendingEvidence = (yield* dispatch(
+      const optionalFeedback = (yield* dispatch(
         waitingRule.id,
         ["quiet-feedback"],
         currentTask.execution!.instanceKey,
       )).tasks[0]!;
-      yield* whenSettled(pendingEvidence.id);
-      expect(yield* repository.getTask(pendingEvidence.id)).toMatchObject({
-        stage: "needs_human",
+      yield* whenSettled(optionalFeedback.id);
+      expect(yield* repository.getTask(optionalFeedback.id)).toMatchObject({
+        stage: "completed",
         lastError: null,
-        primaryThreadId: null,
+        diagnosisReport: "Quiet final",
       });
-      expect(startedMessages).toHaveLength(launchesBeforeEvidence);
+      expect(startedMessages).toHaveLength(launchesBeforeEvidence + 1);
+      const prompt = startedMessages.at(-1)!.text;
+      expect(prompt).toContain("$ym-rn-dev:ym-miot-platform-ops ");
+      expect(prompt).toContain("ym-rn-dev:ym-rn-log-analyzer");
+      expect(prompt).not.toContain("miwear-feedback-export");
       expect(writeBacks).toHaveLength(beforeProgress);
       for (const stage of [
         "queued",
@@ -2430,7 +2456,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           ),
         ),
       );
-      expect(startedMessages).toHaveLength(launchesBeforeEvidence);
+      expect(startedMessages).toHaveLength(launchesBeforeEvidence + 1);
       expect(writeBacks).toHaveLength(beforeProgress);
     }).pipe(Effect.provide(IssueAutomationService.layer.pipe(Layer.provideMerge(dependencies))));
   }),

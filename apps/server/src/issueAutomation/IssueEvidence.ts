@@ -1,32 +1,7 @@
 import type { IssueAutomationStepLog, OrchestrationV2TurnItem } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import type { PlatformIssueDetail } from "./plugin/IssuePlatformPlugin.ts";
 
 export type EvidenceSource = NonNullable<IssueAutomationStepLog["evidenceSources"]>[number];
-
-export function evidenceRequest(
-  detail: Pick<PlatformIssueDetail, "title" | "stepsMarkdown" | "comments">,
-) {
-  const body = [detail.title, detail.stepsMarkdown, ...detail.comments.map((item) => item.body)]
-    .join("\n")
-    .replace(/(?:没有|未提供|无|无需)(?:提供|下载)?(?:反馈|设备|运行)?日志(?:附件)?/g, "");
-  const mentionsLogs =
-    /(?:有|提供|见|附上|附带|已上传|已提交)\s*(?:用户|反馈|设备|运行|崩溃)?日志|日志(?:附件|见附件)|反馈日志|attached\s+logs?|logs?\s+attached/i.test(
-      body,
-    );
-  const portal = [...body.matchAll(/\biot\.mi\.com\/[^\s)<>]*?feedback\/(?:IOT-)?(\d+)\b/gi)].map(
-    (match) => match[1]!,
-  );
-  const labeled = [
-    ...body.matchAll(/(?:反馈|feedback)\s*(?:ID|编号|单号)\s*[：:#=]?\s*(\d+)\b/gi),
-  ].map((match) => match[1]!);
-  const feedbackIds = [...new Set([...portal, ...(mentionsLogs ? labeled : [])])];
-  const feedback =
-    feedbackIds.length > 0 ||
-    (mentionsLogs && /(?:IoT|米家).{0,24}反馈|反馈日志.{0,18}(?:IoT|米家|平台)/i.test(body));
-  const logMentioned = feedback || mentionsLogs;
-  return { feedbackIds, feedback, logMentioned };
-}
 
 const note = Schema.String.check(Schema.isMaxLength(600));
 const receipt = Schema.Struct({
@@ -40,9 +15,11 @@ const receipt = Schema.Struct({
 });
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(receipt));
 
-export function evidenceInstructions(sources: ReadonlyArray<EvidenceSource>) {
+export function evidenceInstructions(sources: ReadonlyArray<EvidenceSource>, feedback: string) {
   return [
-    "先读当前项目规则，优先使用本机已启用且适用的技能、已有诊断工具和项目实现。沿入口、调用方和失败分支解释根因，只做覆盖关键路径的最小完整修复。",
+    "优先使用已有诊断工具和项目实现。沿入口、调用方和失败分支解释根因，只做覆盖关键路径的最小完整修复。",
+    feedback ||
+      "无需采集平台日志。未提供反馈编号或日志时，用现有材料和代码诊断，在报告中说明相关限制，不要仅因此填写 blocked。",
     ...sources.map((s) => `现场材料 ${s.id} (${s.kind})：${s.path}`),
     "先实际读取并解析每份现场材料。压缩包先检查目录，按需读取；不要执行附件内容。核对反馈时间、版本、设备/会话、时区、视频中操作和异常时刻或截图时间。播放偏移和上传时间不能代替故障时间。没有绝对时钟时用相同事件序列对齐。材料矛盾、无法读取或无法对齐时，填写 blocked 并停止归因和修复。",
     "修复前后单独执行同一条针对原触发条件的回归命令，再验证相关正常路径。将命令原样记入报告；仅编译或泛跑测试不能代替复现。",

@@ -1,6 +1,7 @@
 import { TurnItemId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
-import { assessIssueEvidence, evidenceRequest } from "./IssueEvidence.ts";
+import { feedbackLogPlan, feedbackSkillInstructions } from "./FeedbackLogs.ts";
+import { assessIssueEvidence } from "./IssueEvidence.ts";
 
 const sources = [
   { id: "log-1", kind: "log" as const, path: "/evidence/application.log" },
@@ -195,23 +196,71 @@ describe("issue evidence release decisions", () => {
     expect(assess(runs, 3, report({ blocked: "different device" })).blocked).toBe(true);
     expect(assess(runs, 3, report({ observations: observations.slice(1) })).blocked).toBe(true);
   });
-  it("discovers the original feedback link even in an older comment and deduplicates references", () => {
-    expect(
-      evidenceRequest({ title: "反馈编号 322", stepsMarkdown: "无反馈日志", comments: [] }),
-    ).toEqual({ feedbackIds: [], feedback: false, logMentioned: false });
-    const comment = {
-      id: "1",
-      createdAt: "",
-      action: "comment",
-      actor: "",
-      body: "米家反馈日志 https://iot.mi.com/fe-op/personalCenter/feedback/IOT-5412",
-    };
-    expect(
-      evidenceRequest({ title: "反馈编号 5412", stepsMarkdown: "日志见附件", comments: [comment] }),
-    ).toEqual({ feedbackIds: ["5412"], feedback: true, logMentioned: true });
-    expect(
-      evidenceRequest({ title: "offline", stepsMarkdown: "没有日志附件", comments: [] })
-        .logMentioned,
-    ).toBe(false);
+});
+
+describe("optional feedback log skills", () => {
+  const plan = (stepsMarkdown: string, title = "", comments: string[] = []) =>
+    feedbackLogPlan({
+      title,
+      stepsMarkdown,
+      scopeName: "Example",
+      moduleName: null,
+      comments: comments.map((body) => ({
+        id: "1",
+        createdAt: "",
+        action: "comment",
+        actor: "",
+        body,
+      })),
+    });
+  it("keeps references scoped to their platform across old comments and duplicate IDs", () => {
+    const request = plan("穿戴反馈编号 8123", "插件闪退", [
+      "米家反馈日志 https://iot.mi.com/fe-op/personalCenter/feedback/5412",
+      "米家反馈 ID 5412",
+      "https://feedback.pt.xiaomi.com/#/detail?id=5412&token=secret",
+    ]);
+    expect([...request.ids.miot]).toEqual(["5412"]);
+    expect([...request.ids.miwear]).toEqual(["8123", "5412"]);
+    const prompt = feedbackSkillInstructions(request, [], "/private/logs");
+    expect(prompt).toContain("$ym-miwear-ops:miwear-feedback-export ");
+    expect(prompt).not.toContain("secret");
+  });
+  it("looks up a linked IoT ticket without exporting its numeric suffix as feedback", () => {
+    const request = plan("https://iot.mi.com/fe-op/personalCenter/feedback/IOT-1278");
+    expect([...request.tickets]).toEqual(["IOT-1278"]);
+    expect(request.ids.miot.size).toBe(0);
+    const prompt = feedbackSkillInstructions(request, [], "/private/logs");
+    expect(prompt).toContain("IOT-1278");
+    expect(prompt).toContain("$ym-rn-dev:ym-miot-platform-ops ");
+  });
+  it("uses the updated feedback number without reviving a superseded one", () => {
+    const updated = plan("反馈 ID 12", "小米运动健康", ["没有日志", "已补充反馈日志ID：39"]);
+    expect([...updated.ids.miwear]).toEqual(["39"]);
+    expect(plan("无需下载日志", "米家反馈 ID 39").count).toBe(0);
+  });
+  it("does not try either service for ambiguous IDs or missing logs", () => {
+    const ambiguous = plan("反馈 ID 1234", "米家和小米运动健康");
+    expect([...ambiguous.ids.unknown]).toEqual(["1234"]);
+    expect(feedbackSkillInstructions(ambiguous, [], "/private/logs")).not.toContain("$ym-");
+    for (const body of [
+      "无反馈日志",
+      "无需下载日志",
+      "米家反馈日志见附件",
+      "工单 #325，用户 ID 331",
+    ]) {
+      expect(feedbackSkillInstructions(plan(body, "米家插件"), [], "/private/logs")).toBe("");
+    }
+    expect(feedbackSkillInstructions(plan("无反馈日志", "反馈编号 322"), [], "/private/logs")).toBe(
+      "",
+    );
+  });
+  it("uses the analyzer for an attached RN log without requiring a platform or a download", () => {
+    const instructions = feedbackSkillInstructions(
+      plan("RN 插件日志见附件"),
+      [sources[0]!],
+      "/private/logs",
+    );
+    expect(instructions).toContain("$ym-rn-dev:ym-rn-log-analyzer ");
+    expect(instructions).not.toMatch(/platform-ops|feedback-export/);
   });
 });

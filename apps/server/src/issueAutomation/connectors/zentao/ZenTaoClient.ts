@@ -1,4 +1,5 @@
 import type { IssueAutomationRemoteScope } from "@t3tools/contracts";
+import { feedbackLinkLabel } from "../../FeedbackLogs.ts";
 
 /**
  * Normalizes any ZenTao page URL (e.g. `https://zentao.example.com/zentao/bug-browse.html` or
@@ -62,6 +63,10 @@ export function zenTaoHtmlToMarkdown(html: string, baseUrl: string, embedImages 
     .replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_m, code) => {
       const text = decodeHtmlEntities(String(code).replace(/<[^>]+>/g, ""));
       return `\n\`\`\`\n${text.trim()}\n\`\`\`\n`;
+    })
+    .replace(/<a\b[^>]*?\shref=["']([^"']+)["'][^>]*>/gi, (_m, href: string) => {
+      const label = feedbackLinkLabel(decodeHtmlEntities(href));
+      return label ? ` ${label} ` : "";
     })
     .replace(/<img[^>]*src=["']([^"']+)["'][^>]*>/gi, (_m, rawSrc) => {
       const resolved = embedImages ? resolveZenTaoImageUrl(String(rawSrc), baseUrl, origin) : null;
