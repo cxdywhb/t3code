@@ -107,7 +107,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { diagnosisThreadId, isDiagnosisThread } from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectService from "../project/ProjectService.ts";
-import { buildZenTaoBugWebUrl } from "./connectors/zentao/ZenTaoClient.ts";
+import { buildZenTaoBugWebUrl, zenTaoTimestamp } from "./connectors/zentao/ZenTaoClient.ts";
 import { sendFeishuTaskNotification } from "./FeishuTaskNotification.ts";
 import {
   automaticMcpCallback,
@@ -210,7 +210,7 @@ function buildDiagnosisPrompt(input: {
       ? [
           "当前运行模式为【只读自动诊断模式】：",
           "- 请深入阅读代码库定位根本原因、完整调用链、触发条件以及具体到文件与行号的修复方案代码示例；",
-          "- **严禁修改、删除或新建任何项目源码文件**。除下发的可选反馈日志导出、下载和本地分析外，仅做静态与只读命令排查。",
+          "- **严禁修改、删除或新建任何项目源码文件**。仅用可用的只读工具检查代码和已有材料，不运行下载、解密或测试命令。",
         ].join("\n")
       : [
           `当前运行模式为【自动诊断与代码修复模式 (${input.actionMode})】：`,
@@ -348,15 +348,20 @@ function blocksNewTask(task: IssueAutomationTask): boolean {
   );
 }
 
+// Poll markers saved before offset-aware ZenTao dates can still be local timestamps.
+function remoteTime(value: string) {
+  return Date.parse(zenTaoTimestamp(value));
+}
+
 function pollMarker(issue: PlatformIssueSummary) {
-  return issue.reactivatedAt && Date.parse(issue.reactivatedAt) > (Date.parse(issue.updatedAt) || 0)
+  return issue.reactivatedAt && remoteTime(issue.reactivatedAt) > (remoteTime(issue.updatedAt) || 0)
     ? issue.reactivatedAt
     : issue.updatedAt;
 }
 
 function isNewActivation(activated: number, previous: IssueAutomationRepository.PollTask) {
   const completed = Date.parse(previous.completedAt ?? "");
-  const marker = previous.remoteUpdatedMarker ? Date.parse(previous.remoteUpdatedMarker) : 0;
+  const marker = previous.remoteUpdatedMarker ? remoteTime(previous.remoteUpdatedMarker) : 0;
   return activated > completed && activated > marker;
 }
 
@@ -366,8 +371,9 @@ function shouldCheckPollDetail(
 ) {
   if (previous.stage !== "completed") return false;
   // Some search results only expose the edit date. Check the action history on changes.
-  if (item.reactivatedAt === undefined) return item.updatedAt !== previous.remoteUpdatedMarker;
-  return isNewActivation(Date.parse(item.reactivatedAt ?? ""), previous);
+  if (item.reactivatedAt === undefined)
+    return zenTaoTimestamp(item.updatedAt) !== zenTaoTimestamp(previous.remoteUpdatedMarker ?? "");
+  return isNewActivation(remoteTime(item.reactivatedAt ?? ""), previous);
 }
 
 function canPollIssue(
@@ -375,13 +381,13 @@ function canPollIssue(
   previous: IssueAutomationRepository.PollTask | undefined,
 ) {
   if (detail.status !== "active") return false;
-  const activated = Date.parse(detail.reactivatedAt ?? "");
+  const activated = remoteTime(detail.reactivatedAt ?? "");
   if (previous && !isNewActivation(activated, previous)) return false;
   // A report from a previous activation must not suppress the reopened bug.
   return detail.comments.every(
     (comment) =>
       !comment.body.includes(ISSUE_AUTOMATION_COMMENT_MARKER) ||
-      Date.parse(comment.createdAt) < activated,
+      remoteTime(comment.createdAt) < activated,
   );
 }
 
@@ -1043,10 +1049,11 @@ const make = Effect.gen(function* () {
       }));
     if (files.length > 32)
       return yield* missing("待补证：附件超过单次处理上限，请确认与故障相关的文件。");
+    const readOnly = task.actionMode === "diagnose_only";
     const withinLimit = files.length + plan.count <= 32;
     const directory = files.length
       ? yield* makeEvidenceInputs(config.stateDir, task.id)
-      : plan.count && withinLimit
+      : !readOnly && plan.count && withinLimit
         ? yield* makeEvidenceInputs(config.stateDir, task.id).pipe(Effect.orElseSucceed(() => null))
         : null;
     let remaining = evidenceBudget;
@@ -1087,7 +1094,9 @@ const make = Effect.gen(function* () {
         remaining -= size;
       }
     }
-    const feedback = feedbackSkillInstructions(plan, sources, withinLimit ? directory : null);
+    const feedback = readOnly
+      ? "只读诊断仅使用工单附件和已有的已核实日志，不调用平台技能采集新日志。缺少可选日志时用已有材料继续诊断，在报告中说明缺口，不要仅因此填写 blocked。"
+      : feedbackSkillInstructions(plan, sources, withinLimit ? directory : null);
     return { sources, feedback };
   }, Effect.scoped);
 
@@ -1546,7 +1555,7 @@ const make = Effect.gen(function* () {
     function* (
       task: IssueAutomationTask,
       sync: IssueAutomationWorkspaceSync,
-      manual?: { buildId: string; comment?: string; instanceKey?: string },
+      manual?: { buildId: string; comment?: string; assignedTo?: string; instanceKey?: string },
     ) {
       if (
         task.actionMode !== "auto_resolve" ||
@@ -1597,7 +1606,8 @@ const make = Effect.gen(function* () {
               detail: `${selection.error}请在缺陷状态菜单中选择解决版本，或更新禅道版本后重试。`,
             });
           const comment =
-            manual?.comment || formatIssueAutomationWriteBackComment(task.diagnosisReport ?? "");
+            manual?.comment?.trim() ||
+            formatIssueAutomationWriteBackComment(task.diagnosisReport ?? "");
           const response = yield* plugin.writeBack({
             credentials,
             action: {
@@ -1605,6 +1615,7 @@ const make = Effect.gen(function* () {
               issueKey: task.issueKey,
               resolution: "fixed",
               resolvedBuild: selection.build.id,
+              ...(manual?.assignedTo ? { assignedTo: manual.assignedTo } : {}),
               comment,
             },
           });
@@ -1657,18 +1668,32 @@ const make = Effect.gen(function* () {
               operation: "writeAutomaticComment",
               detail: "无法自动写回评论，请核对报告及平台权限。",
             });
-          yield* plugin.getIssueDetail({
+          const detail = yield* plugin.getIssueDetail({
             credentials,
             scopeId: task.scopeId,
             issueKey: task.issueKey,
           });
+          const comment = formatIssueAutomationWriteBackComment(task.diagnosisReport);
+          // ZenTao timestamps have second precision and its HTML round trip changes paragraph spacing.
+          const attempt = task.steps.find((step) => step.stage === "writing_back");
+          if (attempt) {
+            const since = Math.floor(Date.parse(attempt.at) / 1000) * 1000;
+            const normalize = (text: string) => text.replace(/\s+/gu, " ").trim();
+            const expected = normalize(comment);
+            if (
+              detail.comments.some(
+                (entry) =>
+                  remoteTime(entry.createdAt) >= since &&
+                  (!detail.reactivatedAt ||
+                    remoteTime(entry.createdAt) >= remoteTime(detail.reactivatedAt)) &&
+                  normalize(entry.body) === expected,
+              )
+            )
+              return { ok: true };
+          }
           return yield* plugin.writeBack({
             credentials,
-            action: {
-              kind: "comment",
-              issueKey: task.issueKey,
-              comment: formatIssueAutomationWriteBackComment(task.diagnosisReport),
-            },
+            action: { kind: "comment", issueKey: task.issueKey, comment },
           });
         }),
       );
@@ -1762,6 +1787,7 @@ const make = Effect.gen(function* () {
         waitingOn: _waiting,
         requiresConfirmation: _confirmation,
         confirmationHead: _target,
+        previewTree: _previewTree,
         blocker: _blocker,
         ...prepared
       } = initial;
@@ -1784,7 +1810,7 @@ const make = Effect.gen(function* () {
               return;
             const result = yield* git.syncWorkspaceRepair(
               project.workspaceRoot,
-              sync,
+              initial,
               message,
               confirmed,
               mode === "confirmed" ? approvedHead : (initial.waitingOn?.head ?? approvedHead),
@@ -2252,7 +2278,11 @@ const make = Effect.gen(function* () {
           );
           if (isTaskStoppingOrStopped(current.stage)) return current;
 
-          const instructions = evidenceInstructions(sources, feedback);
+          const instructions = evidenceInstructions(
+            sources,
+            feedback,
+            policy.actionMode === "diagnose_only",
+          );
           const prompt = repair
             ? buildManualRepairPrompt({
                 detail,
@@ -4817,20 +4847,26 @@ const make = Effect.gen(function* () {
         operation: "writeBack",
         detail: "任务已有同步操作正在进行。",
       });
+    const report = linkedTask?.diagnosisReport?.trim();
+    const action =
+      input.action.kind !== "create" && report && input.action.comment?.trim() === report
+        ? { ...input.action, comment: formatIssueAutomationWriteBackComment(report) }
+        : input.action;
     if (
       linkedTask?.stage === "needs_human" &&
       linkedTask.actionMode === "auto_resolve" &&
       linkedTask.workspaceSync?.resolveAfterCommit &&
       linkedTask.workspaceSync.status === "committed" &&
-      input.action.kind === "resolve" &&
-      input.action.resolution === "fixed" &&
-      input.action.resolvedBuild
+      action.kind === "resolve" &&
+      action.resolution === "fixed" &&
+      action.resolvedBuild
     ) {
       const sync = linkedTask.workspaceSync;
       const manual = {
-        buildId: input.action.resolvedBuild,
+        buildId: action.resolvedBuild,
         ...(input.instanceKey ? { instanceKey: input.instanceKey } : {}),
-        ...(input.action.comment ? { comment: input.action.comment } : {}),
+        ...(action.assignedTo ? { assignedTo: action.assignedTo } : {}),
+        ...(action.comment ? { comment: action.comment } : {}),
       };
       const result = yield* withRepairClaim(
         linkedTask.id,
@@ -4845,7 +4881,7 @@ const make = Effect.gen(function* () {
     }
     const { connector, plugin, credentials } = yield* readConnectorCredentials(
       input.connectorId,
-      input.action.kind === "create" ? input.action.scopeId : linkedTask?.scopeId,
+      action.kind === "create" ? action.scopeId : linkedTask?.scopeId,
       linkedTask,
       input.instanceKey,
     );
@@ -4861,7 +4897,7 @@ const make = Effect.gen(function* () {
         issueKey: linkedTask.issueKey,
       });
       if (
-        input.action.kind === "resolve" &&
+        action.kind === "resolve" &&
         linkedTask.workspaceSync?.resolveAfterCommit &&
         linkedTask.stateSyncedAt &&
         (detail.status === "resolved" || detail.status === "closed")
@@ -4870,20 +4906,15 @@ const make = Effect.gen(function* () {
     }
     if (
       (linkedTask?.actionMode === "auto_resolve" || linkedTask?.execution?.requiresWorkspaceSync) &&
-      input.action.kind === "resolve" &&
+      action.kind === "resolve" &&
       linkedTask.workspaceSync?.status !== "committed"
     )
       return yield* new IssueAutomationError({
         operation: "writeBack",
         detail: "代码同步并提交成功后，才能从修复任务标记已解决。",
       });
-    if (linkedTask && input.action.kind === "resolve")
+    if (linkedTask && action.kind === "resolve")
       yield* verifyCommittedRepair(linkedTask, linkedTask.workspaceSync);
-    const report = linkedTask?.diagnosisReport?.trim();
-    const action =
-      input.action.kind !== "create" && report && input.action.comment?.trim() === report
-        ? { ...input.action, comment: formatIssueAutomationWriteBackComment(report) }
-        : input.action;
     const result = yield* plugin.writeBack({ credentials, action });
 
     if (result.ok && linkedTask && action.kind !== "create") {

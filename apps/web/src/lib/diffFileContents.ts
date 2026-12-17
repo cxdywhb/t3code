@@ -20,6 +20,7 @@ interface GitDiffFileContentsSource {
   readonly environmentId: EnvironmentId;
   readonly cwd: string;
   readonly sourceKind: ReviewDiffPreviewSourceKind;
+  readonly commitRange?: ReviewDiffFileContentsInput["commitRange"];
   readonly baseRef: string | null;
   readonly headRef: string | null;
   readonly cacheKey: string;
@@ -162,6 +163,7 @@ export function createGitDiffFileContentsLoader<E>(
       input: {
         cwd: source.cwd,
         sourceKind: source.sourceKind,
+        ...(source.commitRange ? { commitRange: source.commitRange } : {}),
         changeType,
         baseRef: source.baseRef,
         headRef: source.headRef,

@@ -13,11 +13,13 @@ import {
   type IssueAutomationRemoteIssue,
   type IssueAutomationStateSnapshot,
   type IssueAutomationTask,
+  type ReviewDiffPreviewInput,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { createMemoryHistory } from "@tanstack/react-router";
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
@@ -746,16 +748,59 @@ it("confirms and syncs a repair from its diagnosis report", async () => {
   });
 });
 
-it("opens the saved repair commit in the associated thread without approving it", async () => {
+it("previews the full repair in the associated thread without approving it", async () => {
   await using stack = new AsyncDisposableStack();
   const thread = threadWithHistory("saved-repair", 1);
   const { repair, publish, confirm, writeBack } = await mountWorkbench(stack, [thread]);
   const sha = "1234567890abcdef1234567890abcdef12345678";
+  const base = "a".repeat(40);
+  const target = "b".repeat(40);
+  const tree = "c".repeat(40);
+  const range = { base: target, head: tree };
+  const requests: ReviewDiffPreviewInput[] = [];
+  stack.use(
+    answerRpc(WS_METHODS.reviewGetDiffPreview, (input: ReviewDiffPreviewInput) => {
+      requests.push(input);
+      const path = input.file?.path;
+      return Effect.succeed({
+        cwd: input.cwd,
+        generatedAt: DateTime.makeUnsafe(0),
+        sources: [
+          {
+            kind: "commit",
+            id: sha,
+            title: "Repair",
+            baseRef: target,
+            headRef: tree,
+            files: (path ? [path] : ["first.ts", "last.ts"]).map((path) => ({
+              path,
+              previousPath: null,
+              additions: 1,
+              deletions: 1,
+            })),
+            diff: path
+              ? `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-before\n+after\n`
+              : "",
+            patchesDeferred: !path,
+            diffHash: path ?? "metadata",
+            truncated: false,
+          },
+        ],
+      });
+    }),
+  );
   await page.getByRole("button", { name: /^Runs/ }).click();
   publish({
     ...repair,
     primaryThreadId: thread.id,
-    workspaceSync: { ...repair.workspaceSync, repair: sha, blocker: "evidence_missing" },
+    workspaceSync: {
+      ...repair.workspaceSync,
+      base,
+      confirmationHead: target,
+      previewTree: tree,
+      repair: sha,
+      blocker: "branch_changed",
+    },
   });
   await page.getByRole("button", { name: "Review repair" }).click();
   await page.getByRole("button", { name: `View commit ${sha}` }).click();
@@ -764,7 +809,15 @@ it("opens the saved repair commit in the associated thread without approving it"
   expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), ref)).toMatchObject({
     kind: "commit",
     sha,
+    commitRange: range,
   });
+  await expect.element(page.getByText("first.ts", { exact: true }).first()).toBeVisible();
+  await expect.element(page.getByText("last.ts", { exact: true }).first()).toBeVisible();
+  await vi.waitFor(() =>
+    expect(requests.some((request) => request.file?.path === "first.ts")).toBe(true),
+  );
+  for (const request of requests)
+    expect(request).toMatchObject({ commitSha: sha, commitRange: range });
   expect(confirm).not.toHaveBeenCalled();
   expect(writeBack).not.toHaveBeenCalled();
 });

@@ -1,3 +1,7 @@
+import {
+  issueAutomationRepairPreviewRange,
+  type IssueAutomationWorkspaceSync,
+} from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -74,6 +78,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       const base = yield* workflow.resolveRepairBase(cwd, "HEAD");
       yield* git(["worktree", "add", "-b", "fix/issue", source, base]);
       yield* fs.writeFileString(`${source}/file`, "fixed\n");
+      yield* git(["-C", source, "commit", "-am", "fix the original file"]);
       yield* fs.writeFile(`${source}/new.bin`, Uint8Array.from([0, 1, 255]));
       const repair = yield* workflow.prepareWorkspaceRepair(
         cwd,
@@ -83,6 +88,39 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
         "fix issue",
       );
       assert.isNotNull(repair);
+      const preview = (sync: IssueAutomationWorkspaceSync) =>
+        driver
+          .getReviewDiffPreview({
+            cwd: source,
+            commitSha: sync.repair,
+            commitRange: issueAutomationRepairPreviewRange(sync),
+            metadataOnly: true,
+          })
+          .pipe(Effect.map((result) => result.sources[0]!.files!.map((file) => file.path)));
+      const candidate = { branch: "main", base, repair: repair!, status: "pending" as const };
+      const files = yield* preview(candidate);
+      assert.deepEqual(files, ["file", "new.bin"]);
+      const commitRange = issueAutomationRepairPreviewRange(candidate);
+      const patch = yield* driver.getReviewDiffPreview({
+        cwd: source,
+        commitSha: repair!,
+        commitRange,
+        file: { path: "file", previousPath: null, sourceKind: "commit" },
+      });
+      assert.include(patch.sources[0]!.diff, "+fixed");
+      assert.deepEqual(
+        yield* driver.getReviewDiffFileContents({
+          cwd: source,
+          sourceKind: "commit",
+          changeType: "change",
+          baseRef: base,
+          headRef: repair!,
+          oldPath: "file",
+          newPath: "file",
+          commitRange,
+        }),
+        { oldContents: "original\n", newContents: "fixed\n" },
+      );
       const sync = (branch: string, confirmed = false) =>
         workflow.syncWorkspaceRepair(
           cwd,
@@ -127,7 +165,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       assert.equal(applied.confirmationHead, base);
       assert.equal(applied.committedHead, yield* git(["rev-parse", "HEAD"]));
       assert.deepEqual(yield* fs.readFile(`${cwd}/new.bin`), Uint8Array.from([0, 1, 255]));
-      assert.equal(yield* git(["diff", "--name-only", "HEAD^", "HEAD"]), "file\nnew.bin");
+      assert.equal(yield* git(["diff", "--name-only", "HEAD^", "HEAD"]), files.join("\n"));
       assert.equal(yield* git(["show", ":unrelated"]), "staged");
       assert.equal(yield* fs.readFileString(`${cwd}/unrelated`), "unstaged");
       const published = yield* git(["rev-parse", "HEAD"]);
@@ -152,6 +190,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
         "confirmationHead" in staleApproval && staleApproval.confirmationHead,
         published,
       );
+      assert.deepEqual(yield* preview({ ...candidate, ...staleApproval }), []);
       const repeated = yield* sync("feature", true);
       assert.equal(repeated.status, "committed");
       assert.equal(repeated.committedHead, published);
@@ -169,6 +208,34 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       yield* git(["stash", "push", "--", "unrelated"]);
       assert.equal((yield* sync("main", true)).status, "committed");
       yield* git(["stash", "pop", "--index"]);
+      yield* git(["switch", "-c", "advanced", base]);
+      yield* git(["restore", `--source=${repair}`, "--staged", "--worktree", "--", "new.bin"]);
+      yield* git(["commit", "--only", "-m", "already included", "--", "new.bin"]);
+      const moved = { ...candidate, branch: "advanced" };
+      const changed = yield* workflow.syncWorkspaceRepair(cwd, moved, "repair", true, base);
+      assert.equal(changed.status, "pending");
+      const pending = { ...moved, ...changed };
+      const remaining = yield* preview(pending);
+      assert.deepEqual(remaining, ["file"]);
+      const stale = yield* workflow.syncWorkspaceRepair(
+        cwd,
+        { ...pending, previewTree: base },
+        "repair",
+        true,
+        changed.confirmationHead,
+      );
+      assert.equal(stale.status, "pending");
+      assert.equal(
+        (yield* workflow.syncWorkspaceRepair(
+          cwd,
+          pending,
+          "repair",
+          true,
+          changed.confirmationHead,
+        )).status,
+        "committed",
+      );
+      assert.equal(yield* git(["diff", "--name-only", "HEAD^", "HEAD"]), remaining.join("\n"));
       yield* git(["switch", "-c", "diverged", base]);
       yield* fs.writeFileString(`${cwd}/file`, "other commit\n");
       yield* git(["restore", `--source=${repair}`, "--staged", "--worktree", "--", "new.bin"]);
@@ -197,6 +264,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
         repair: combined,
         status: "pending" as const,
       };
+      assert.deepEqual(yield* preview(ready), ["file"]);
       assert.equal(
         (yield* workflow.syncWorkspaceRepair(cwd, ready, "resolved repair", false)).status,
         "committed",

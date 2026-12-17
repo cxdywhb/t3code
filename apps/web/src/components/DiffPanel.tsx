@@ -530,6 +530,7 @@ export default function DiffPanel({
     diffSelection.kind === "unstaged" || diffSelection.kind === "commit"
       ? diffSelection.kind
       : "branch";
+  const commitRange = diffSelection.kind === "commit" ? diffSelection.commitRange : undefined;
   const selectedCommitSha = diffSelection.kind === "commit" ? diffSelection.sha : null;
   const selectedBaseRef =
     diffSelection.kind === "branch" || diffSelection.kind === "commit"
@@ -600,6 +601,7 @@ export default function DiffPanel({
           gitCwd,
           selectedBaseRef,
           selectedCommitSha,
+          commitRange,
           selectedGitScope,
           diffIgnoreWhitespace,
         ])
@@ -610,6 +612,7 @@ export default function DiffPanel({
           cwd: gitCwd,
           ...(selectedBaseRef ? { baseRef: selectedBaseRef } : {}),
           ...(selectedCommitSha !== null ? { commitSha: selectedCommitSha } : {}),
+          ...(commitRange ? { commitRange } : {}),
           ignoreWhitespace: diffIgnoreWhitespace,
           metadataOnly: true,
           ...(selectedCommitSha === null
@@ -697,8 +700,9 @@ export default function DiffPanel({
     selectedGitSource?.baseRef ??
     selectedBaseRef ??
     gt({ context: "compare against the default base ref" })`Automatic`;
-  const selectedCommitSubject =
-    selectedCommitSha !== null && selectedGitSource?.headRef === selectedCommitSha
+  const selectedCommitSubject = commitRange
+    ? `${commitRange.base.slice(0, 7)} → ${commitRange.head.slice(0, 7)}`
+    : selectedCommitSha !== null && selectedGitSource?.headRef === selectedCommitSha
       ? selectedGitSource.commitSubject
       : undefined;
   const selectedGitScopeLabel =
@@ -722,7 +726,7 @@ export default function DiffPanel({
     : selectedTurn
       ? selectedTurnLabel
       : selectedGitScopeLabel;
-  const headerCommitSha = selectedRunId === null ? selectedCommitSha : null;
+  const headerCommitSha = selectedRunId === null && !commitRange ? selectedCommitSha : null;
   // The project's remote is the thread folder's; another repository's commits are not on it.
   const commitLinkIdentity =
     gitRepository === null && !gitRepositoryResolving ? activeProject?.repositoryIdentity : null;
@@ -865,6 +869,7 @@ export default function DiffPanel({
           sourceKind: selectedGitSource.kind,
           baseRef: selectedGitSource.baseRef,
           headRef: selectedGitSource.headRef,
+          ...(commitRange ? { commitRange } : {}),
           cacheKey: selectedGitSource.diffHash,
         })
       : undefined;

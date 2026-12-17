@@ -7665,11 +7665,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return unverified;
       });
     });
-    if (input.commitSha !== undefined || input.file?.sourceKind === "commit") {
+    if (input.commitRange || input.commitSha !== undefined || input.file?.sourceKind === "commit") {
       if (!input.commitSha || (input.file && input.file.sourceKind !== "commit")) {
         return yield* reviewCommitError(cwd, "Selected commit request is invalid.");
       }
       const commit = yield* resolveReviewCommit(cwd, input.commitSha);
+      const base = input.commitRange?.base ?? commit.parent;
+      const head = input.commitRange?.head ?? commit.sha;
       const message = yield* Effect.forkChild(readReviewCommitMessage(cwd, commit.sha));
       const diffArgs = [
         ...REVIEW_DIFF_ARGS,
@@ -7678,17 +7680,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const readCommitStats = executeGit(
         "GitVcsDriver.getReviewDiffPreview.commitStat",
         cwd,
-        [
-          ...diffArgs,
-          "--raw",
-          "--no-abbrev",
-          "--numstat",
-          "-z",
-          commit.parent,
-          commit.sha,
-          "--",
-          ...pathArgs,
-        ],
+        [...diffArgs, "--raw", "--no-abbrev", "--numstat", "-z", base, head, "--", ...pathArgs],
         { maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
       ).pipe(
         Effect.flatMap((stat) =>
@@ -7704,7 +7696,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           : yield* executeGit(
               "GitVcsDriver.getReviewDiffPreview.commitPatch",
               cwd,
-              [...diffArgs, ...patchArgs, commit.parent, commit.sha, "--", ...pathArgs],
+              [...diffArgs, ...patchArgs, base, head, "--", ...pathArgs],
               { maxOutputBytes: patchLimit, appendTruncationMarker: true },
             ).pipe(
               Effect.map((result) => ({
@@ -7728,8 +7720,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             kind: "commit" as const,
             title: `Commit ${commit.sha.slice(0, 7)}`,
             ...(subject.trim() ? { commitSubject: subject.trim() } : {}),
-            baseRef: commit.parent,
-            headRef: commit.sha,
+            baseRef: base,
+            headRef: head,
             diff: patch.stdout,
             files,
             diffHash,
@@ -8175,8 +8167,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       if (!input.headRef) {
         return yield* reviewDiffFileError(input, "Selected commit is no longer available.");
       }
-      const commit = yield* resolveReviewCommit(input.cwd, input.headRef);
-      if (input.baseRef !== commit.parent) {
+      const commit = input.commitRange
+        ? { parent: input.commitRange.base, sha: input.commitRange.head }
+        : yield* resolveReviewCommit(input.cwd, input.headRef);
+      if (input.baseRef !== commit.parent || input.headRef !== commit.sha) {
         return yield* reviewDiffFileError(
           input,
           "Selected commit changed. Refresh the comparison.",

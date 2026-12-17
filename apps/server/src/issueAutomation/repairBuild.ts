@@ -30,6 +30,22 @@ function incrementVersion(name: string) {
   return name.slice(0, -digits.length) + String(Number(digits) + 1).padStart(digits.length, "0");
 }
 
+function isNewerRelease(name: string, next: string) {
+  const version = /^(\D*)(\d+(?:\.\d+)*)$/u;
+  const before = version.exec(name);
+  const after = version.exec(next);
+  if (!before || !after || before[1] !== after[1]) return false;
+  const previous = before[2]!.split(".").map(Number);
+  const proposed = after[2]!.split(".").map(Number);
+  if (
+    previous.length !== proposed.length ||
+    ![...previous, ...proposed].every(Number.isSafeInteger)
+  )
+    return false;
+  const changed = previous.findIndex((part, i) => part !== proposed[i]);
+  return changed !== -1 && proposed[changed]! > previous[changed]!;
+}
+
 export function resolveRepairBuild(detail: BuildDetail, report: string) {
   const groups = affectedBuilds(detail);
   const affected = groups.flat();
@@ -54,15 +70,18 @@ export function resolveRepairBuild(detail: BuildDetail, report: string) {
       const value = versions.get(name);
       if (!value || value === "待确认") return { error: "无法确认本次修复涉及的发布端。" };
       const next = value === "+1" ? incrementVersion(name) : value === "=" ? name : value;
-      if (!next || parts(next).length !== 1) return { error: "无法确定修复后的版本号。" };
+      if (!next || (value !== "=" && !isNewerRelease(name, next)))
+        return { error: "无法确定修复后的版本号。" };
       target.push(next);
     }
   }
   if (!target.length) return { error: "修复报告未确认任何发布端。" };
+  const openedIds = parts(detail.openedBuild);
   const matches = detail.availableBuilds.filter((build) => {
     const candidate = parts(build.name);
     return (
       build.id !== "trunk" &&
+      !openedIds.includes(build.id) &&
       candidate.length === target.length &&
       candidate.every((part, i) => part === target[i])
     );

@@ -235,6 +235,7 @@ export const IssueAutomationWorkspaceSync = Schema.Struct({
   commentAfterCommit: Schema.optionalKey(Schema.Boolean),
   requiresConfirmation: Schema.optionalKey(Schema.Boolean),
   confirmationHead: Schema.optionalKey(TrimmedNonEmptyString),
+  previewTree: Schema.optionalKey(TrimmedNonEmptyString),
   committedHead: Schema.optionalKey(TrimmedNonEmptyString),
   blocker: Schema.optionalKey(
     Schema.Literals([
@@ -282,6 +283,14 @@ export type IssueAutomationWorkspaceSync = typeof IssueAutomationWorkspaceSync.T
 
 export function issueAutomationRepairTargetHead(sync: IssueAutomationWorkspaceSync) {
   return sync.waitingOn?.approved ? sync.waitingOn.head : (sync.confirmationHead ?? sync.base);
+}
+
+export function issueAutomationRepairPreviewRange(sync: IssueAutomationWorkspaceSync) {
+  const waiting = sync.waitingOn;
+  if (waiting && waiting.attempts === undefined) return { base: waiting.head, head: waiting.tree };
+  const head = sync.committedHead ?? sync.previewTree;
+  if (sync.confirmationHead && head) return { base: sync.confirmationHead, head };
+  return { base: sync.base, head: sync.repair };
 }
 
 /** Durable execution record of an automated diagnosis/resolution run for one issue. */

@@ -127,7 +127,7 @@ WSL support also requires passing the Linux CLI archive via `--wsl-runtime`; see
 
 ### Issue automation evidence pilot
 
-平台反馈日志是可选材料。诊断和修复使用执行环境中已启用的技能，无需在服务端配置 IoT 账号映射或 CLI 路径。
+平台反馈日志是可选材料。只读诊断可使用工单附件和任务中已核实的日志，不下载或解密新日志。需要在只读诊断中使用新日志时，请先把脱敏且可直接读取的日志附到工单。仅代码修复阶段可使用执行环境中已启用的技能采集日志，无需在服务端配置 IoT 账号映射或 CLI 路径。
 
 - 米家 IoT 反馈由 `ym-rn-dev:ym-miot-platform-ops` 按反馈编号核实并下载。
 - 小米运动健康（穿戴）反馈由 `ym-miwear-ops:miwear-feedback-export` 精确查询、下载并解密，需要 `xiaomi-cas-login` 提供的有效会话。
@@ -136,5 +136,7 @@ WSL support also requires passing the Linux CLI archive via `--wsl-runtime`; see
 在工单中提供反馈链接，或写明平台和反馈编号。仅有数字时不猜测来源。缺少技能、登录态、权限或可下载日志时，任务继续使用现有材料诊断，并在报告中说明缺口。技能下载的日志作为补充信息，不自动计入已核实的准出证据。
 
 工单附件仍须下载和核验，单次最多 32 份，共 256 MiB。服务每日清理七天前已结束任务的材料，保留活动和暂停任务引用的证据。
+
+禅道 MCP 返回的时间若没有时区，按北京时间（UTC+08:00）解释。其他时区的实例应返回带时区偏移的时间。
 
 Scores appear in the task's existing step history. First compare scores against human decisions on completed issues, including defects that were reopened. To enforce the threshold on one rule, set `T3_ISSUE_EVIDENCE_PILOT_PROFILE` to its profile ID on the execution server and restart it. Unset it to return the rule to score-only operation. The pilot checks the recorded commands and the actual target branch commit before confirming a repair. Missing required evidence goes to human follow-up in both modes.

@@ -1,6 +1,7 @@
 import {
   ISSUE_AUTOMATION_HISTORY_PAGE_SIZE,
   IssueAutomationStage,
+  issueAutomationRepairPreviewRange,
   issueAutomationRepairTargetHead,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
@@ -17,6 +18,7 @@ import type {
   IssueAutomationProfile,
   IssueAutomationScanProfileIssuesResult,
   IssueAutomationTask,
+  IssueAutomationWorkspaceSync,
   ModelSelection,
   ThreadId,
 } from "@t3tools/contracts";
@@ -815,11 +817,13 @@ export function IssueAutomationPage() {
     environmentId !== null;
   const desktopInspectorVisible = inspectorActive && isWideDesktop;
 
-  const openThread = (threadId: ThreadId, commit?: string) => {
+  const openThread = (threadId: ThreadId, sync?: IssueAutomationWorkspaceSync) => {
     if (!environmentId) return;
     const ref = scopeThreadRef(environmentId, threadId);
-    if (commit) {
-      useDiffPanelStore.getState().selectCommit(ref, commit, null);
+    if (sync) {
+      useDiffPanelStore
+        .getState()
+        .selectCommit(ref, sync.repair, null, issueAutomationRepairPreviewRange(sync));
       useRightPanelStore.getState().open(ref, "diff");
     }
     const params = buildThreadRouteParams(ref);

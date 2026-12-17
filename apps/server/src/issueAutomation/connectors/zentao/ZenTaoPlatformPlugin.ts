@@ -26,6 +26,7 @@ import {
   sortZenTaoScopesDesc,
   zenTaoBugStatusLabel,
   zenTaoHtmlToMarkdown,
+  zenTaoTimestamp,
 } from "./ZenTaoClient.ts";
 
 const platform = IssueAutomationPlatformKind.make("zentao");
@@ -148,9 +149,9 @@ function summarize(
 ): PlatformIssueSummary {
   const key = text(bug.id);
   const status = text(bug.status);
-  const createdAt = text(bug.openedDate);
-  const editedAt = text(bug.lastEditedDate);
-  const activatedAt = text(bug.activatedDate);
+  const createdAt = zenTaoTimestamp(text(bug.openedDate));
+  const editedAt = zenTaoTimestamp(text(bug.lastEditedDate));
+  const activatedAt = zenTaoTimestamp(text(bug.activatedDate));
   const moduleId = text(bug.module);
   const author = text(bug.openedBy);
   const assignee = text(bug.assignedTo);
@@ -403,7 +404,7 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
         let reactivatedAt = issue.reactivatedAt;
         for (const action of actions) {
           if (text(action.action).toLowerCase() !== "activated") continue;
-          const date = text(action.date);
+          const date = zenTaoTimestamp(text(action.date));
           if (Date.parse(date) > (Date.parse(reactivatedAt ?? "") || 0)) reactivatedAt = date;
         }
         const builds = entries(data.builds);
@@ -433,7 +434,7 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
                 text(action.actorName) ||
                 cleanUserDisplayName(record(data.users)[text(action.actor)], text(action.actor)),
               action: text(action.action),
-              createdAt: text(action.date),
+              createdAt: zenTaoTimestamp(text(action.date)),
               body: zenTaoHtmlToMarkdown(text(action.comment), credentials.baseUrl, false),
             }))
             .filter((action) => action.body || action.action !== "edited"),

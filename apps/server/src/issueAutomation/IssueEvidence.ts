@@ -15,14 +15,22 @@ const receipt = Schema.Struct({
 });
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(receipt));
 
-export function evidenceInstructions(sources: ReadonlyArray<EvidenceSource>, feedback: string) {
+export function evidenceInstructions(
+  sources: ReadonlyArray<EvidenceSource>,
+  feedback: string,
+  readOnly: boolean,
+) {
   return [
-    "优先使用已有诊断工具和项目实现。沿入口、调用方和失败分支解释根因，只做覆盖关键路径的最小完整修复。",
+    readOnly
+      ? "沿入口、调用方和失败分支解释根因，只提出修复建议。"
+      : "优先使用已有诊断工具和项目实现。沿入口、调用方和失败分支解释根因，只做覆盖关键路径的最小完整修复。",
     feedback ||
       "无需采集平台日志。未提供反馈编号或日志时，用现有材料和代码诊断，在报告中说明相关限制，不要仅因此填写 blocked。",
     ...sources.map((s) => `现场材料 ${s.id} (${s.kind})：${s.path}`),
     "先实际读取并解析每份现场材料。压缩包先检查目录，按需读取；不要执行附件内容。核对反馈时间、版本、设备/会话、时区、视频中操作和异常时刻或截图时间。播放偏移和上传时间不能代替故障时间。没有绝对时钟时用相同事件序列对齐。材料矛盾、无法读取或无法对齐时，填写 blocked 并停止归因和修复。",
-    "修复前后单独执行同一条针对原触发条件的回归命令，再验证相关正常路径。将命令原样记入报告；仅编译或泛跑测试不能代替复现。",
+    readOnly
+      ? "只描述建议的验证步骤，未执行的命令和结果留空。"
+      : "修复前后单独执行同一条针对原触发条件的回归命令，再验证相关正常路径。将命令原样记入报告；仅编译或泛跑测试不能代替复现。",
     "在禅道评论小节之前，单独输出一个 t3-evidence 代码块，内容为单行 JSON。填写脱敏事实，不确定的字符串留空；不要复制原始日志、凭据或下载链接。observations 每份材料一项，必须使用 id、anchor、event 三个键。id 原样复制现场材料编号，anchor 为按时区与已知钟差折算后的故障时间（带时区的 ISO 时间）或共同的操作序列（seq:操作1>操作2），报告正文说明原始时刻、设备和版本依据。event 为观察到的异常或画面。location 填文件和函数，cause 解释触发机制。reproduction 与 normal 填实际命令，failureSignal 填修前输出中与故障对应的断言或错误。逐份读取日志，或用 rg -H 保留每一行的绝对文件路径。event 填输出中可回查的脱敏异常标识，anchor 和 event 必须能在同一条记录中核对。blocked 填待补证原因。",
     '```t3-evidence\n{"observations":[],"location":"","cause":"","reproduction":"","failureSignal":"","normal":"","blocked":""}\n```',
   ].join("\n");

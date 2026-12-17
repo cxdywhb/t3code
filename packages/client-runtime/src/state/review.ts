@@ -123,7 +123,24 @@ export function createReviewEnvironmentAtoms<R, E>(
           return mergeReviewDiffPreviewCompletion(tracked, completion);
         }
       }
-      return yield* request(WS_METHODS.reviewGetDiffPreview, requestInput);
+      const result = yield* request(WS_METHODS.reviewGetDiffPreview, requestInput);
+      const range = input.commitRange;
+      // Older servers silently ignore the range and return the tip's first-parent diff.
+      if (
+        range &&
+        !result.sources.some(
+          (source) =>
+            source.kind === "commit" &&
+            source.baseRef === range.base &&
+            source.headRef === range.head,
+        )
+      )
+        return yield* new VcsUnsupportedOperationError({
+          operation: "review.diffPreview",
+          kind: "git",
+          detail: "The server could not preview the full repair. Refresh or update the server.",
+        });
+      return result;
     }),
     ...(options.onDiffPreviewAnswer === undefined ? {} : { onAnswer: options.onDiffPreviewAnswer }),
   });
@@ -249,6 +266,7 @@ export function createReviewEnvironmentAtoms<R, E>(
             input.sourceKind,
             input.baseRef,
             input.headRef,
+            input.commitRange,
             input.oldPath,
             input.newPath,
             input.changeType,

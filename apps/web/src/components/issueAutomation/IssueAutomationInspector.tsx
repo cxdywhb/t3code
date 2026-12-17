@@ -9,6 +9,7 @@ import {
   type IssueAutomationRemoteIssueDetail,
   type IssueAutomationSyncRepairAction,
   type IssueAutomationTask,
+  type IssueAutomationWorkspaceSync,
   type ModelSelection,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -213,7 +214,7 @@ export function IssueAutomationInspectorContent({
   readonly writingBack: boolean;
   readonly onManualWriteBack: (payload: ManualWriteBackPayload) => Promise<boolean>;
   readonly onCancelTask: (taskId: IssueAutomationTask["id"]) => void;
-  readonly onOpenThread: (threadId: ThreadId, commit?: string) => void;
+  readonly onOpenThread: (threadId: ThreadId, sync?: IssueAutomationWorkspaceSync) => void;
   readonly onEditConnector?: (() => void) | undefined;
   readonly onClose: () => void;
 }) {
@@ -944,7 +945,7 @@ export function IssueAutomationInspectorContent({
                             repairThreadId ? (
                               <InlineButton
                                 aria-label={gt`View commit ${{ sha: sync.repair }}`}
-                                onClick={() => onOpenThread(repairThreadId, sync.repair)}
+                                onClick={() => onOpenThread(repairThreadId, sync)}
                               />
                             ) : (
                               <span />

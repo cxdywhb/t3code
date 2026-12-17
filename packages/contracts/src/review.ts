@@ -17,12 +17,17 @@ export const ReviewDiffChangeType = Schema.Literals([
 ]);
 export type ReviewDiffChangeType = typeof ReviewDiffChangeType.Type;
 
+const ReviewObjectId = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
+const ReviewCommitRange = Schema.Struct({ base: ReviewObjectId, head: ReviewObjectId });
+
 export const ReviewDiffPreviewInput = Schema.Struct({
   cwd: NonBlankString,
   baseRef: Schema.optional(GitRefName),
   // A branch-range file read reuses its preview's merge base instead of resolving it again.
   mergeBase: Schema.optionalKey(ReviewMergeBase),
   commitSha: Schema.optional(TrimmedNonEmptyString),
+  // Compare immutable snapshots instead of just the selected commit's first-parent diff.
+  commitRange: Schema.optionalKey(ReviewCommitRange),
   ignoreWhitespace: Schema.optionalKey(Schema.Boolean),
   sourceKind: Schema.optionalKey(Schema.Literals(["working-tree", "branch-range"])),
   trackedOnly: Schema.optionalKey(Schema.Boolean),
@@ -102,6 +107,7 @@ export type ReviewDiffPreviewSource = typeof ReviewDiffPreviewSource.Type;
 export const ReviewDiffFileContentsInput = Schema.Struct({
   cwd: NonBlankString,
   sourceKind: ReviewDiffPreviewSourceKind,
+  commitRange: Schema.optionalKey(ReviewCommitRange),
   changeType: ReviewDiffChangeType,
   baseRef: Schema.NullOr(GitRefName),
   headRef: Schema.NullOr(GitRefName),

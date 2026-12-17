@@ -133,7 +133,7 @@ it.effect(
                           actions: [
                             { action: "edited", date: "2026-11-25 14:00:00" },
                             { action: "Activated", date: "2026-11-25 13:00:00" },
-                            { action: "activated", date: "2026-11-23 10:00:00" },
+                            { action: "activated", date: "2026-11-25T04:30:00Z" },
                           ],
                           imageDownloads: {
                             steps: [
@@ -234,13 +234,17 @@ it.effect(
         credentials,
       });
       assert.equal(page.items[0]?.url, `${baseUrl}/bug-view-9.html`);
-      expect(page.items[0]?.reactivatedAt).toBe("2026-11-25 13:00:00");
+      expect(page.items[0]?.reactivatedAt).toBe("2026-11-25T13:00:00+08:00");
       assert.deepEqual(grants, ["authorization_code", "refresh_token"]);
       assert.deepEqual(toolsCalled, ["list_products", "list_products", "search_bugs"]);
       const located = yield* adapter.findIssueByKey({ credentials, issueKey: "9" });
       expect(located).toMatchObject({ key: "9", scopeId: "5" });
       const detail = yield* adapter.getIssueDetail({ credentials, issueKey: "9", scopeId: "5" });
-      expect(detail.reactivatedAt).toBe("2026-11-25 13:00:00");
+      expect(detail.reactivatedAt).toBe("2026-11-25T13:00:00+08:00");
+      expect(detail.comments.map((entry) => entry.createdAt)).toEqual([
+        "2026-11-25T13:00:00+08:00",
+        "2026-11-25T04:30:00Z",
+      ]);
       expect(detail.evidenceFiles?.map((f) => [f.id, f.kind])).toEqual([
         ["7", "log"],
         ["8", "video"],

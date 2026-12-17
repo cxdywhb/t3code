@@ -1,4 +1,8 @@
-import { GitCommandError, type IssueAutomationWorkspaceSync } from "@t3tools/contracts";
+import {
+  GitCommandError,
+  issueAutomationRepairPreviewRange,
+  type IssueAutomationWorkspaceSync,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -8,7 +12,12 @@ import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
 type RepairPublication = Pick<
   IssueAutomationWorkspaceSync,
-  "waitingOn" | "requiresConfirmation" | "confirmationHead" | "committedHead" | "blocker"
+  | "waitingOn"
+  | "requiresConfirmation"
+  | "confirmationHead"
+  | "previewTree"
+  | "committedHead"
+  | "blocker"
 > &
   ({ status: "pending" } | { status: "committed"; confirmationHead: string }) & {
     message: string;
@@ -257,18 +266,29 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
         const head = yield* resolveRepairBase(root, "HEAD");
         const confirmAtHead = (
           message: string,
+          previewTree: string | undefined,
+          confirmationHead = head,
           blocker: "branch_changed" | "protected_branch" = "protected_branch",
         ) => ({
           ...pending(message, blocker),
           requiresConfirmation: true,
-          confirmationHead: head,
+          confirmationHead,
+          ...(confirmationHead !== sync.base && previewTree ? { previewTree } : {}),
+        });
+        const confirmChangedHead = Effect.fn("GitWorkflowService.confirmChangedHead")(function* (
+          current: string,
+          message: string,
+        ) {
+          const merged = yield* mergeRepairTree(root, current, sync);
+          const tree = merged.exitCode === 0 ? merged.stdout.split("\0")[0] : undefined;
+          return confirmAtHead(message, tree, current, "branch_changed");
         });
         if (expectedHead !== undefined && expectedHead !== head)
-          return confirmAtHead("目标分支已改变，请重新核对后确认同步。", "branch_changed");
+          return yield* confirmChangedHead(head, "目标分支已改变，请重新核对后确认同步。");
         if (!confirmed && sync.requireValidatedBase && head !== sync.base)
-          return confirmAtHead(
+          return yield* confirmChangedHead(
+            head,
             "目标分支已偏离修复验证时的基线，请重新核对后确认同步。",
-            "branch_changed",
           );
         const busy = (message: string) => ({
           ...pending(message, "git_busy"),
@@ -321,6 +341,18 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
         if (merged.exitCode !== 0 || !tree)
           return yield* failure(root, "无法计算修复差异，请检查 Git merge-tree 支持和仓库状态。");
 
+        if (
+          confirmed &&
+          expectedHead &&
+          head !== sync.base &&
+          issueAutomationRepairPreviewRange(sync).head !== tree
+        )
+          return confirmAtHead(
+            "合并结果已改变，请重新核对后确认同步。",
+            tree,
+            head,
+            "branch_changed",
+          );
         if (!confirmed) {
           const remotes = (yield* read(root, ["remote"])).split("\n").filter(Boolean);
           const remote = remotes.includes("origin") ? "origin" : remotes[0];
@@ -329,9 +361,9 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
           if (
             ["main", "master", "trunk", defaultBranch, initial.stdout.trim()].includes(sync.branch)
           )
-            return confirmAtHead(`${sync.branch} 是主分支，等待确认后同步并提交。`);
+            return confirmAtHead(`${sync.branch} 是主分支，等待确认后同步并提交。`, tree);
           if (remote && !defaultBranch)
-            return confirmAtHead("无法确定远程仓库的默认分支，请确认目标分支后同步。");
+            return confirmAtHead("无法确定远程仓库的默认分支，请确认目标分支后同步。", tree);
           if (!defaultBranch) {
             const candidates = ["main", "master", "trunk", initial.stdout.trim()].filter(Boolean);
             const refs = yield* read(root, [
@@ -339,7 +371,7 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
               "--format=%(refname:short)",
               ...candidates.map((b) => `refs/heads/${b}`),
             ]);
-            if (!refs) return confirmAtHead("无法确定仓库主分支，请确认目标分支后同步。");
+            if (!refs) return confirmAtHead("无法确定仓库主分支，请确认目标分支后同步。", tree);
           }
         }
         if (tree === (yield* read(root, ["rev-parse", `${head}^{tree}`])))
@@ -404,11 +436,7 @@ export const makeRepairWorkspace = (git: GitVcsDriver["Service"], fs: FileSystem
             return pending(`请切回任务开始时的分支 ${sync.branch}，再确认同步。`, "branch_changed");
           const current = yield* resolveRepairBase(root, branchRef);
           if (current !== head)
-            return {
-              ...pending("目标分支已改变，请核对后重新确认同步。", "branch_changed"),
-              requiresConfirmation: true,
-              confirmationHead: current,
-            };
+            return yield* confirmChangedHead(current, "目标分支已改变，请核对后重新确认同步。");
           if (yield* repairPathsBusy(root, head, tree))
             return {
               status: "pending",

@@ -132,6 +132,16 @@ it("matches only a unique release build for the repaired platforms", () => {
   };
   const report = (home: string, wear: string) =>
     `发布版本：固件1 → =\n发布版本：米家170 → ${home}\n发布版本：穿戴45 → ${wear}`;
+  for (const next of ["米家170", "米家0170", "米家169", "穿戴45", "待发布"]) {
+    const single = {
+      openedBuild: "1",
+      availableBuilds: [
+        { id: "1", name: "米家170" },
+        ...(next === "米家170" ? [] : [{ id: "2", name: next }]),
+      ],
+    };
+    expect(resolveRepairBuild(single, `发布版本：米家170 → ${next}`).build, next).toBeUndefined();
+  }
   expect(resolveRepairBuild(detail, report("+1", "+1")).build?.id).toBe("83");
   expect(resolveRepairBuild(detail, report("米家175", "=")).build?.id).toBe("90");
   expect(resolveRepairBuild(detail, report("+1", "待确认")).build).toBeUndefined();
@@ -1315,7 +1325,13 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       }
       yield* repository.upsertTask({ ...first, stage: "completed", lastError: null });
       expect((yield* pollAgain).enqueuedCount).toBe(0);
-      detail = { ...detail, reactivatedAt: "2026-11-24T00:30:00.000Z" };
+      yield* repository.upsertTask({
+        ...first,
+        stage: "completed",
+        lastError: null,
+        remoteUpdatedMarker: "2026-11-24 08:00:00",
+      });
+      detail = { ...detail, reactivatedAt: "2026-11-24 08:30:00" };
       expect((yield* pollAgain).enqueuedCount).toBe(0);
       expect(startedMessages).toHaveLength(1);
       yield* service.saveProfile({
@@ -1899,6 +1915,8 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         action: {
           kind: "resolve",
           taskId: unknownBuild.id,
+          comment: repairReport,
+          assignedTo: "mock-qa",
           issueKey: "2867",
           resolution: "fixed",
           resolvedBuild: "7",
@@ -1908,7 +1926,15 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         stage: "completed",
         issueStatus: "resolved",
       });
-      expect(writeBacks).toMatchObject([{ kind: "resolve", resolvedBuild: "7" }]);
+      expect(writeBacks).toMatchObject([
+        {
+          kind: "resolve",
+          resolvedBuild: "7",
+          assignedTo: "mock-qa",
+          comment: expect.stringContaining("问题原因：保存记录后"),
+        },
+      ]);
+      expect(writeBacks[0]).not.toHaveProperty("comment", expect.stringContaining("执行依据"));
       writeBacks.length = 0;
       const localOnly = (yield* autoResolve("2863", false)).tasks[0]!;
       yield* whenSettled(localOnly.id);
@@ -2088,8 +2114,34 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       yield* whenSettled(waitingComment.id);
       expect(writeBacks).toEqual([]);
       gitBusy = false;
-      yield* TestClock.adjust("30 seconds");
-      expect((yield* repository.getTask(waitingComment.id))?.stage).toBe("completed");
+      acceptsWriteBack = false;
+      expect(
+        (yield* Effect.result(
+          service.confirmRepair({ taskId: waitingComment.id, ...pinnedRepair }),
+        ))._tag,
+      ).toBe("Failure");
+      acceptsWriteBack = true;
+      const unconfirmed = (yield* repository.getTask(waitingComment.id))!;
+      expect(unconfirmed.stage).toBe("needs_human");
+      const sent = writeBacks[0]!;
+      if (sent.kind !== "comment") throw new Error("Expected an automatic comment");
+      const beforeRetry = detail;
+      detail = {
+        ...detail,
+        comments: [
+          {
+            ...comment,
+            createdAt: unconfirmed.updatedAt,
+            body: sent.comment.replaceAll("\n", "\n\n"),
+          },
+        ],
+      };
+      yield* service.confirmRepair({ taskId: waitingComment.id, ...pinnedRepair });
+      detail = beforeRetry;
+      expect(yield* repository.getTask(waitingComment.id)).toMatchObject({
+        stage: "completed",
+        commentSyncedAt: expect.any(String),
+      });
       yield* service.confirmRepair({ taskId: waitingComment.id, ...pinnedRepair });
       expect(writeBacks).toMatchObject([{ kind: "comment", issueKey: "2871" }]);
       writeBacks.length = 0;
@@ -2562,8 +2614,9 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       });
       expect(startedMessages).toHaveLength(launchesBeforeEvidence + 1);
       const prompt = startedMessages.at(-1)!.text;
-      expect(prompt).toContain("$ym-rn-dev:ym-miot-platform-ops ");
-      expect(prompt).toContain("ym-rn-dev:ym-rn-log-analyzer");
+      expect(prompt).toContain("只读诊断仅使用工单附件");
+      expect(prompt).not.toContain("ym-miot-platform-ops");
+      expect(prompt).not.toContain("ym-rn-log-analyzer");
       expect(prompt).not.toContain("miwear-feedback-export");
       expect(writeBacks).toHaveLength(beforeProgress);
       for (const stage of [

@@ -38,6 +38,11 @@ export function decodeHtmlEntities(input: string): string {
     .replace(/&amp;/gi, "&");
 }
 
+// The ZenTao MCP deployment reports China Standard Time for dates without an offset.
+export function zenTaoTimestamp(value: string) {
+  return value.replace(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/u, "$1T$2+08:00");
+}
+
 /** Converts ZenTao's rich HTML steps/comments into clean, readable Markdown for LLM context. */
 export function zenTaoHtmlToMarkdown(html: string, baseUrl: string, embedImages = true): string {
   if (!html || html.trim().length === 0) return "";
