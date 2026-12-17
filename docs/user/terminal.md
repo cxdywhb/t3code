@@ -8,7 +8,9 @@ Open **Global terminal** from the sidebar or command palette. Its tabs belong to
 
 On desktop, drag and resize the separate window and use its pin button to keep it above other applications. On web, the floating panel can be resized inside the page. The native mobile app does not provide this window.
 
-Agents in this environment can use `global_terminal_list`, `global_terminal_open`, and `global_terminal_read`. For example, ask “Read the global terminal tab `build`.” Opening through an agent requires full access; reading is available without it. Reads return recent output with a size limit and do not continuously add terminal output to conversations. These tools can also be referenced in a skill.
+Ask an agent to “Read the global terminal tab `build`” or “Run `npm start` in the existing global tab `dev`.” Agents can list tabs and read recent output on demand. Opening a tab or sending input requires full access. Input goes to the program currently in the foreground, even when the window is hidden. Other agents and users in the environment can read the output, so keep secrets out of shared tabs.
+
+In a skill, use `global_terminal_list` to identify the tab or `global_terminal_open` to create or reveal one. Use `global_terminal_read` to check the prompt and get the tab's current `terminalId` and `pid`. Pass both to `global_terminal_write` with `data` such as `"npm start\r"`. The final `\r` presses Enter. Omit it to type without submitting. A successful write confirms delivery only. Read the tab again to check the result.
 
 In either a global or conversation terminal, right-click **Clear all** to clear only that tab's screen and retained scrollback. This does not stop its running command or clear other tabs.
 
