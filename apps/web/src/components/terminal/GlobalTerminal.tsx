@@ -75,7 +75,10 @@ export function GlobalTerminalHost() {
         <GlobalTerminalReveal key={environmentId} environmentId={environmentId} />
       ))}
       {target ? (
-        <div className="fixed bottom-4 right-4 z-50 flex h-96 max-h-[90dvh] w-[min(54rem,95vw)] min-w-72 resize flex-col overflow-hidden rounded-lg border bg-background shadow-xl">
+        <div
+          data-terminal-owner="global"
+          className="fixed bottom-4 right-4 z-50 flex h-96 max-h-[90dvh] w-[min(54rem,95vw)] min-w-72 resize flex-col overflow-hidden rounded-lg border bg-background shadow-xl"
+        >
           <div className="flex shrink-0 items-center justify-between border-b px-3 py-1">
             <span className="text-sm font-medium">
               <T>Global terminal</T>

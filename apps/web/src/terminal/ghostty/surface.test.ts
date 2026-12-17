@@ -280,6 +280,46 @@ describe("GhosttyTerminalSurface visibility", () => {
     vi.restoreAllMocks();
   });
 
+  it("selects exact matches across soft wraps and scrollback but not hard line breaks", async () => {
+    const harness = createHarness();
+    const surface = await harness.create();
+    surface.write("  开始 🙂e\u0301 [Log]测试\r\n" + "row\r\n".repeat(5000) + "[LOG]测试");
+    const matches = surface.findMatches("[log]测试");
+    expect(matches).toHaveLength(2);
+    surface.revealMatch(matches[0]!);
+    expect(surface.getSelection()).toBe("[Log]测试");
+    expect(surface.findMatches("测试row")).toHaveLength(0);
+    const query = "中文".repeat(45) + "end";
+    surface.resetAndWrite("prefix " + query + " suffix");
+    surface.revealMatch(surface.findMatches(query)[0]!);
+    expect(surface.getSelection()).toBe(query);
+    surface.endFind();
+    expect(surface.hasSelection()).toBe(false);
+  });
+
+  it("keeps search offsets aligned after trailing-space soft wraps and preserves manual selection", async () => {
+    const harness = createHarness();
+    const surface = await harness.create();
+    surface.setSharedGrid({ cols: 10, rows: 5 });
+    surface.write("123456789 12345\r\n12345678 中\r\nEND_TOKEN");
+    const matches = surface.findMatches("END_TOKEN");
+    expect(matches).toHaveLength(1);
+    surface.revealMatch(matches[0]!);
+    expect(surface.getSelection()).toBe("END_TOKEN");
+
+    // A user selection created while find is active must survive clearSearchSelection / empty query.
+    surface.selectAll();
+    const fullText = surface.getSelection();
+    expect(surface.findMatches("")).toEqual([]);
+    surface.clearSearchSelection();
+    expect(surface.getSelection()).toBe(fullText);
+
+    surface.dispose();
+    expect(surface.findMatches("END_TOKEN")).toEqual([]);
+    expect(surface.revealMatch(matches[0]!)).toBe(false);
+    expect(() => surface.endFind()).not.toThrow();
+  });
+
   it("preserves shell Ctrl+A and ordinary application navigation", async () => {
     vi.stubGlobal("navigator", { platform: "Linux x86_64" });
     const harness = createHarness();

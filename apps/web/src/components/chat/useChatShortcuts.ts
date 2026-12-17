@@ -178,6 +178,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     if (!input.enabled || isCommandPaletteOpen(view)) return;
     const inSideChatPane = sideChatOwnerFor(event.target) !== null;
     const terminalFocusOwner = getTerminalFocusOwner(doc);
+    if (terminalFocusOwner === "global") return;
     if (event.defaultPrevented && terminalFocusOwner === null) return;
     let cachedShortcutContext: ReturnType<ChatShortcutsInput["getShortcutContext"]> | undefined;
     const getShortcutContext = () => {
@@ -264,7 +265,8 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     if (!pendingStops.current.delete(event) || owner.querySelector(ESCAPE_LAYER_SELECTOR)) return;
     const run = input.commands["thread.stop"];
     const terminalFocusOwner = getTerminalFocusOwner(owner);
-    if (!run || run({ event, terminalFocusOwner }) === false) return;
+    if (terminalFocusOwner === "global" || !run || run({ event, terminalFocusOwner }) === false)
+      return;
     popupOwners.delete(owner);
     event.preventDefault();
     event.stopPropagation();

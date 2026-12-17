@@ -76,12 +76,18 @@ function normalizeContextMenuItems(source: readonly ContextMenuItem[]): ContextM
       continue;
     }
 
+    const accelerator =
+      typeof sourceItem.accelerator === "string" ? sourceItem.accelerator.trim() : "";
+
     const normalizedItem: ContextMenuItem = {
       id: sourceItem.id,
       label:
-        typeof sourceItem.detail === "string" && sourceItem.detail.length > 0
+        accelerator.length === 0 &&
+        typeof sourceItem.detail === "string" &&
+        sourceItem.detail.length > 0
           ? `${sourceItem.label} (${sourceItem.detail})`
           : sourceItem.label,
+      ...(accelerator.length > 0 ? { accelerator } : {}),
       destructive: sourceItem.destructive === true,
       disabled: sourceItem.disabled === true,
       ...(sourceItem.separatorBefore === true ? { separatorBefore: true } : {}),
@@ -185,6 +191,8 @@ export const make = Effect.gen(function* () {
         // Electron reads a single & as a mnemonic marker and drops it.
         label: item.label.replaceAll("&", "&&"),
         enabled: !item.disabled,
+        // 仅显示原生菜单提示，快捷键由当前获得焦点的组件处理。
+        ...(item.accelerator ? { accelerator: item.accelerator, registerAccelerator: false } : {}),
         ...(typeof item.checked === "boolean" ? { type: "checkbox", checked: item.checked } : {}),
       };
       if (item.children && item.children.length > 0) {

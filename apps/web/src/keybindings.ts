@@ -14,6 +14,7 @@ import {
   duplicateSymbolLetterKey,
   EVENT_CODE_SHORTCUT_KEYS,
   isMacPlatform,
+  matchesKeybindingShortcut,
   matchesKeybindingShortcutModifiers,
   normalizeEventKey,
   resolveEventKeys,
@@ -25,6 +26,7 @@ import {
   shortcutKeyFromEvent as sharedShortcutKeyFromEvent,
 } from "@t3tools/shared/keybindings";
 import { isElectron } from "./env";
+import { isWindowsPlatform } from "./lib/utils";
 import { isEditableFocused } from "./lib/editableFocus";
 import { projectScriptIdFromCommand } from "./projectScripts";
 import { getKeyboardLayoutMap } from "./keyboardLayout";
@@ -583,40 +585,39 @@ export function isRichTextFormattingShortcut(event: ShortcutEventLike): boolean 
   return keys.has("b") || keys.has("i") || keys.has("e");
 }
 
-export function isTerminalClearShortcut(
-  event: ShortcutEventLike,
+export function terminalMenuShortcut(
+  key: string,
   platform = navigator.platform,
-): boolean {
-  if (event.type !== undefined && event.type !== "keydown") {
-    return false;
-  }
+): KeybindingShortcut {
+  return {
+    key,
+    modKey: true,
+    shiftKey:
+      key === "enter" ||
+      (!isMacPlatform(platform) && !(key === "v" && isWindowsPlatform(platform))),
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+  };
+}
 
-  const key = event.key.toLowerCase();
-
-  if (key === "l" && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
-    return true;
-  }
-
+export function matchesTerminalMenuShortcut(event: ShortcutEventLike, key: string): boolean {
   return (
-    isMacPlatform(platform) &&
-    key === "k" &&
-    event.metaKey &&
-    !event.ctrlKey &&
-    !event.altKey &&
-    !event.shiftKey
+    (event.metaKey || event.ctrlKey) &&
+    (event.type === undefined || event.type === "keydown") &&
+    matchesKeybindingShortcut(event, terminalMenuShortcut(key), navigator.platform)
   );
 }
 
-/** Cmd+F on macOS. Elsewhere Ctrl+Shift+F, like the terminal's copy and select all, so Ctrl+F still reaches the shell. */
-export function isTerminalFindShortcut(
-  event: ShortcutEventLike,
-  platform = navigator.platform,
-): boolean {
-  if (event.type !== undefined && event.type !== "keydown") return false;
-  if (normalizeEventKey(event.key) !== "f" || event.altKey) return false;
-  return isMacPlatform(platform)
-    ? event.metaKey && !event.ctrlKey && !event.shiftKey
-    : event.ctrlKey && event.shiftKey && !event.metaKey;
+export function isTerminalClearShortcut(event: ShortcutEventLike): boolean {
+  return (
+    (event.type === undefined || event.type === "keydown") &&
+    event.key.toLowerCase() === "l" &&
+    event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.shiftKey
+  );
 }
 
 /** Mod+G steps an open find bar to the next match and Mod+Shift+G to the previous one. */
