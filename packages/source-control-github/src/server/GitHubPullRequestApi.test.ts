@@ -2662,6 +2662,57 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("serializes concurrent screenshot appends after both uploads", () =>
+    Effect.gen(function* () {
+      const uploaded = yield* Deferred.make<void>();
+      const commit = yield* Deferred.make<void>();
+      let body = "Original";
+      let count = 0;
+      mockedExecute.mockImplementation((call) => {
+        const answer = (value: unknown) => Effect.succeed(output(encodeJson(value)));
+        if (matches(call, NODE_ID_QUERY)) return answer(nodeIdAnswer("PR_91"));
+        if (call.kind === "graphql") {
+          return Deferred.await(commit).pipe(
+            Effect.andThen(() => {
+              body = String(call.variables?.body);
+              return answer(mutationAnswer(call.query));
+            }),
+          );
+        }
+        if (call.path.endsWith("/pulls/91")) return answer({ body });
+        if (call.path === "user-attachments/assets") {
+          const id = ++count;
+          const response = answer({ url: `https://github.com/user-attachments/assets/${id}` });
+          return id === 2
+            ? Deferred.succeed(uploaded, undefined).pipe(Effect.andThen(response))
+            : response;
+        }
+        return answer({ id: 41, permissions: { push: true } });
+      });
+      const fs = yield* FileSystem.FileSystem;
+      const file = yield* fs.makeTempFileScoped({ suffix: ".jpg" });
+      yield* fs.writeFile(file, new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const append = cli.updatePullRequest({
+        cwd: "/w",
+        host: "github.com",
+        repository: "acme/web",
+        number: 91,
+        screenshots: [file],
+      });
+      const requests = yield* Effect.all([append, append], { concurrency: 2 }).pipe(
+        Effect.forkChild,
+      );
+      yield* Deferred.await(uploaded);
+      yield* TestClock.adjust(0);
+      yield* Deferred.succeed(commit, undefined);
+      yield* Fiber.join(requests);
+      expect(body).toContain("Original");
+      expect(body).toContain("assets/1)");
+      expect(body).toContain("assets/2)");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("sends a comment body as a variable, never inside the document", () =>
     Effect.gen(function* () {
       route([NODE_ID_QUERY, nodeIdAnswer("PR_7")]);

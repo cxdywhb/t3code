@@ -560,6 +560,51 @@ describe("GitHubSourceControlProvider.getChangeRequest", () => {
 });
 
 describe("GitHubSourceControlProvider writes", () => {
+  it.effect("returns reusable screenshot URLs after partial upload or failed PR creation", () => {
+    const url = "https://github.com/user-attachments/assets/first";
+    const refused = new GitHubRequestPolicy.GitHubApiResponseError({
+      host: "github.com",
+      operation: "createPullRequest",
+      status: 422,
+    });
+    let uploads = 0;
+    const { layer } = harness({
+      remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),
+      api: {
+        uploadScreenshot: () =>
+          ++uploads === 2 ? Effect.fail(refused) : Effect.succeed(restResponse({ url }, 201)),
+        rest: (input) =>
+          input.method === "POST"
+            ? Effect.fail(refused)
+            : Effect.succeed(restResponse({ id: 41, permissions: { push: true } })),
+      },
+    });
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const gh = yield* GitHubSourceControlProvider.make;
+      const bodyFile = yield* fs.makeTempFileScoped({ suffix: ".md" });
+      const files = yield* Effect.forEach([1, 2], () => fs.makeTempFileScoped({ suffix: ".jpg" }));
+      for (const file of files) yield* fs.writeFile(file, new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+      const create = (screenshots: string[]) =>
+        gh
+          .createChangeRequest({
+            cwd: "/repo",
+            baseRefName: "main",
+            headSelector: "feature",
+            title: "Title",
+            bodyFile,
+            screenshots,
+          })
+          .pipe(Effect.flip);
+      const partial = yield* create(files);
+      assert.include(partial.detail, url);
+      assert.include(partial.detail, "Screenshot 2");
+      const failed = yield* create(files.slice(0, 1));
+      assert.include(failed.detail, url);
+      assert.notInclude(failed.detail, files[0]!);
+    }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)));
+  });
+
   it.effect("creates a cross-repository pull request with an owner:branch head", () => {
     const requests: Array<GitHubRest.GitHubRestInput> = [];
     const url = "https://github.com/user-attachments/assets/abc-123";
@@ -604,7 +649,7 @@ describe("GitHubSourceControlProvider writes", () => {
         body: "Body",
         maintainer_can_modify: true,
       });
-      const screenshot = yield* fs.makeTempFileScoped({ suffix: ".jpg" });
+      const screenshot = yield* fs.makeTempFileScoped({ suffix: " preview.jpg" });
       yield* fs.writeFile(screenshot, new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
       yield* fs.writeFileString(bodyFile, "![Preview](screenshot:1)");
       yield* gh.createChangeRequest({
@@ -618,6 +663,33 @@ describe("GitHubSourceControlProvider writes", () => {
       });
       assert.strictEqual((requests[1]!.body as { draft?: unknown }).draft, true);
       assert.strictEqual((requests[1]!.body as { body: string }).body, `![Preview](${url})`);
+      const create = (title: string) =>
+        gh.createChangeRequest({
+          cwd: "/repo",
+          baseRefName: "main",
+          headSelector: "me:feature",
+          title,
+          bodyFile,
+          screenshots: [screenshot],
+        });
+      const examples = [
+        "`![a](screenshot:1)`",
+        "<!-- ![a](screenshot:1) -->",
+        "~~~",
+        "![a](screenshot:2)",
+        "~~~",
+      ].join("\n");
+      yield* fs.writeFileString(bodyFile, examples);
+      yield* create("Title");
+      assert.strictEqual(
+        (requests[2]!.body as { body: string }).body,
+        `${examples}\n\n![Screenshot 1](${url})`,
+      );
+      const encoded = `file://${encodeURI(screenshot)}`;
+      yield* fs.writeFileString(bodyFile, `![a](${encoded})`);
+      assert.include((yield* create("Title").pipe(Effect.flip)).detail, "local paths");
+      yield* fs.writeFileString(bodyFile, "Body");
+      assert.include((yield* create(encoded).pipe(Effect.flip)).detail, "local paths");
     }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)));
   });
 

@@ -1499,6 +1499,30 @@ const make = Effect.gen(function* () {
         }
         const { thread, target, ref } = yield* locate(input);
         yield* checkScreenshots(thread, input.screenshots);
+        const reviewers =
+          input.requestReviewers === undefined
+            ? undefined
+            : yield* Effect.forEach(input.requestReviewers, (name) => reviewerNamed(ref, name));
+        const steps = (
+          ["addLabels", "removeLabels", "requestReviewers", "ready", "state"] as const
+        ).filter((step) => input[step] !== undefined);
+        const stepFailure =
+          (step: (typeof steps)[number]) => (error: { readonly message: string }) => {
+            if (!input.screenshots) return forgeFailure(error);
+            const index = steps.indexOf(step);
+            const done = [
+              ...(["title", "body", "screenshots"] as const).filter(
+                (field) => input[field] !== undefined,
+              ),
+              ...steps.slice(0, index),
+            ];
+            const pending = steps.slice(index + 1);
+            return new PullRequestForgeError({
+              detail: `PR updated (${done.join(", ")}). Failed: ${step}. Not run: ${pending.join(", ") || "none"}. Retry only remaining steps without screenshots or body. ${error.message}`,
+              ...forgeFailureReason(error),
+              cause: error,
+            });
+          };
         if (
           input.title !== undefined ||
           input.body !== undefined ||
@@ -1520,26 +1544,23 @@ const make = Effect.gen(function* () {
           if (labels !== undefined) {
             yield* pullRequests
               .setLabels({ ...ref, labels, applied })
-              .pipe(Effect.mapError(forgeFailure));
+              .pipe(Effect.mapError(stepFailure(applied ? "addLabels" : "removeLabels")));
           }
         }
-        if (input.requestReviewers !== undefined) {
-          const reviewers = yield* Effect.forEach(input.requestReviewers, (name) =>
-            reviewerNamed(ref, name),
-          );
+        if (reviewers !== undefined) {
           yield* pullRequests
             .requestReviewers({ ...ref, reviewers, requested: true })
-            .pipe(Effect.mapError(forgeFailure));
+            .pipe(Effect.mapError(stepFailure("requestReviewers")));
         }
         if (input.ready !== undefined) {
           yield* pullRequests
             .runAction({ ...ref, action: input.ready ? "ready" : "draft" })
-            .pipe(Effect.mapError(forgeFailure));
+            .pipe(Effect.mapError(stepFailure("ready")));
         }
         if (input.state !== undefined) {
           yield* pullRequests
             .runAction({ ...ref, action: input.state === "closed" ? "close" : "reopen" })
-            .pipe(Effect.mapError(forgeFailure));
+            .pipe(Effect.mapError(stepFailure("state")));
         }
         return identityOf(target);
       }),

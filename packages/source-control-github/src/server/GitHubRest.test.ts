@@ -140,7 +140,9 @@ describe("GitHubRest", () => {
         yield* attach({ ...target, screenshots: [file, invalid] }).pipe(Effect.flip),
       ).toMatchObject({ reason: "file", index: 2 });
       expect(requests).toHaveLength(0);
-      expect(yield* attach({ ...target, screenshots: [file] })).toBe(`![Preview](${url})`);
+      const attached = yield* attach({ ...target, screenshots: [file] });
+      expect(attached.body).toBe(`![Preview](${url})`);
+      expect(attached.urls).toEqual([url]);
       const request = requests[1]!;
       expect(request.url).toBe("https://uploads.github.com/user-attachments/assets");
       expect(Object.fromEntries(request.urlParams)).toEqual({

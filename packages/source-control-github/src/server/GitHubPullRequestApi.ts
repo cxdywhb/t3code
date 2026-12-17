@@ -1,3 +1,4 @@
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { isCommitSha, normalizeHost } from "@t3tools/source-control-core/server/pullRequestUtils";
 import {
   diffFileSection,
@@ -1195,6 +1196,7 @@ interface RestReadInput<A> {
 /** @public */
 export const make = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
+  const bodyLocks = yield* KeyedLock.make<string>();
   const attachScreenshots = yield* GitHubPullRequestScreenshots.make;
   const appAccess = yield* GitHubAppAccess.GitHubAppAccess;
   const policy = yield* GitHubRequestPolicy.GitHubRequestPolicy;
@@ -3722,24 +3724,44 @@ export const make = Effect.gen(function* () {
     updatePullRequest: Effect.fn("GitHubPullRequestApi.updatePullRequest")(function* (input) {
       const target = { ...input, operation: "updatePullRequest" };
       const pullRequestId = yield* pullRequestNodeId(target);
-      const body = input.screenshots
+      const attachments = input.screenshots
         ? yield* attachScreenshots({
             ...parseRepositorySelector(input.repository),
             host: input.host,
             screenshots: input.screenshots,
-            ...(input.body === undefined ? { number: input.number } : { body: input.body }),
+            title: input.title,
+            body: input.body,
           })
-        : input.body;
-      yield* client
-        .UpdatePullRequest({
-          pullRequestId,
-          ...(input.maintainerCanModify === undefined
-            ? {}
-            : { maintainerCanModify: input.maintainerCanModify }),
-          ...(input.title === undefined ? {} : { title: input.title }),
-          ...(body === undefined ? {} : { body }),
-        })
-        .pipe(graphql(target));
+        : undefined;
+      const write = Effect.gen(function* () {
+        const body =
+          attachments && input.body === undefined
+            ? yield* attachments.appendToCurrent(input.number)
+            : (attachments?.body ?? input.body);
+        yield* client
+          .UpdatePullRequest({
+            pullRequestId,
+            ...(input.maintainerCanModify === undefined
+              ? {}
+              : { maintainerCanModify: input.maintainerCanModify }),
+            ...(input.title === undefined ? {} : { title: input.title }),
+            ...(body === undefined ? {} : { body }),
+          })
+          .pipe(graphql(target));
+      });
+      if (input.body === undefined && !attachments) return yield* write;
+      const key = `${input.host.toLowerCase()}/${pullRequestId}`;
+      yield* bodyLocks.withLock(key, write).pipe(
+        Effect.mapError((cause) =>
+          attachments
+            ? new GitHubPullRequestScreenshots.GitHubScreenshotError({
+                reason: "update",
+                uploaded: attachments.urls,
+                cause,
+              })
+            : cause,
+        ),
+      );
     }),
 
     updateComment: Effect.fn("GitHubPullRequestApi.updateComment")(function (input) {

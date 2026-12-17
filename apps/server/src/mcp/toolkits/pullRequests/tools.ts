@@ -809,7 +809,7 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
   .annotate(Tool.Title, "Create pull request")
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
 

@@ -1,3 +1,4 @@
+import { parseMarkdownWithMath } from "@t3tools/shared/markdownMath";
 import { imageMimeType, imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -38,25 +39,87 @@ const reasons = {
   file: "Use a readable PNG, JPEG, GIF or WebP file with a matching extension.",
   size: "Screenshots must be at most 10 MiB each and 20 MiB combined.",
   reference:
-    "Use ![alt](screenshot:1) for the first screenshot and so on. Do not put local paths in the PR body.",
+    "Use ![alt](screenshot:1) for the first screenshot and so on. Do not put local paths in the PR title or body.",
+  upload: "Upload failed.",
+  update: "Could not confirm the PR update. Check the current body before retrying.",
   response: "GitHub returned an invalid screenshot or PR response.",
 } as const;
 
 export class GitHubScreenshotError extends Schema.TaggedError<GitHubScreenshotError>()(
   "GitHubScreenshotError",
   {
-    reason: Schema.Literals(["host", "permission", "file", "size", "reference", "response"]),
+    reason: Schema.Literals([
+      "host",
+      "permission",
+      "file",
+      "size",
+      "reference",
+      "response",
+      "upload",
+      "update",
+    ]),
     index: Schema.optional(Schema.Int),
+    uploaded: Schema.optional(Schema.Array(Schema.String)),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
-    return (this.index === undefined ? "" : `Screenshot ${this.index}: `) + reasons[this.reason];
+    return (
+      (this.index === undefined ? "" : `Screenshot ${this.index}: `) +
+      reasons[this.reason] +
+      recovery(this.uploaded)
+    );
   }
 }
 
 const invalidResponse = (cause: Schema.SchemaError) =>
   new GitHubScreenshotError({ reason: "response", cause });
+
+export function recovery(urls?: readonly string[]) {
+  return urls?.length
+    ? ` Uploaded ${urls.length}. Reuse these links in order instead of uploading again: ${urls.join(" ")}`
+    : "";
+}
+
+function containsLocalPath(text: string, paths: readonly string[]) {
+  const decoded = text.replace(/(?:%[0-9a-f]{2})+/giu, (encoded) => {
+    try {
+      return decodeURIComponent(encoded);
+    } catch {
+      return encoded;
+    }
+  });
+  const normalize = (value: string) => value.replaceAll("\\", "/");
+  const sources = [normalize(text), normalize(decoded)];
+  return paths.some((path) => {
+    const file = normalize(path);
+    return sources.some((source) =>
+      /^[a-z]:\//iu.test(file)
+        ? source.toLowerCase().includes(file.toLowerCase())
+        : source.includes(file),
+    );
+  });
+}
+
+function placements(body: string) {
+  const references: { start: number; end: number; index: number }[] = [];
+  if (!body.includes("screenshot:")) return references;
+  const root = parseMarkdownWithMath(body);
+  const bom = body.startsWith("\uFEFF") ? 1 : 0;
+  const visit = (node: typeof root | (typeof root.children)[number]) => {
+    if ("children" in node) node.children.forEach(visit);
+    if (node.type !== "image" || !/^screenshot:\d+$/u.test(node.url)) return;
+    const offset = node.position?.end.offset;
+    if (offset === undefined) return;
+    const end = offset + bom - 1;
+    const start = end - node.url.length;
+    if (body.slice(start - 1, end + 1) === `(${node.url})`) {
+      references.push({ start, end, index: Number(node.url.slice("screenshot:".length)) });
+    }
+  };
+  visit(root);
+  return references;
+}
 
 export const make = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
@@ -98,26 +161,23 @@ export const make = Effect.gen(function* () {
       ),
   );
 
-  return Effect.fn("GitHubScreenshots.attach")(function* (
-    input: {
-      readonly host: string;
-      readonly owner: string;
-      readonly name: string;
-      readonly screenshots: readonly string[];
-    } & ({ readonly body: string } | { readonly number: number }),
-  ) {
+  return Effect.fn("GitHubScreenshots.attach")(function* (input: {
+    readonly host: string;
+    readonly owner: string;
+    readonly name: string;
+    readonly screenshots: readonly string[];
+    readonly title?: string | undefined;
+    readonly body?: string | undefined;
+  }) {
     if (input.host !== "github.com") return yield* new GitHubScreenshotError({ reason: "host" });
     const repository = `repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.name)}`;
     const get = (path: string) =>
       api.rest({ host: input.host, operation: "attachScreenshots", path, allowReserve: true });
-    const placement = /(!\[[^\]\n]*\]\()screenshot:(\d+)\)/gu;
-    const body = "body" in input ? input.body : undefined;
+    const body = input.body ?? "";
+    const references = placements(body);
     if (
-      body !== undefined &&
-      (input.screenshots.some((path) => body.includes(path)) ||
-        Array.from(body.matchAll(placement)).some(
-          ([, , index]) => Number(index) < 1 || Number(index) > input.screenshots.length,
-        ))
+      containsLocalPath(`${input.title ?? ""}\n${body}`, input.screenshots) ||
+      references.some(({ index }) => index < 1 || index > input.screenshots.length)
     ) {
       return yield* new GitHubScreenshotError({ reason: "reference" });
     }
@@ -135,36 +195,50 @@ export const make = Effect.gen(function* () {
     );
     if (!target.permissions?.push)
       return yield* new GitHubScreenshotError({ reason: "permission" });
-    const urls = yield* Effect.forEach(images, (image) =>
-      api
-        .uploadScreenshot({
-          repositoryId: target.id,
-          ...image,
-        })
-        .pipe(
-          Effect.flatMap((response) =>
-            decodeAsset(response.body).pipe(Effect.mapError(invalidResponse)),
-          ),
-          Effect.map((asset) => asset.url),
+    const urls: string[] = [];
+    for (const image of images) {
+      const asset = yield* api.uploadScreenshot({ repositoryId: target.id, ...image }).pipe(
+        Effect.flatMap((response) =>
+          decodeAsset(response.body).pipe(Effect.mapError(invalidResponse)),
         ),
-    );
+        Effect.mapError((cause) =>
+          urls.length === 0
+            ? cause
+            : new GitHubScreenshotError({
+                reason: "upload",
+                index: urls.length + 1,
+                uploaded: urls,
+                cause,
+              }),
+        ),
+      );
+      urls.push(asset.url);
+    }
 
-    // 仅追加时，在上传完成后读取最新正文，不复用缓存或替换原正文中的占位符。
     const placed = new Set<number>();
-    const description =
-      "body" in input
-        ? input.body.replace(placement, (_, prefix: string, index: string) => {
-            placed.add(Number(index));
-            return `${prefix}${urls[Number(index) - 1]})`;
-          })
-        : ((yield* decodeBody((yield* get(`${repository}/pulls/${input.number}`)).body).pipe(
-            Effect.mapError(invalidResponse),
-          )).body ?? "");
-    return [
+    let description = "";
+    let cursor = 0;
+    for (const { start, end, index } of references) {
+      placed.add(index);
+      description += body.slice(cursor, start) + urls[index - 1];
+      cursor = end;
+    }
+    description += body.slice(cursor);
+    const rendered = [
       description,
       ...urls.flatMap((url, i) => (placed.has(i + 1) ? [] : [`![Screenshot ${i + 1}](${url})`])),
     ]
       .filter(Boolean)
       .join("\n\n");
+
+    // 只追加时，由调用方在该 PR 的写锁内读取正文。
+    const appendToCurrent = (number: number) =>
+      get(`${repository}/pulls/${number}`).pipe(
+        Effect.flatMap((response) =>
+          decodeBody(response.body).pipe(Effect.mapError(invalidResponse)),
+        ),
+        Effect.map((current) => (current.body ? `${current.body}\n\n${rendered}` : rendered)),
+      );
+    return { urls, body: rendered, appendToCurrent };
   });
 });

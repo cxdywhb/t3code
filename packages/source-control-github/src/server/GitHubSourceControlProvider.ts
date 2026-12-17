@@ -1224,10 +1224,11 @@ export const make = Effect.gen(function* () {
               failure("The pull request description could not be read.", cause),
             ),
           );
-        const body = input.screenshots
+        const attachments = input.screenshots
           ? yield* attachScreenshots({
               ...locator,
               body: description,
+              title: input.title,
               screenshots: input.screenshots,
             }).pipe(
               Effect.mapError((error) =>
@@ -1235,12 +1236,16 @@ export const make = Effect.gen(function* () {
                   ? failure(
                       error.message,
                       error,
-                      error.reason === "permission" ? "forbidden" : "invalid",
+                      error.reason === "permission"
+                        ? "forbidden"
+                        : error.reason === "upload"
+                          ? undefined
+                          : "invalid",
                     )
                   : fromGitHubApiError(error, repositoryUnreadable(locator)),
               ),
             )
-          : description;
+          : undefined;
         yield* rest(
           {
             host: locator.host,
@@ -1253,12 +1258,22 @@ export const make = Effect.gen(function* () {
               base: input.baseRefName,
               head: input.headSelector,
               title: input.title,
-              body,
+              body: attachments?.body ?? description,
               maintainer_can_modify: true,
               ...(input.draft === true ? { draft: true } : {}),
             },
           },
           repositoryUnreadable(locator),
+        ).pipe(
+          Effect.mapError((error) =>
+            attachments
+              ? failure(
+                  error.detail + GitHubPullRequestScreenshots.recovery(attachments.urls),
+                  error,
+                  error.reason,
+                )
+              : error,
+          ),
         );
       },
       (effect, input) =>

@@ -1963,6 +1963,56 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       }),
     );
 
+    it.effect(
+      "checks reviewers before uploading and reports a committed screenshot on label failure",
+      () =>
+        Effect.gen(function* () {
+          let writes = 0;
+          const actions: string[] = [];
+          const harness = yield* makeHarness({
+            thread: branchThread,
+            pullRequests: {
+              update: () => Effect.sync(() => void writes++),
+              reviewerCandidates: () => Effect.succeed({ candidates: [], truncated: false }),
+              setLabels: ({ labels }) =>
+                labels.includes("unknown")
+                  ? Effect.fail(
+                      new PullRequestOperationError({
+                        operation: "setLabels",
+                        detail: "Unknown label.",
+                      }),
+                    )
+                  : Effect.void,
+              runAction: ({ action }) => Effect.sync(() => void actions.push(action)),
+            },
+          });
+          const screenshots = ["/tmp/screen.png"];
+          const invalid = yield* harness
+            .call("pull_request_update", {
+              screenshots,
+              requestReviewers: ["nobody"],
+            })
+            .pipe(Effect.flip);
+          expect(invalid.message).toContain("No reviewer named");
+          expect(writes).toBe(0);
+          const partial = yield* harness
+            .call("pull_request_update", {
+              screenshots,
+              addLabels: ["unknown"],
+              ready: true,
+            })
+            .pipe(Effect.flip);
+          expect(writes).toBe(1);
+          expect(partial.message).toContain("addLabels");
+          expect(partial.message).toContain("ready");
+          expect(partial.message).toContain("without screenshots");
+          expect(actions).toEqual([]);
+          yield* harness.call("pull_request_update", { addLabels: ["fixed"], ready: true });
+          expect(actions).toEqual(["ready"]);
+          expect(writes).toBe(1);
+        }),
+    );
+
     it.effect("updates labels, requests reviewers by login, and closes the PR", () =>
       Effect.gen(function* () {
         const calls: Array<unknown> = [];
