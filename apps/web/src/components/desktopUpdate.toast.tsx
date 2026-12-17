@@ -1,5 +1,5 @@
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
-import { msg, T } from "gt-react";
+import { type M, getMessages, msg, T } from "gt-react";
 import { ArrowRightIcon, FolderOpenIcon } from "lucide-react";
 
 import { requestChoiceConfirmDialog } from "../confirmDialog";
@@ -8,7 +8,6 @@ import {
   getDesktopUpdateInstallConfirmationMessage,
   getDesktopUpdateReleaseUrl,
 } from "./desktopUpdate.logic";
-import { m } from "../i18n/messages";
 import { ensureLocalApi } from "../localApi";
 import { toastManager } from "./ui/toast";
 
@@ -21,7 +20,10 @@ export async function openDesktopUpdateReleaseNotes(
   try {
     if (shell && (await shell.openExternal(releaseUrl))) return;
   } catch {}
-  toastManager.add({ type: "error", title: m(msg("Unable to open release notes")) });
+  toastManager.add({
+    type: "error",
+    title: (await getMessages())(msg("Unable to open release notes")),
+  });
 }
 
 export async function revealDesktopUpdateFolder(
@@ -30,14 +32,18 @@ export async function revealDesktopUpdateFolder(
   try {
     if (shell?.revealDownloadedUpdate && (await shell.revealDownloadedUpdate())) return;
   } catch {}
-  toastManager.add({ type: "error", title: m(msg("Unable to open update folder")) });
+  toastManager.add({
+    type: "error",
+    title: (await getMessages())(msg("Unable to open update folder")),
+  });
 }
 
 export async function confirmDesktopUpdateInstall(
   state: Pick<DesktopUpdateState, "availableVersion" | "downloadedVersion">,
   bridge: Pick<DesktopBridge, "revealDownloadedUpdate"> | undefined,
 ): Promise<boolean> {
-  const message = getDesktopUpdateInstallConfirmationMessage(state);
+  const m = await getMessages();
+  const message = getDesktopUpdateInstallConfirmationMessage(state, m);
   const canReveal =
     state.downloadedVersion !== null && typeof bridge?.revealDownloadedUpdate === "function";
   if (canReveal && bridge) {
@@ -98,6 +104,7 @@ function OpenUpdateFolderLink({ shell }: { shell: Pick<DesktopBridge, "revealDow
 export function showDesktopUpdateDownloadedToast(
   shell: DesktopUpdateShell,
   state: DesktopUpdateState,
+  m: M,
 ): void {
   const downloadedVersion = getDesktopUpdateDownloadedVersion(state);
   const releaseUrl = getDesktopUpdateReleaseUrl(downloadedVersion);

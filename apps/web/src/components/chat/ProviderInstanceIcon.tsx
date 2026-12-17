@@ -3,6 +3,7 @@ import { type CSSProperties, memo } from "react";
 import {
   normalizeProviderAccentColor,
   providerAccentForegroundColor,
+  providerInstanceGlyphs,
   providerInstanceInitials,
 } from "@t3tools/client-runtime/state/provider-instance-display";
 
@@ -94,6 +95,12 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   acpRegistryIconUrl?: string | undefined;
   showBadge?: boolean;
   badgeContent?: "initials" | "none";
+  /**
+   * "overlap" sets the tab on the logo's corner and keeps the logo's slot; "corner" hangs it
+   * outside, for round avatar slots; "inline" puts it beside the logo and takes its own room.
+   * Compact logos default to "inline": a 12px tab on a 14-16px logo would cover most of it.
+   */
+  badgePlacement?: "overlap" | "corner" | "inline";
   size?: "default" | "compact";
   className?: string;
   iconClassName?: string;
@@ -117,6 +124,9 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   const isAcpRegistry = props.driverKind === "acpRegistry";
   // A custom OpenAI-compatible endpoint has no brand: show its name, marked with the protocol.
   const isCustomEndpoint = props.driverKind === "openaiCompatible";
+  const [firstGlyph, ...restGlyphs] = isCustomEndpoint
+    ? providerInstanceGlyphs(providerInstanceInitials(props.displayName))
+    : [];
   const acpRegistryIconUrl = resolveProviderInstanceAcpRegistryIconUrl({
     driverKind: props.driverKind,
     agentId: props.acpRegistryAgentId,
@@ -138,10 +148,8 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
       )}
       aria-hidden
     >
-      {Array.from(providerInstanceInitials(props.displayName))[0]}
-      <span className="@max-[1.1rem]:hidden">
-        {Array.from(providerInstanceInitials(props.displayName)).slice(1).join("")}
-      </span>
+      {firstGlyph}
+      <span className="@max-[1.1rem]:hidden">{restGlyphs.join("")}</span>
       <span
         className={cn(
           "pointer-events-none absolute right-[-0.3125rem] bottom-[-0.3125rem] z-10 flex size-3 items-center justify-center rounded-full border bg-card text-foreground shadow-sm @max-[1.1rem]:hidden",

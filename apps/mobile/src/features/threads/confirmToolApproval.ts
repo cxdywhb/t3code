@@ -1,13 +1,14 @@
 import type { McpAppToolApprovalDecision } from "@t3tools/client-runtime/mcp-apps/tool-approval";
 import { msg } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
-import { m } from "../../i18n/messages";
+import type { M } from "gt-react-native";
 
 export function confirmToolApproval(
   title: string,
   message: string,
   signal: AbortSignal,
   allowSession: boolean,
+  m: M,
 ): Promise<McpAppToolApprovalDecision | undefined> {
   return new Promise((resolve) => {
     if (signal.aborted) {

@@ -254,6 +254,24 @@ jobs:
             sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
           fi
 
+      - name: Select Xcode 26+ for Apple Speech helper
+        if: inputs.platform == 'mac'
+        shell: bash
+        run: |
+          set -euo pipefail
+          current_major=$(xcodebuild -version 2>/dev/null | awk '/^Xcode / { split($2, v, "."); print v[1] }' || true)
+          if [[ -n "$current_major" && "$current_major" -ge 26 ]]; then
+            echo "Using default $(xcodebuild -version | head -n 1)"
+            exit 0
+          fi
+          xcode_app=$(ls -d /Applications/Xcode_2[6-9]*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [[ -z "$xcode_app" || ! -d "$xcode_app/Contents/Developer" ]]; then
+            echo "Xcode 26+ is required on macOS to build the Apple Speech helper." >&2
+            exit 1
+          fi
+          sudo xcode-select -s "$xcode_app/Contents/Developer"
+          xcodebuild -version
+
       - name: Download natively built Windows resource monitor
         if: inputs.prebuilt_resource_monitor && inputs.platform == 'win'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

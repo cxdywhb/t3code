@@ -6,7 +6,7 @@ import {
   isClaudeUltrathinkPrompt,
   isReasoningSelect,
 } from "@t3tools/shared/model";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 export { isReasoningControl, isReasoningSelect } from "@t3tools/shared/model";
@@ -109,7 +109,7 @@ export function buildTraitsTriggerDisplay(
     modelSelection?: ModelSelection | null;
     reportedModelSelection?: ModelSelection | null | undefined;
   },
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): {
   label: string;
   /** "Fast" or "Ultrafast" when a speed option is on. */

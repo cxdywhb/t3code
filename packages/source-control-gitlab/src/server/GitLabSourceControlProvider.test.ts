@@ -1,5 +1,7 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import { normalizeGitRemoteUrl } from "@t3tools/shared/git";
+import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import { refineUnknownRemoteProvider } from "@t3tools/source-control-core/server/discovery";
 import { processOutput } from "@t3tools/source-control-testing/TestSourceControlHost";
 import { assert, it } from "@effect/vitest";
@@ -16,18 +18,22 @@ import * as GitLabCredentials from "./GitLabCredentials.ts";
 import * as GitLabSourceControlProvider from "./GitLabSourceControlProvider.ts";
 import { definition } from "../shared/definition.ts";
 
+const noGitLabAccount = Layer.merge(
+  Layer.mock(GitLabApi.GitLabApi)({}),
+  Layer.mock(GitLabCredentials.GitLabCredentials)({
+    get: () => Effect.succeedNone,
+    configuredHosts: Effect.succeed([]),
+    defaultHost: Effect.succeed(null),
+    hasConfiguredHost: () => Effect.succeed(false),
+  }),
+);
+
 function makeProvider(gitlab: Partial<GitLabCli.GitLabCli["Service"]>) {
   return GitLabSourceControlProvider.make.pipe(
     Effect.provide(
       Layer.mergeAll(
         Layer.mock(GitLabCli.GitLabCli)(gitlab),
-        Layer.mock(GitLabApi.GitLabApi)({}),
-        Layer.mock(GitLabCredentials.GitLabCredentials)({
-          get: () => Effect.succeedNone,
-          configuredHosts: Effect.succeed([]),
-          defaultHost: Effect.succeed(null),
-          hasConfiguredHost: () => Effect.succeed(false),
-        }),
+        noGitLabAccount,
         TestSourceControlHost.layer(),
       ),
     ),
@@ -132,7 +138,7 @@ it.effect.each([
         provider: SourceControlProviderKind.make(expectedProvider),
       });
       if (expectedProvider === "github") assert.strictEqual(authCalls, 0);
-    }),
+    }).pipe(Effect.provideService(SpawnExecutableResolution, (command) => `/usr/bin/${command}`)),
 );
 
 it.effect.each(["merge_requests"])(
@@ -259,13 +265,7 @@ it.effect.each([
       Effect.provide(
         Layer.mergeAll(
           host,
-          Layer.mock(GitLabApi.GitLabApi)({}),
-          Layer.mock(GitLabCredentials.GitLabCredentials)({
-            get: () => Effect.succeedNone,
-            configuredHosts: Effect.succeed([]),
-            defaultHost: Effect.succeed(null),
-            hasConfiguredHost: () => Effect.succeed(false),
-          }),
+          noGitLabAccount,
           GitLabCli.layer.pipe(
             Layer.provide(host),
             Layer.provide(FileSystem.layerNoop({ readFileString: () => Effect.succeed("Body") })),
@@ -284,4 +284,66 @@ it.effect.each([
     assert.strictEqual(requests.length, 2);
     assert.deepStrictEqual(requests[0], ["api", "projects/:fullpath"]);
   }),
+);
+
+it.effect(
+  "keeps both creation calls on the checkout host even when the configured login differs",
+  () =>
+    Effect.gen(function* () {
+      let host = "other.example.test";
+      let upstream = "";
+      const api: string[][] = [];
+      const layer = TestSourceControlHost.layer({
+        process: {
+          run: ({ command, args }) => {
+            if (command === "git")
+              return Effect.succeed(
+                processOutput(`${upstream}origin\thttps://${host}/team/source.git (fetch)\n`),
+              );
+            if (args[0] === "config")
+              return Effect.succeed(processOutput("default.example.test\n"));
+            if (args[0] === "auth")
+              return Effect.succeed(processOutput(`${host}\n  ✓ Logged in to ${host} as sample\n`));
+            api.push([...args]);
+            return Effect.succeed(
+              processOutput(
+                JSON.stringify({
+                  id: 1,
+                  path_with_namespace: "team/demo",
+                  web_url: `https://${host}/team/demo`,
+                  http_url_to_repo: `https://${host}/team/demo.git`,
+                  ssh_url_to_repo: `git@${host}:team/demo.git`,
+                }),
+              ),
+            );
+          },
+        },
+      });
+      const provider = yield* GitLabSourceControlProvider.make.pipe(
+        Effect.provide(
+          Layer.merge(
+            noGitLabAccount,
+            GitLabCli.layer.pipe(Layer.provideMerge(layer), Layer.provide(NodeServices.layer)),
+          ),
+        ),
+      );
+      const cwd = "/repo";
+      const expectedHost = yield* provider.publishHost!({ cwd });
+      assert.ok(expectedHost);
+      assert.strictEqual(expectedHost, host);
+      const input = { cwd, repository: "team/demo", visibility: "private", expectedHost } as const;
+      yield* provider.createRepository(input);
+      assert.deepStrictEqual(
+        api.map((args) => args.slice(0, 4)),
+        [
+          ["api", "--hostname", host, "namespaces/team"],
+          ["api", "--hostname", host, "--method"],
+        ],
+      );
+      host = "changed.example.test";
+      yield* Effect.flip(provider.createRepository(input));
+      assert.strictEqual(api.length, 2);
+      upstream = "upstream\thttps://gitlab.com/team/source.git (fetch)\n";
+      assert.isNull(yield* provider.publishHost!({ cwd }));
+    }),
 );

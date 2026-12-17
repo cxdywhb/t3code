@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- The export journal uses local file locks and verifies downloaded file hashes.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import { lock } from "proper-lockfile";
@@ -282,6 +282,7 @@ export const acquireIotFeedbackLog = Effect.fn("IssueAutomationService.acquireIo
             if (input.onWaiting)
               yield* input.onWaiting(`等待同一反馈 ${input.feedbackId} 的导出。`);
             yield* claim.pipe(
+              // oxlint-disable-next-line t3code/no-unbounded-retry -- acquireIotFeedbackLog bounds the entire export, including this lock wait, to ten minutes.
               Effect.retry({
                 while: (error) => error.operation === "feedbackLocked",
                 schedule: Schedule.spaced("5 seconds"),

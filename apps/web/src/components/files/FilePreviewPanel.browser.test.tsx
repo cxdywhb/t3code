@@ -208,6 +208,8 @@ vi.mock(import("./projectFilesQueryState"), async (original) => ({
 }));
 
 import { __resetClientSettingsPersistenceForTests } from "~/hooks/useSettings";
+import { useComposerDraftStore } from "~/composerDraftStore";
+import { shouldTypeToFocusComposer } from "~/components/chat/composerFocusRedirect";
 import FilePreviewPanel from "./FilePreviewPanel";
 import { PreviewPanelShell } from "../preview/PreviewPanelShell";
 import { DelimitedTablePreview } from "./DelimitedTablePreview";
@@ -641,15 +643,23 @@ describe("source file scroll", () => {
       await mouse("mousePressed", startX, startRect.top + 5);
       await anchored;
       await mouse("mouseMoved", startRect.left + 80, nearEdgeY);
-      await mouse("mouseMoved", startRect.left + 80, outsideEdgeY);
-      await vi.waitFor(() => {
+      // Native drag autoscroll moves one step per frame, so a slow runner can take seconds to
+      // cross a window. Scroll a few rows at a time instead, extending the drag after each step.
+      const reachedTarget = () => {
         const firstMounted = Number(rows()[0]?.getAttribute("data-line"));
-        if (direction === "down") {
-          expect(firstMounted).toBeGreaterThanOrEqual(targetFirstMounted);
-        } else {
-          expect(firstMounted).toBeLessThanOrEqual(targetFirstMounted);
-        }
-      });
+        return direction === "down"
+          ? firstMounted >= targetFirstMounted
+          : firstMounted <= targetFirstMounted;
+      };
+      for (let step = 0; step < 20 && !reachedTarget(); step++) {
+        scroller.scrollTop += (direction === "down" ? 20 : -20) * startRect.height;
+        await vi.waitFor(() => {
+          const topLine = String(Math.floor(scroller.scrollTop / startRect.height) + 1);
+          expect([...rows()].some((row) => row.getAttribute("data-line") === topLine)).toBe(true);
+        });
+        await mouse("mouseMoved", startRect.left + 80, outsideEdgeY);
+      }
+      expect(reachedTarget()).toBe(true);
       await mouse("mouseReleased", startRect.left + 80, outsideEdgeY);
 
       const overlayRanges = shadowRoot()!.querySelectorAll("[data-selection-range]");
@@ -745,6 +755,29 @@ describe("workspace document previews", () => {
     await screen.rerender(documentPreview("mutation-2", "revision-2"));
 
     await expect.element(preview).toHaveTextContent("/assets/report.docx?mint=2");
+  });
+});
+
+describe("workspace image previews", () => {
+  it("keeps an unchanged image loaded across commands and reloads it on refresh", async () => {
+    using _settings = setup();
+    localStorage.setItem("t3code.fileExplorerOpen", "true");
+    state.assetUrl = {
+      _tag: "Success",
+      url: "/favicon-16x16.png",
+      expiresAt: Number.MAX_SAFE_INTEGER,
+      fileRevision: "revision-1",
+    };
+    const image = () => screen.container.querySelector("img[src^='/favicon-16x16.png']");
+    await using screen = await render(filePreview("diagram.png", "mutation-1"));
+    await vi.waitFor(() => expect(image()).not.toBeNull(), { timeout: 5_000 });
+    const loaded = image();
+
+    await screen.rerender(filePreview("diagram.png", "mutation-2"));
+    expect(image(), "an unchanged image was remounted").toBe(loaded);
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh workspace files" }));
+    await vi.waitFor(() => expect(image()).not.toBe(loaded));
   });
 });
 
@@ -847,6 +880,238 @@ describe("rendered Markdown select all", () => {
     using _listener = { [Symbol.dispose]: () => window.removeEventListener("copy", read) };
     document.execCommand("copy");
     expect(copied).toBe(contents);
+  });
+
+  it("copies only a word selected inside the preview", async () => {
+    using _settings = setup();
+    await using screen = await render(
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        {markdownPreview(false, "---\ntitle: Internal draft\n---\n\nHello\n", "draft.md")}
+      </div>,
+    );
+    await userEvent.dblClick(screen.getByText("Hello"));
+    let copied: string | undefined;
+    const read = (event: ClipboardEvent) => {
+      copied = event.defaultPrevented
+        ? event.clipboardData?.getData("text/plain")
+        : document.getSelection()?.toString();
+    };
+    window.addEventListener("copy", read);
+    using _listener = { [Symbol.dispose]: () => window.removeEventListener("copy", read) };
+    document.execCommand("copy");
+    expect(copied?.trim()).toBe("Hello");
+  });
+
+  it("copies every section when the native Select All command runs", async () => {
+    using _settings = setup();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    const contents = Array.from(
+      { length: 500 },
+      (_, index) => `## Section ${index}\n\nParagraph ${index}.\n`,
+    ).join("\n");
+    await using _screen = await render(
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        {markdownPreview(false, contents, "long.md")}
+      </div>,
+    );
+    const heading = await vi.waitFor(() => {
+      const first = document.querySelector("h2");
+      expect(first).not.toBeNull();
+      return first!;
+    });
+    await userEvent.click(heading);
+    // The context menu's and Edit menu's Select All run this command, not a key event.
+    document.execCommand("selectAll");
+    let copied: string | undefined;
+    const read = (event: ClipboardEvent) => {
+      // Unhandled, the browser copies the selection as the page renders it.
+      copied = event.defaultPrevented
+        ? event.clipboardData?.getData("text/plain")
+        : document.getSelection()?.toString();
+    };
+    window.addEventListener("copy", read);
+    using _listener = { [Symbol.dispose]: () => window.removeEventListener("copy", read) };
+    document.execCommand("copy");
+    expect(copied).toContain("Section 0");
+    expect(copied).toContain("Section 250");
+    expect(copied).toContain("Section 499");
+  });
+
+  it("keeps a selection's start while it is dragged across offscreen sections", async () => {
+    using _settings = setup();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    const contents = Array.from(
+      { length: 2000 },
+      (_, index) => `## Section ${index}\n\nParagraph ${index}.\n`,
+    ).join("\n");
+    await using _screen = await render(
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        {markdownPreview(false, contents, "dragged.md")}
+      </div>,
+    );
+    const paragraphText = (index: number) =>
+      [...document.querySelectorAll("p")].find(
+        (paragraph) => paragraph.textContent === `Paragraph ${index}.`,
+      )?.firstChild ?? null;
+    const start = await vi.waitFor(() => {
+      const text = paragraphText(1);
+      expect(text).not.toBeNull();
+      return text!;
+    });
+    await userEvent.click(start.parentElement!);
+    const selection = document.getSelection()!;
+    const selectionChange = () =>
+      new Promise((resolve) =>
+        document.addEventListener("selectionchange", resolve, { once: true }),
+      );
+    let changed = selectionChange();
+    selection.setBaseAndExtent(start, 5, start, 6);
+    await changed;
+    const scroller = document.querySelector<HTMLElement>("[data-file-content-focus]")!;
+    // A drag that scrolls the list moves the selection's end onto each newly shown row.
+    let focus: Node = start;
+    let end = paragraphText(1000);
+    while (!end) {
+      scroller.scrollTop += 3000;
+      await vi.waitFor(() => {
+        const bottom = scroller.getBoundingClientRect().bottom;
+        const shown = [...document.querySelectorAll("p")].findLast(
+          (paragraph) =>
+            paragraph.textContent?.startsWith("Paragraph") &&
+            paragraph.getBoundingClientRect().top < bottom,
+        )?.firstChild;
+        expect(shown && shown !== focus).toBe(true);
+        focus = shown!;
+      });
+      changed = selectionChange();
+      selection.extend(focus, 4);
+      await changed;
+      end = paragraphText(1000);
+    }
+    selection.extend(end, 4);
+    let copied: string | undefined;
+    const read = (event: ClipboardEvent) => {
+      copied = event.defaultPrevented
+        ? event.clipboardData?.getData("text/plain")
+        : document.getSelection()?.toString();
+    };
+    window.addEventListener("copy", read);
+    using _listener = { [Symbol.dispose]: () => window.removeEventListener("copy", read) };
+    document.execCommand("copy");
+    expect(copied).toMatch(/^raph 1\./);
+    expect(copied).toContain("Section 600");
+    expect(copied).toMatch(/Section 1000\n+Para$/);
+  });
+});
+
+describe("rendered Markdown keyboard scrolling", () => {
+  const longMarkdown = Array.from(
+    { length: 200 },
+    (_, index) => `## Section ${index + 1}\n\nParagraph ${index + 1}.\n`,
+  ).join("\n");
+  const withAppCss = () => {
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    return { [Symbol.dispose]: () => style.remove() };
+  };
+  const scroller = () => {
+    const list = document.querySelector<HTMLElement>(".scrollbar-gutter-both");
+    expect(list).not.toBeNull();
+    return list!;
+  };
+
+  it("scrolls with PageDown after clicking the rendered text", async () => {
+    using _settings = setup();
+    using _style = withAppCss();
+    await using _screen = await render(
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        {markdownPreview(false, longMarkdown, "long.md")}
+      </div>,
+    );
+    const heading = await vi.waitFor(() => {
+      const first = document.querySelector("h2");
+      expect(first).not.toBeNull();
+      return first!;
+    });
+    expect(scroller().scrollHeight).toBeGreaterThan(scroller().clientHeight);
+    await userEvent.click(heading);
+    await userEvent.keyboard("{PageDown}");
+    await vi.waitFor(() => expect(scroller().scrollTop).toBeGreaterThan(0));
+  });
+
+  it("pages with Space and Shift+Space instead of typing into the composer", async () => {
+    using _settings = setup();
+    using _style = withAppCss();
+    const typed: string[] = [];
+    const redirect = (event: KeyboardEvent) => {
+      if (!shouldTypeToFocusComposer(event)) return;
+      event.preventDefault();
+      typed.push(event.key);
+    };
+    await using _screen = await render(
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        {markdownPreview(false, longMarkdown, "long.md")}
+      </div>,
+    );
+    window.addEventListener("keydown", redirect, true);
+    using _redirect = {
+      [Symbol.dispose]: () => window.removeEventListener("keydown", redirect, true),
+    };
+    const heading = await vi.waitFor(() => {
+      const first = document.querySelector("h2");
+      expect(first).not.toBeNull();
+      return first!;
+    });
+    await userEvent.click(heading);
+    // Space pages with a smooth scroll; a key pressed mid-animation stops short of the edge.
+    const scrollEnd = () =>
+      new Promise((resolve) => scroller().addEventListener("scrollend", resolve, { once: true }));
+    const settled = scrollEnd();
+    await userEvent.keyboard(" ");
+    await settled;
+    expect(typed).toEqual([]);
+    const paged = scroller().scrollTop;
+    expect(paged).toBeGreaterThan(0);
+    await userEvent.keyboard("{Shift>} {/Shift}");
+    // The smooth scroll back can end a few pixels short of the top under load.
+    await vi.waitFor(() => expect(scroller().scrollTop).toBeLessThan(paged));
+    expect(typed).toEqual([]);
+  });
+
+  it.each([
+    ["focus moves into the panel", undefined],
+    ["a tree row opens the file", "[data-file-content-focus]"],
+  ])("scrolls with PageDown once %s", async (_case, selector) => {
+    using _settings = setup();
+    using _style = withAppCss();
+    await using _screen = await render(
+      <div
+        {...workspaceAreaProps("panel", 1, "Workspace panel")}
+        style={{ height: 600, display: "flex", flexDirection: "column" }}
+      >
+        <div data-right-panel-surface-content style={{ display: "contents" }}>
+          {markdownPreview(false, longMarkdown, "long.md")}
+        </div>
+      </div>,
+    );
+    await vi.waitFor(() => {
+      expect(document.querySelector("h2")).not.toBeNull();
+      expect(scroller().scrollHeight).toBeGreaterThan(scroller().clientHeight);
+    });
+    const focus = createWorkspaceFocusController(document);
+    using _focus = { [Symbol.dispose]: focus.dispose };
+    if (selector) focus.request({ area: "panel", selector });
+    else focus.focus("panel");
+    await vi.waitFor(() => expect(document.activeElement).toBe(scroller()));
+    await userEvent.keyboard("{PageDown}");
+    await vi.waitFor(() => expect(scroller().scrollTop).toBeGreaterThan(0));
   });
 });
 it("selects only the table, headers included, in a CSV preview", async () => {
@@ -1088,6 +1353,33 @@ it("keeps a CSV file outside the workspace read-only", async () => {
   await expect.element(screen.getByRole("textbox")).not.toBeInTheDocument();
 });
 
+describe("rendered Markdown fragment links", () => {
+  it("scrolls to a heading in a piece the list has not mounted yet", async () => {
+    using _settings = setup();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    const sections = Array.from(
+      { length: 40 },
+      (_, index) => `## Part ${index}\n\n${"Words. ".repeat(80)}`,
+    );
+    const contents = `[Jump](#bottom-section)\n\n## Setup\n\n${sections.join("\n\n")}\n\n## Bottom Section\n\n<a id="setup">Explicit</a> [Back](#setup-1)\n`;
+    await using screen = await render(
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        {markdownPreview(false, contents, "long.md")}
+      </div>,
+    );
+    const link = screen.getByRole("link", { name: "Jump" });
+    await expect.element(link).toBeVisible();
+    expect(document.getElementById("user-content-bottom-section")).toBeNull();
+    await userEvent.click(link);
+    await expect.element(screen.getByRole("heading", { name: "Bottom Section" })).toBeInViewport();
+    // The later explicit id="setup" takes the slug, so the earlier heading is setup-1.
+    await userEvent.click(screen.getByRole("link", { name: "Back" }));
+    await expect.element(screen.getByRole("heading", { name: "Setup" })).toBeInViewport();
+  });
+});
 describe("rendered Markdown relative images", () => {
   it.each([["2026-11-23T14:05/README.md", "/workspace/2026-11-23T14:05/diagram.png"]])(
     "resolves relative images in %s against its folder",
@@ -1133,7 +1425,7 @@ it("opens chat citations at the rendered block even after viewing source", async
 });
 
 it.each(["inline", "sheet"])(
-  "opens search from the %s content heading, reveals a Markdown line and closes the popover",
+  "opens search from the %s content heading, reveals a Markdown line and closes the find bar",
   async (mode) => {
     using _settings = setup();
     using _style = withAppCss();
@@ -1151,10 +1443,10 @@ it.each(["inline", "sheet"])(
         preview
       ),
     );
-    const trigger = page.getByRole("button", { name: "Find in preview" });
+    const trigger = page.getByRole("button", { name: "Find in file" });
     await expect.element(trigger).toBeVisible();
     expect(trigger.element().closest("[data-preview-content-heading]")).toBeTruthy();
-    const input = page.getByRole("combobox", { name: "Find in preview" });
+    const input = page.getByRole("searchbox", { name: "Find in file" });
     await trigger.click();
     await expect.element(input).toHaveFocus();
     expect(getComputedStyle(input.element()).textDecorationLine).toBe("none");
@@ -1179,70 +1471,48 @@ it.each(["inline", "sheet"])(
     await expect.element(input).toHaveFocus();
     await userEvent.keyboard("{End}{Backspace}target{Space}x{Backspace}{Backspace}-here");
     await expect.element(input).toHaveValue("target-here");
-    await page.getByRole("option", { name: /Line 1581.*TARGET-HERE/ }).click();
-    await vi.waitFor(() => expect(window.getSelection()?.toString()).toBe("TARGET-HERE"));
+    await vi.waitFor(() => {
+      const [range] = CSS.highlights.get("t3-file-find-active") ?? [];
+      expect(range?.toString()).toBe("TARGET-HERE");
+    });
+    await userEvent.keyboard("{Escape}");
     await expect.element(input).not.toBeInTheDocument();
   },
 );
 
-it("reveals Markdown matches as arrow keys cross pages while the search field keeps focus", async () => {
+it("moves between rendered Markdown matches while the search field keeps focus", async () => {
   using _settings = setup();
   using _style = withAppCss();
   const markdown = Array.from({ length: 45 }, (_, i) => `match number ${i + 1}`).join("\n\n");
   await using screen = await render(sized(markdownPreview(false, markdown, "matches.md")));
-  await screen.getByRole("button", { name: "Find in preview" }).click();
-  const input = page.getByRole("combobox", { name: "Find in preview" });
-  const content = screen.container.querySelector<HTMLElement>("[data-preview-content]")!;
-  const originalTop = content.getBoundingClientRect().top;
-  const active = page.getByRole("option", { selected: true });
-  const selectedText = () => active.element().lastElementChild?.textContent;
+  await screen.getByRole("button", { name: "Find in file" }).click();
+  const input = page.getByRole("searchbox", { name: "Find in file" });
+  const expectMatch = async (number: number) => {
+    await expect.element(screen.getByText(`${number}/45`)).toBeVisible();
+    await vi.waitFor(() => {
+      const [range] = CSS.highlights.get("t3-file-find-active") ?? [];
+      expect(range?.startContainer.textContent).toBe(`match number ${number}`);
+    });
+    await expect.element(input).toHaveFocus();
+  };
   await input.fill("match");
-  await vi.waitFor(() => expect(selectedText()).toBe("match number 1"));
+  await expectMatch(1);
   input
     .element()
     .dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
     );
-  const expectMatch = async (number: number) => {
-    const text = `match number ${number}`;
-    await vi.waitFor(() => expect(selectedText()).toBe(text));
-    await vi.waitFor(() => {
-      const [range] = CSS.highlights.get("t3-preview-find-active") ?? [];
-      expect(range?.startContainer.textContent).toBe(text);
-    });
-    await expect.element(input).toHaveFocus();
-  };
-  await userEvent.keyboard("{ArrowDown}");
-  await expectMatch(2);
-  const popup = input.element().closest("[data-slot=popover-popup]")!;
-  await vi.waitFor(() =>
-    expect(content.getBoundingClientRect().top + 1).toBeGreaterThanOrEqual(
-      popup.getBoundingClientRect().bottom,
-    ),
-  );
-  await userEvent.keyboard("x");
-  await expect.element(input).toHaveValue("matchx");
-  expect(CSS.highlights.has("t3-preview-find-active")).toBe(false);
-  await userEvent.keyboard("{Backspace}");
-  await vi.waitFor(() => expect(selectedText()).toBe("match number 1"));
-  await userEvent.keyboard("{ArrowDown}".repeat(39));
-  await expectMatch(40);
-  const list = page.getByRole("listbox").element();
-  expect(list.scrollTop).toBeGreaterThan(0);
-  expect(active.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
-    list.getBoundingClientRect().bottom + 1,
-  );
-  await userEvent.keyboard("{ArrowDown}");
-  await expectMatch(41);
-  await userEvent.keyboard("{ArrowUp}");
-  await expectMatch(40);
-  await expect.element(input).toHaveAttribute("aria-activedescendant", active.element().id);
+  await expectMatch(1);
   await userEvent.keyboard("{Enter}");
+  await expectMatch(2);
+  await input.fill("missing");
+  await expect.element(screen.getByText("0/0")).toBeVisible();
+  await input.fill("match");
+  await expectMatch(1);
+  await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+  await expectMatch(45);
+  await userEvent.keyboard("{Escape}");
   await expect.element(input).not.toBeInTheDocument();
-  expect(content.getBoundingClientRect().top).toBe(originalTop);
-  await vi.waitFor(() =>
-    expect(window.getSelection()?.anchorNode?.textContent).toBe("match number 40"),
-  );
 });
 
 it("deletes virtual rows and columns in place and searches the remaining coordinates", async () => {
@@ -1295,4 +1565,180 @@ it("deletes virtual rows and columns in place and searches the remaining coordin
   await screen.getByRole("textbox").fill("edited-tail");
   await userEvent.keyboard("{Enter}");
   expect(saved.endsWith("399,edited-tail")).toBe(true);
+});
+
+describe("source file highlight quoting", () => {
+  it("quotes a multi-line highlighted selection into the composer and opens comment form from the floating toolbar", async () => {
+    using _settings = setup();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+    const quoteThread = {
+      environmentId,
+      threadId: ThreadId.make("quote-highlight-thread"),
+    };
+    const contents = [
+      "const alpha = 1;",
+      "const beta = 2;",
+      "const gamma = 3;",
+      "const delta = 4;",
+    ].join("\n");
+    state.file = {
+      relativePath: "src/sample.ts",
+      contents,
+      byteLength: contents.length,
+      truncated: false,
+    };
+
+    await using screen = await render(
+      <div style={{ height: 500, width: 800, display: "flex", flexDirection: "column" }}>
+        {filePreview("src/sample.ts", null, null, quoteThread)}
+      </div>,
+    );
+
+    const root = await vi.waitFor(() => {
+      const shadowRoot = screen.container.querySelector("diffs-container")?.shadowRoot;
+      expect(shadowRoot?.querySelector("[data-content]")).not.toBeNull();
+      return shadowRoot!;
+    });
+    const firstLine = root.querySelector<HTMLElement>('[data-line="1"]')!;
+    await userEvent.click(firstLine);
+    await vi.waitFor(() => {
+      expect(deepActiveElement()?.matches("[data-content]")).toBe(true);
+      expect(root.querySelector("[data-caret]")).not.toBeNull();
+    });
+
+    await userEvent.keyboard("{Shift>}{ArrowDown}{ArrowDown}{ArrowRight}{/Shift}");
+    const quoteButton = await vi.waitFor(() => {
+      const toolbar = document.querySelector("[data-file-selection-toolbar]");
+      expect(toolbar).not.toBeNull();
+      const button = toolbar!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Quote selection in composer"]',
+      );
+      expect(button).not.toBeNull();
+      return button!;
+    });
+
+    await userEvent.click(quoteButton);
+    await vi.waitFor(() => {
+      const comments =
+        useComposerDraftStore.getState().getComposerDraft(quoteThread)?.reviewComments ?? [];
+      expect(comments).toHaveLength(1);
+      expect(comments[0]).toMatchObject({
+        filePath: "src/sample.ts",
+        sectionId: "file:src/sample.ts",
+        sectionTitle: "File excerpt",
+        rangeLabel: "L1 to L3",
+        text: "",
+        fenceLanguage: "ts",
+        diff: "const alpha = 1;\nconst beta = 2;\nconst gamma = 3;",
+      });
+    });
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-file-selection-toolbar]")).toBeNull(),
+    );
+
+    // Highlight again and click Comment -> inline form exposes zero-note Quote action.
+    await userEvent.click(firstLine);
+    await vi.waitFor(() => {
+      expect(deepActiveElement()?.matches("[data-content]")).toBe(true);
+      expect(root.querySelector("[data-caret]")).not.toBeNull();
+    });
+    await userEvent.keyboard("{Shift>}{ArrowDown}{ArrowRight}{/Shift}");
+    const commentButton = await vi.waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>(
+        '[data-file-selection-toolbar] button[aria-label="Comment on selection"]',
+      );
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    await userEvent.click(commentButton);
+    const inlineQuoteButton = await vi.waitFor(() => {
+      const annotation = screen.container.querySelector("[data-diff-comment-annotation]");
+      expect(annotation).not.toBeNull();
+      const button = Array.from(annotation!.querySelectorAll("button")).find(
+        (candidate) => candidate.textContent?.trim() === "Quote",
+      );
+      expect(button).toBeDefined();
+      return button!;
+    });
+    await userEvent.click(inlineQuoteButton);
+    await vi.waitFor(() => {
+      const comments =
+        useComposerDraftStore.getState().getComposerDraft(quoteThread)?.reviewComments ?? [];
+      expect(comments).toHaveLength(2);
+      expect(comments[1]).toMatchObject({
+        rangeLabel: "L1 to L2",
+        sectionTitle: "File excerpt",
+        text: "",
+      });
+      expect(screen.container.querySelector("[data-diff-comment-annotation]")).toBeNull();
+    });
+  });
+
+  it("dismisses the floating toolbar on Escape and when the file reloads from disk", async () => {
+    using _settings = setup();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+    const dismissThread = {
+      environmentId,
+      threadId: ThreadId.make("quote-dismiss-thread"),
+    };
+    const renderFile = (contents: string) => {
+      state.file = {
+        relativePath: "src/dismiss.ts",
+        contents,
+        byteLength: contents.length,
+        truncated: false,
+      };
+      return (
+        <div className="flex h-[500px] w-[800px] flex-col">
+          {filePreview("src/dismiss.ts", null, null, dismissThread)}
+        </div>
+      );
+    };
+
+    await using screen = await render(renderFile("const one = 1;\nconst two = 2;\n"));
+    const root = await vi.waitFor(() => {
+      const shadowRoot = screen.container.querySelector("diffs-container")?.shadowRoot;
+      expect(shadowRoot?.querySelector("[data-content]")).not.toBeNull();
+      return shadowRoot!;
+    });
+    const firstLine = root.querySelector<HTMLElement>('[data-line="1"]')!;
+    await userEvent.click(firstLine);
+    await vi.waitFor(() => {
+      expect(deepActiveElement()?.matches("[data-content]")).toBe(true);
+      expect(root.querySelector("[data-caret]")).not.toBeNull();
+    });
+
+    await userEvent.keyboard("{Shift>}{ArrowDown}{ArrowRight}{/Shift}");
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-file-selection-toolbar]")).not.toBeNull(),
+    );
+
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-file-selection-toolbar]")).toBeNull(),
+    );
+
+    await userEvent.click(firstLine);
+    await vi.waitFor(() => {
+      expect(deepActiveElement()?.matches("[data-content]")).toBe(true);
+      expect(root.querySelector("[data-caret]")).not.toBeNull();
+    });
+    await userEvent.keyboard("{Shift>}{ArrowDown}{ArrowRight}{/Shift}");
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-file-selection-toolbar]")).not.toBeNull(),
+    );
+
+    await screen.rerender(renderFile("const one = 10;\nconst two = 20;\n"));
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-file-selection-toolbar]")).toBeNull(),
+    );
+  });
 });

@@ -2,20 +2,28 @@ import type {
   EnvironmentId,
   ProjectId,
   ScopedProjectRef,
+  ServerConfig,
   SidebarProjectGroupingMode,
   SidebarProjectSortOrder,
 } from "@t3tools/contracts";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
-import { mFallback, type M } from "gt-i18n";
+import { mSource, type M } from "gt-i18n";
 
 import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
 import {
+  buildSidebarFolderTree,
+  mergeProjectCollectionsStates,
+  projectCollectionExpansionKey,
+} from "./projectCollections.ts";
+import {
   buildProjectGroups,
+  deriveLogicalProjectKeyFromSettings,
   memberIconFallbacks,
   pickableProjectGroups,
   resolveScratchProjectScopeKey,
 } from "./projectGrouping.ts";
+import type { ThreadListProjectFolders } from "./threadList.ts";
 import { getThreadSortTimestamp, toSortableTimestamp } from "./threadSort.ts";
 
 /** The project choices of a mobile thread list's filter: one per project group. */
@@ -51,7 +59,7 @@ export function buildHomeProjectScopes(
     readonly environmentId: EnvironmentId | null;
     readonly projectGroupingMode: SidebarProjectGroupingMode;
   },
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): ReadonlyArray<HomeProjectScope> {
   const projects = input.projects.filter(
     (project) => input.environmentId === null || project.environmentId === input.environmentId,
@@ -209,16 +217,81 @@ export function buildBoringProjectFolderScopes(input: {
   return [...pickableProjectGroups(sorted), ...sorted.filter((scope) => scope.archived)];
 }
 
-/** Convert boring-mode folder scopes into `buildThreadListV2Items` folder groups. */
+/** Convert boring-mode folder scopes into `buildThreadListItems` folder groups. */
+export function readServerProjectCollections(configs: ReadonlyMap<EnvironmentId, ServerConfig>) {
+  return mergeProjectCollectionsStates(
+    Array.from(configs.values(), ({ settings }) => ({
+      collections: settings.sidebarProjectCollections,
+      updatedAt: settings.sidebarProjectCollectionsUpdatedAt,
+      deletedAt: settings.sidebarProjectCollectionsDeletedAt,
+    })),
+  ).collections;
+}
+
 export function toProjectFolderGroups(
   scopes: ReadonlyArray<HomeProjectScope>,
   filterActive: boolean,
-) {
-  return scopes.map((scope) => ({
+  collections: ReturnType<typeof readServerProjectCollections> = [],
+  collapsedKeys?: ReadonlySet<string>,
+): ThreadListProjectFolders["groups"] {
+  const projectGroup = (scope: HomeProjectScope, inCollection = false) => ({
     key: scope.key,
     memberProjectRefs: scope.projectRefs,
-    keepEmpty: filterActive || (scope.pinned && !scope.archived),
-  }));
+    keepEmpty: filterActive || (!scope.archived && (scope.pinned || inCollection)),
+    ...(inCollection ? { inCollection } : {}),
+  });
+  if (filterActive || collections.length === 0) return scopes.map((scope) => projectGroup(scope));
+
+  // Collection keys come from the desktop's grouping mode, which can differ from mobile's.
+  const exactScopeKeys = new Set(scopes.map((scope) => scope.key));
+  const aliases = new Map<string, Set<string>>();
+  for (const scope of scopes) {
+    for (const project of scope.projects) {
+      for (const mode of ["repository", "repository_path", "separate"] as const) {
+        const key = deriveLogicalProjectKeyFromSettings(
+          project,
+          { sidebarProjectGroupingMode: mode, sidebarProjectGroupingOverrides: {} },
+          { groupScratchProjects: true },
+        );
+        if (exactScopeKeys.has(key)) continue;
+        const matching = aliases.get(key) ?? new Set<string>();
+        matching.add(scope.key);
+        aliases.set(key, matching);
+      }
+    }
+  }
+  const tree = buildSidebarFolderTree({
+    collections: collections.map((collection) => ({
+      ...collection,
+      projectKeys: collection.projectKeys.flatMap((key) =>
+        exactScopeKeys.has(key) ? [key] : [...(aliases.get(key) ?? [])],
+      ),
+    })),
+    folders: scopes.map((scope) => ({
+      group: { projectKey: scope.key, archived: scope.archived },
+      scope,
+    })),
+    activeCollectionId: null,
+    isFilteredToIndividualProjects: false,
+  });
+  const groups: Array<ThreadListProjectFolders["groups"][number]> = [];
+  for (const node of tree) {
+    if (node.kind === "project") {
+      groups.push(projectGroup(node.folder.scope));
+      continue;
+    }
+    const key = projectCollectionExpansionKey(node.collection.id);
+    groups.push({
+      key,
+      memberProjectRefs: [],
+      keepEmpty: true,
+      collection: collections.find((collection) => collection.id === node.collection.id)!,
+    });
+    if (!collapsedKeys?.has(key)) {
+      groups.push(...node.folders.map(({ scope }) => projectGroup(scope, true)));
+    }
+  }
+  return groups;
 }
 
 /** Target project for a folder's `+` button, preferring the open thread's checkout when eligible. */

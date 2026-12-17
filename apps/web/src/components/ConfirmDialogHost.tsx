@@ -1,12 +1,8 @@
 import { msg, T, useMessages } from "gt-react";
 import { useSyncExternalStore } from "react";
 
-import {
-  completeConfirmDialogClose,
-  readConfirmDialogState,
-  respondToConfirmDialogChoice,
-  subscribeConfirmDialogHost,
-} from "../confirmDialog";
+import { confirmDialogsFor } from "../confirmDialog";
+import { useOwnerWindow } from "../lib/ownerWindow";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -58,11 +54,8 @@ function resolveConfirmDialogCopy(message: string, resolve: MessageResolver): Co
 
 export function ConfirmDialogHost() {
   const m = useMessages();
-  const state = useSyncExternalStore(
-    subscribeConfirmDialogHost,
-    readConfirmDialogState,
-    readConfirmDialogState,
-  );
+  const queue = confirmDialogsFor(useOwnerWindow());
+  const state = useSyncExternalStore(queue.subscribe, queue.read, queue.read);
 
   const copy = resolveConfirmDialogCopy(state.status === "idle" ? "" : state.message, m);
   const confirmVariant = state.status === "idle" ? "default" : state.variant;
@@ -70,15 +63,15 @@ export function ConfirmDialogHost() {
   const confirmLabel = state.status === "idle" ? undefined : state.confirmLabel;
   const secondaryLabel = state.status === "idle" ? undefined : state.secondaryLabel;
   const onSecondaryAction = state.status === "idle" ? undefined : state.onSecondaryAction;
-  const onCancel = () => respondToConfirmDialogChoice("cancel");
+  const onCancel = () => queue.respond(state, false);
   const onSecondary = () => {
     if (onSecondaryAction) {
       onSecondaryAction();
       return;
     }
-    respondToConfirmDialogChoice("secondary");
+    queue.respond(state, "secondary");
   };
-  const onConfirm = () => respondToConfirmDialogChoice("confirm");
+  const onConfirm = () => queue.respond(state, true);
 
   return (
     <AlertDialog
@@ -87,7 +80,7 @@ export function ConfirmDialogHost() {
         if (!open) onCancel();
       }}
       onOpenChangeComplete={(open) => {
-        if (!open) completeConfirmDialogClose();
+        if (!open) queue.completeClose(state);
       }}
     >
       <AlertDialogPopup>

@@ -229,7 +229,10 @@ export default function VirtualTablePreview(props: {
               style={props.columnWidthsEm ? { height: headerHeight } : undefined}
               className="relative z-10 flex min-h-[29px] shrink-0 border-b border-border bg-muted/60 font-medium backdrop-blur"
             >
-              <div className="sticky left-0 z-10 w-14 shrink-0 border-r border-border bg-background" />
+              <div
+                className="sticky left-0 z-10 shrink-0 border-r border-border bg-background"
+                style={{ width: rowHeader }}
+              />
               <div style={{ width: offset(firstColumn), flexShrink: 0 }} />
               {columns.map((column) => (
                 <SharedTooltipTrigger
@@ -819,6 +822,7 @@ function ScaledRows(
     <div
       ref={ref}
       tabIndex={0}
+      aria-keyshortcuts="Space Shift+Space"
       data-preview-row-scroll=""
       className={`file-preview-scroll min-h-0 flex-1 ${props.source ? "overflow-auto" : "overflow-x-hidden overflow-y-auto"}`}
       onKeyDown={(event) => {

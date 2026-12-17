@@ -12,7 +12,10 @@ import { commands, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
-import { render } from "../../../test/render";
+import { createPortal } from "react-dom";
+import { OwnerWindowContext } from "../../lib/ownerWindow";
+import { PortalContainerContext } from "../ui/portal-container";
+import { act, render } from "../../../test/render";
 import {
   DraftId,
   useComposerDraftModelState,
@@ -430,4 +433,50 @@ it("tracks the pointer between reasoning steps and commits once on release", asy
     await commands.pointerUp();
   }
   expect(onPick).toHaveBeenCalledTimes(1);
+});
+
+it("keeps slider arrows local and navigates option rows in a thread pop-out", async () => {
+  const popoutWindow = window.open("about:blank", "", "popup,width=480,height=320");
+  if (popoutWindow === null) throw new Error("expected pop-out window to open");
+  using _popout = { [Symbol.dispose]: () => popoutWindow.close() };
+  await using _screen = await render(
+    createPortal(
+      <OwnerWindowContext value={popoutWindow}>
+        <PortalContainerContext value={popoutWindow.document.body}>
+          <Column />
+        </PortalContainerContext>
+      </OwnerWindowContext>,
+      popoutWindow.document.body,
+    ),
+    { router: false },
+  );
+
+  const slider = popoutWindow.document.querySelector<HTMLInputElement>(
+    "[data-effort-slider] input",
+  );
+  const mode = popoutWindow.document.querySelector<HTMLButtonElement>("[data-effort-row]");
+  if (!slider || !mode) throw new Error("expected effort slider and session mode");
+  slider.focus();
+  expect(popoutWindow.document.activeElement).toBe(slider);
+
+  const press = (key: string) =>
+    act(async () => {
+      const PopoutKeyboardEvent = (popoutWindow as typeof window).KeyboardEvent;
+      popoutWindow.document.activeElement?.dispatchEvent(
+        new PopoutKeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+    });
+
+  await press("ArrowDown");
+  expect(popoutWindow.document.activeElement).toBe(slider);
+
+  mode.focus();
+  expect(mode.textContent).toContain("Session Mode");
+  await press("ArrowDown");
+  expect(popoutWindow.document.activeElement?.textContent).toContain("Speed");
+
+  await press("ArrowUp");
+  expect(popoutWindow.document.activeElement).toBe(mode);
+  await press("ArrowUp");
+  expect(popoutWindow.document.activeElement).toBe(slider);
 });

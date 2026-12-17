@@ -17,6 +17,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { TerminalViewport } from "../ThreadTerminalDrawer";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import { confirmTerminalClose } from "../../lib/terminalCloseConfirm";
 
 const globalThreadId = ThreadId.make(GLOBAL_TERMINAL_THREAD_ID);
@@ -29,6 +30,7 @@ export function GlobalTerminalPanel({
   terminalId?: string | undefined;
 }) {
   const gt = useGT();
+  const view = useOwnerWindow();
   const [selected, setSelected] = useState(terminalId);
   const [requested, setRequested] = useState(terminalId);
   if (requested !== terminalId) {
@@ -47,7 +49,7 @@ export function GlobalTerminalPanel({
     if (result._tag === "Success") setSelected(result.value.terminalId);
   };
   const closeTab = async (id: string) => {
-    if (await confirmTerminalClose([id]))
+    if (await confirmTerminalClose([id], view))
       await close({
         environmentId,
         input: { threadId: globalThreadId, terminalId: id, deleteHistory: true },

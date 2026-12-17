@@ -1,6 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useComposerMenuState } from "../chat/useComposerMenuState";
-import { m as resolveMessage } from "../../i18n/messages";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
@@ -11,8 +10,18 @@ import { InfoIcon, Trash2Icon } from "lucide-react";
 import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
 import { T, useGT, useMessages, plural, part } from "gt-react";
 
+import {
+  assignProjectToCollectionState,
+  findCollectionForProject,
+  normalizeProjectCollections,
+} from "@t3tools/client-runtime/state/project-collections";
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
-import { derivePhysicalProjectKey } from "@t3tools/client-runtime/state/project-grouping";
+import { mutateProjectCollections } from "../../state/projectCollectionsSync";
+import { ProjectCollectionDialog } from "../sidebar/ProjectCollectionDialog";
+import {
+  derivePhysicalProjectKey,
+  SCRATCH_PROJECT_TITLE,
+} from "@t3tools/client-runtime/state/project-grouping";
 import {
   PROJECT_GROUPING_MODE_LABELS,
   withProjectGroupingOverride,
@@ -46,7 +55,6 @@ import {
   defaultProjectIcon,
   hasDefaultProjectIcon,
   projectGroupTitleNeedsUpdate,
-  SCRATCH_PROJECT_TITLE,
   scopeProjectSettingsGroup,
 } from "./ProjectSettingsPanel.logic";
 import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
@@ -66,6 +74,74 @@ function isGroupingSelection(value: unknown): value is SidebarProjectGroupingMod
     value === "repository" ||
     value === "repository_path" ||
     value === "separate"
+  );
+}
+
+const NO_COLLECTION_VALUE = "__none__";
+
+function ProjectCollectionAssignmentRow({ projectKey }: { readonly projectKey: string }) {
+  const gt = useGT();
+  const rawCollections = useClientSettings((settings) => settings.sidebarProjectCollections);
+  const collections = normalizeProjectCollections(rawCollections);
+  const currentCollection = findCollectionForProject(collections, projectKey);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createSession, setCreateSession] = useState(0);
+
+  return (
+    <>
+      <SettingsRow
+        title={gt`Collection`}
+        description={gt`Organize this project into a sidebar collection without moving its files or threads.`}
+        control={
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            <div className="min-w-0 flex-1 sm:w-48 sm:flex-none">
+              <Select
+                value={currentCollection?.id ?? NO_COLLECTION_VALUE}
+                onValueChange={(value) => {
+                  if (typeof value !== "string") return;
+                  const targetId = value === NO_COLLECTION_VALUE ? null : value;
+                  void mutateProjectCollections((current, now) =>
+                    assignProjectToCollectionState(current, projectKey, targetId, now),
+                  );
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Project collection`}>
+                  <SelectValue>{currentCollection ? currentCollection.name : gt`None`}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem hideIndicator value={NO_COLLECTION_VALUE}>
+                    <T>None</T>
+                  </SelectItem>
+                  {collections.map((collection) => (
+                    <SelectItem hideIndicator key={collection.id} value={collection.id}>
+                      {collection.name}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setCreateSession((current) => current + 1);
+                setCreateOpen(true);
+              }}
+            >
+              <T>New</T>
+            </Button>
+          </div>
+        }
+      />
+      <ProjectCollectionDialog
+        open={createOpen}
+        mode="create"
+        initialProjectKeys={[projectKey]}
+        session={createSession}
+        onOpenChange={setCreateOpen}
+      />
+    </>
   );
 }
 
@@ -98,7 +174,7 @@ function CheckoutGroupingSelect({ member }: { member: SidebarProjectGroupMember 
               title: gt`Could not save grouping rule`,
               description:
                 error instanceof Error
-                  ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+                  ? (thrownErrorMessage(error, m) ?? error.message)
                   : gt`An error occurred.`,
             }),
           );
@@ -492,6 +568,7 @@ function ProjectDetail({
                 key={`${group.projectKey}:${group.displayName}`}
                 size="sm"
                 className="w-full sm:w-64"
+                dir="auto"
                 aria-label={gt`Project name`}
                 disabled={!canEditGroup}
                 defaultValue={group.displayName}
@@ -556,6 +633,9 @@ function ProjectDetail({
               </div>
             }
           />
+          {!group.isScratch ? (
+            <ProjectCollectionAssignmentRow projectKey={group.projectKey} />
+          ) : null}
           {canOrganize ? (
             <>
               <SettingsRow

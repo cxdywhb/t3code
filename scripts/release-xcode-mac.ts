@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - One-shot packaging and GitHub release command.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- One-shot packaging and GitHub release command.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -234,9 +234,9 @@ async function main() {
     const branch = output("git", [
       "ls-remote",
       `https://github.com/${repository}.git`,
-      "refs/heads/cxdy-dev",
+      "refs/heads/xcode-dev",
     ]);
-    if (branch.split(/\s/u)[0] !== commit) throw new Error("请先将本次提交推送至 cxdy-dev");
+    if (branch.split(/\s/u)[0] !== commit) throw new Error("请先将本次提交推送至 xcode-dev");
     const latest = output("gh", [
       "api",
       `repos/${repository}/releases/latest`,

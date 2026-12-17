@@ -53,6 +53,7 @@ const watchedDirectories = [
 ];
 const forcedShutdownTimeoutMs = 1_500;
 const restartDebounceMs = 120;
+const devRelaunchExitCode = 75;
 const childTreeGracePeriodMs = 1_200;
 const remoteDebuggingPort = process.env.T3CODE_DESKTOP_REMOTE_DEBUGGING_PORT?.trim();
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone dev script has no Effect runtime.
@@ -158,6 +159,11 @@ function startApp(bundleDigest) {
   app.once("exit", (code, signal) => {
     if (currentApp !== app) return;
     currentApp = null;
+    // Only a deliberate relaunch may restart the same build. Crashes wait for the watcher.
+    if (code === devRelaunchExitCode) {
+      scheduleRestart();
+      return;
+    }
     if (signal !== null || code !== 0) {
       console.error(`[dev-electron] Electron exited (${signal ?? code}). Waiting for a rebuild.`);
     }

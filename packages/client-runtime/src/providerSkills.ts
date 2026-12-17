@@ -1,5 +1,6 @@
 import {
   type EnvironmentId,
+  type ProjectReadFileResult,
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
   PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS,
@@ -11,12 +12,26 @@ import {
 import { Atom } from "effect/reactivity";
 
 import { deadlineStore } from "./clock.ts";
+import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
+import { getProviderClient } from "./providerClients.ts";
 import { type AtomCommand, runAtomCommand } from "./state/runtime.ts";
+
+export function providerSkillInstructions(
+  file: Pick<ProjectReadFileResult, "contents" | "exists" | "truncated">,
+): string | null {
+  if (file.exists === false || file.truncated) return null;
+  return maskMarkdownFrontmatter(file.contents).trim() || null;
+}
 
 export type ProviderSkillSourceKind = "app" | "repo" | "project" | "personal" | "system" | "other";
 
 function normalizePathSeparators(pathValue: string): string {
   return pathValue.replaceAll("\\", "/");
+}
+
+/** Lowercase before NFC: lowercasing can leave decomposed text, so composing comes last. */
+export function providerSkillSearchText(value: string | undefined): string {
+  return value?.toLowerCase().normalize("NFC") ?? "";
 }
 
 export function dedupeProviderSkillsByName(
@@ -52,20 +67,42 @@ export function getProviderSkillsForSlashMenu(
     : [];
 }
 
-/** Claude Code lists each user-invocable skill as a native command too; those stay hidden even when skills are. */
+/**
+ * Claude Code lists each user-invocable skill as a native command too; those stay hidden even when skills are.
+ * Providers whose same-named commands run natively keep them, and `dedupeSlashMenuItems` drops the skill instead.
+ */
 export function getProviderSlashCommandsForSlashMenu(
   provider: ServerProvider | null,
   cwd: string | null | undefined,
+  showSkillsInSlashMenu = true,
 ): ReadonlyArray<ServerProviderSlashCommand> {
   if (!provider) return [];
   const commands = resolveProviderSlashCommandsForCwd(provider, cwd);
   const nativeSkills = resolveProviderWorkspaceSnapshot(provider, cwd)?.skills ?? provider.skills;
+  if (showSkillsInSlashMenu && getProviderClient(provider.driver)?.nativeCommandsShadowSkills)
+    return commands;
   const skillNames = new Set(
     nativeSkills
       .filter(isProviderSkillUserInvocable)
       .map((skill) => skill.name.trim().toLowerCase()),
   );
   return commands.filter((command) => !skillNames.has(command.name.trim().toLowerCase()));
+}
+
+export function dedupeSlashMenuItems<
+  T extends {
+    readonly type: string;
+    readonly command?: string | ServerProviderSlashCommand;
+    readonly skill?: ServerProviderSkill;
+  },
+>(items: T[]): T[] {
+  const commands = new Set<string>();
+  for (const item of items) {
+    if (item.type === "provider-slash-command" && typeof item.command === "object") {
+      commands.add(item.command.name.trim().toLowerCase());
+    }
+  }
+  return items.filter((item) => !item.skill || !commands.has(item.skill.name.trim().toLowerCase()));
 }
 
 export function resolveProviderSkillSourceKind(
@@ -337,7 +374,7 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
         get(statusAtom);
         // `once`: unrelated provider updates must not trigger a check.
         const provider = findProvider(get.once(input.providers(environmentId)));
-        // @effect-diagnostics-next-line globalDate:off
+        // oxlint-disable-next-line effecttsgo/global-date -- atom read functions are synchronous, so the refresh plan reads the wall clock directly
         const now = Date.now();
         const previous = get.self<ProviderWorkspaceSnapshotRefreshState>();
         const plan = planProviderWorkspaceSnapshotRefresh(
@@ -358,7 +395,7 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
           const node = registry.getNodes().get(refreshAtom);
           if (node === undefined || node.canBeRemoved) return;
           registry.set(refreshAtom, (state) =>
-            // @effect-diagnostics-next-line globalDate:off
+            // oxlint-disable-next-line effecttsgo/global-date -- the retry callback runs outside Effect and stamps when the failure happened
             failProviderWorkspaceSnapshotRefresh(state, now, Date.now(), cooldownMs),
           );
         };
@@ -374,7 +411,7 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
           const snapshot =
             refreshedProvider && resolveProviderWorkspaceSnapshot(refreshedProvider, cwd);
           // A new server timestamp proves progress even when the client clock is ahead.
-          // @effect-diagnostics-next-line globalDate:off
+          // oxlint-disable-next-line effecttsgo/global-date
           const completedAt = Date.now();
           const refreshed =
             hasCompleteProviderWorkspaceSnapshot(refreshedProvider, cwd) &&

@@ -2,7 +2,7 @@ import { Toolbar } from "@base-ui/react/toolbar";
 import { type ProviderInstanceId } from "@t3tools/contracts";
 import { memo, type Dispatch, type SetStateAction, useState } from "react";
 import { msg, T, useMessages } from "gt-react";
-import { StarIcon } from "lucide-react";
+import { PlusIcon, StarIcon } from "lucide-react";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
@@ -115,7 +115,6 @@ const ModelPickerProviderBarItem = memo(function ModelPickerProviderBarItem(prop
               ? "var(--background)"
               : "color-mix(in oklab, var(--muted) 30%, transparent)"
         }
-        {...(props.entry.accentColor ? { badgeClassName: "h-3 min-w-3 px-0.5 text-5xs" } : {})}
       />
     </Toolbar.Button>
   );
@@ -147,6 +146,8 @@ export const ModelPickerProviderBar = memo(function ModelPickerProviderBar(props
   disabledInstanceIds?: ReadonlySet<ProviderInstanceId>;
   selectableUnavailableInstanceIds?: ReadonlySet<ProviderInstanceId>;
   getDisabledInstanceTooltip?: (entry: ProviderInstanceEntry) => string;
+  /** Pins an Add provider action under the scrolling provider list. */
+  onAddProvider?: () => void;
 }) {
   const m = useMessages();
   const showFavorites = props.showFavorites ?? true;
@@ -154,7 +155,7 @@ export const ModelPickerProviderBar = memo(function ModelPickerProviderBar(props
 
   return (
     <Toolbar.Root
-      className="shrink-0 border-b border-border/70 bg-muted/30"
+      className="flex shrink-0 items-center border-b border-border/70 bg-muted/30"
       data-model-picker-provider-bar
       aria-label={m(msg("Providers"))}
       orientation="horizontal"
@@ -167,7 +168,7 @@ export const ModelPickerProviderBar = memo(function ModelPickerProviderBar(props
         }
       }}
     >
-      <div className="flex gap-1 overflow-x-auto overscroll-x-contain px-2 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto overscroll-x-contain px-2 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {showFavorites ? (
           <div className="relative w-9 shrink-0" data-model-picker-provider="favorites">
             <Tooltip>
@@ -211,6 +212,34 @@ export const ModelPickerProviderBar = memo(function ModelPickerProviderBar(props
           />
         ))}
       </div>
+      {props.onAddProvider ? (
+        <div className="w-10 shrink-0 p-1">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Toolbar.Button
+                  className={cn(
+                    PROVIDER_BUTTON_CLASS,
+                    "text-muted-foreground hover:text-foreground focus-visible:text-foreground",
+                  )}
+                  onClick={props.onAddProvider}
+                  type="button"
+                  aria-label={m(msg("Add provider"))}
+                >
+                  <PlusIcon className="size-5 shrink-0" aria-hidden />
+                </Toolbar.Button>
+              }
+            />
+            <TooltipPopup
+              side={PICKER_TOOLTIP_SIDE}
+              sideOffset={PICKER_TOOLTIP_SIDE_OFFSET}
+              align="center"
+            >
+              <T>Add provider</T>
+            </TooltipPopup>
+          </Tooltip>
+        </div>
+      ) : null}
     </Toolbar.Root>
   );
 });
