@@ -808,6 +808,7 @@ export const make = Effect.gen(function* () {
     updateChangeRequest: (input) =>
       cli
         .updatePullRequest({
+          screenshots: input.screenshots,
           ...(input.maintainerCanModify === undefined
             ? {}
             : { maintainerCanModify: input.maintainerCanModify }),

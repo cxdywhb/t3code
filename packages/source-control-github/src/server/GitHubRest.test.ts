@@ -22,6 +22,7 @@ import { HttpClient, HttpClientResponse, HttpClientRequest } from "effect/http";
 import { GraphQLClient } from "effect/graphql";
 
 import * as GitHubRest from "./GitHubRest.ts";
+import * as GitHubPullRequestScreenshots from "./gitHubPullRequestScreenshots.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubQuota from "./GitHubQuota.ts";
@@ -114,6 +115,44 @@ describe("environmentToken", () => {
 });
 
 describe("GitHubRest", () => {
+  it.effect("preflights the batch and posts only image bytes to GitHub's upload host", () => {
+    const url = "https://github.com/user-attachments/assets/abc-123";
+    const { layer, requests } = harness((request) =>
+      request.method === "GET"
+        ? json({ id: 41, permissions: { push: true } })
+        : json({ url }, { status: 201 }),
+    );
+    return Effect.gen(function* () {
+      const attach = yield* GitHubPullRequestScreenshots.make;
+      const fs = yield* FileSystem.FileSystem;
+      const file = yield* fs.makeTempFileScoped({ suffix: ".png" });
+      const invalid = yield* fs.makeTempFileScoped({ suffix: ".png" });
+      const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 128, 255]);
+      yield* fs.writeFile(file, bytes);
+      yield* fs.writeFileString(invalid, "text renamed as a PNG");
+      const target = {
+        host: "github.com",
+        owner: "acme",
+        name: "web",
+        body: "![Preview](screenshot:1)",
+      };
+      expect(
+        yield* attach({ ...target, screenshots: [file, invalid] }).pipe(Effect.flip),
+      ).toMatchObject({ reason: "file", index: 2 });
+      expect(requests).toHaveLength(0);
+      expect(yield* attach({ ...target, screenshots: [file] })).toBe(`![Preview](${url})`);
+      const request = requests[1]!;
+      expect(request.url).toBe("https://uploads.github.com/user-attachments/assets");
+      expect(Object.fromEntries(request.urlParams)).toEqual({
+        repository_id: "41",
+        name: "screenshot-1.png",
+        content_type: "image/png",
+      });
+      expect(request.headers["content-type"]).toBe("application/octet-stream");
+      expect(request.body._tag === "Uint8Array" && request.body.body).toEqual(bytes);
+    }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)));
+  });
+
   it.live("routes REST and GraphQL through gh's plain HTTP Unix socket", () =>
     Effect.gen(function* () {
       const directory = yield* Effect.acquireRelease(
