@@ -115,6 +115,8 @@ it.effect(
               case "tools/call": {
                 const { name, arguments: args } = request.params;
                 toolsCalled.push(name);
+                if (name === "list_products" || name === "search_bugs")
+                  assert.equal(args.pageSize, 20);
                 if (name === "search_bugs") assert.equal(args.productID, 5);
                 const data =
                   name === "list_products"
@@ -139,14 +141,25 @@ it.effect(
                       : name === "bug_file_download"
                         ? { downloadUrl: endpoint.origin + "/signed-asset" }
                         : {
-                            bugs: [
-                              { id: "9", product: "5", title: "Something broke", status: "active" },
-                            ],
+                            bugs: Array.from({ length: 20 }, (_, index) => ({
+                              id: String(89 - (args.page - 1) * 20 - index),
+                              product: "5",
+                              title: "Something broke",
+                              status: "active",
+                            })),
                             productName: "App",
-                            pager: { recTotal: 1 },
                           };
                 result = {
-                  content: [{ type: "text", text: JSON.stringify({ source: "fixture", data }) }],
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify({
+                        source: "fixture",
+                        data,
+                        total: name === "search_bugs" ? 80 : undefined,
+                      }),
+                    },
+                  ],
                 };
                 break;
               }
@@ -192,6 +205,7 @@ it.effect(
             catch: (cause) => new IssueAutomationError({ operation, detail: String(cause) }),
           }),
       });
+      assert.isUndefined(session.authorizationUrl);
       assert.deepEqual(
         probe.scopes.map((scope) => scope.id),
         ["60", "5"],
@@ -217,13 +231,23 @@ it.effect(
       const page = yield* adapter.listIssues({
         scopeId: "5",
         browseType: "all",
-        page: 1,
+        page: 2,
         pageSize: 25,
         credentials,
       });
-      assert.equal(page.items[0]?.url, `${baseUrl}/bug-view-9.html`);
+      assert.equal(page.items[0]?.url, `${baseUrl}/bug-view-64.html`);
+      assert.equal(page.total, 80);
+      assert.deepEqual(
+        page.items.map((issue) => issue.key),
+        Array.from({ length: 25 }, (_, i) => String(64 - i)),
+      );
       assert.deepEqual(grants, ["authorization_code", "refresh_token"]);
-      assert.deepEqual(toolsCalled, ["list_products", "list_products", "search_bugs"]);
+      assert.deepEqual(toolsCalled, [
+        "list_products",
+        "list_products",
+        "search_bugs",
+        "search_bugs",
+      ]);
       const detail = yield* adapter.getIssueDetail({ credentials, issueKey: "9", scopeId: "5" });
       expect(detail.evidenceFiles?.map((f) => [f.id, f.kind])).toEqual([
         ["7", "log"],
