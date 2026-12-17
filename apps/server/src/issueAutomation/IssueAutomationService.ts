@@ -1860,12 +1860,19 @@ const make = Effect.gen(function* () {
         requiresConfirmation: _confirmation,
         confirmationHead: _target,
         previewTree: _previewTree,
+        retryApproval: approval,
         blocker: _blocker,
         ...prepared
       } = initial;
-      const confirmed =
-        mode === "confirmed" || (mode === "retry" && initial.waitingOn?.approved === true);
       const approvedHead = issueAutomationRepairTargetHead(initial);
+      const confirmed =
+        mode === "confirmed" ||
+        (mode === "retry" &&
+          (initial.waitingOn?.approved === true ||
+            (initial.blocker === "git_error" &&
+              approval?.head === approvedHead &&
+              approval.branch === initial.branch &&
+              approval.repair === initial.repair)));
       let sync: IssueAutomationWorkspaceSync = confirmed
         ? { ...prepared, confirmationHead: approvedHead }
         : prepared;
@@ -1894,8 +1901,9 @@ const make = Effect.gen(function* () {
         );
         if (!outcome) return sync;
         if (outcome.blocker === "git_busy" && outcome.confirmationHead) {
+          const approved = confirmed && approvedHead === outcome.confirmationHead;
           const previewTree =
-            confirmed && approvedHead === outcome.confirmationHead && approvedHead !== sync.base
+            approved && approvedHead !== sync.base
               ? issueAutomationRepairPreviewRange(initial).head
               : undefined;
           const attempts =
@@ -1904,6 +1912,12 @@ const make = Effect.gen(function* () {
             return {
               ...sync,
               ...outcome,
+              ...(approved
+                ? {
+                    retryApproval: { head: approvedHead, branch: sync.branch, repair: sync.repair },
+                  }
+                : {}),
+              ...(previewTree ? { previewTree } : {}),
               blocker: "git_error" as const,
               message: `${outcome.message}已自动重试 ${attempts} 次，请处理后手动重试同步。`,
             };
@@ -1914,7 +1928,7 @@ const make = Effect.gen(function* () {
             waitingOn: {
               head: outcome.confirmationHead,
               tree: previewTree ?? sync.repair,
-              approved: confirmed,
+              approved,
               attempts,
             },
             message: `${outcome.message}将自动重试同步（${attempts}/${MAX_GIT_SYNC_RETRIES}）。`,

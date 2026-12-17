@@ -693,6 +693,11 @@ it("confirms and syncs a repair from its diagnosis report", async () => {
   });
   await expect.element(page.getByRole("button", { name: "Retry sync to main" })).toBeVisible();
   await expect.element(page.getByText("Sync failed").first()).toBeVisible();
+  await page.getByRole("button", { name: "Retry sync to main" }).click();
+  await expect.element(page.getByText("Committed to main")).toBeVisible();
+  expect(confirm).toHaveBeenLastCalledWith(
+    expect.objectContaining({ intent: "retry", taskId: repair.id }),
+  );
   publish(repair);
   await expect.element(page.getByText("Waiting for approval on main")).toBeVisible();
   await expect.element(page.getByText("main@abc123def4567890")).toBeVisible();

@@ -29,6 +29,10 @@ it.effect("aggregates the original attempt beyond the 1,000-row snapshot", () =>
     yield* sql`UPDATE issue_automation_tasks SET legacy_instance_key='B' WHERE task_id='00000'`;
     expect(yield* pollTask).toMatchObject({ id: "00000", stage: "paused" });
     expect(yield* resume()).toBe(true);
+    yield* sql`UPDATE issue_automation_tasks SET legacy_instance_key='B' WHERE task_id='00001'`;
+    yield* sql`UPDATE issue_automation_tasks SET stage='needs_human', workspace_sync_json='{"status":"committed","commentAfterCommit":true}' WHERE task_id='00000'`;
+    expect(yield* pollTask).toMatchObject({ id: "00000", stage: "needs_human" });
+    yield* sql`UPDATE issue_automation_tasks SET workspace_sync_json=NULL, legacy_instance_key=NULL WHERE task_id IN ('00000','00001')`;
     yield* sql`UPDATE issue_automation_tasks SET stage='completed', legacy_instance_key=NULL WHERE task_id='00000'`;
     const completedPage = yield* repo.firstPass({
       scopeId: "7",

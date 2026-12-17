@@ -414,6 +414,19 @@ it.effect(
         ["60", "5"],
       );
 
+      const noCountProbe = yield* adapter.probeAndListScopes({
+        baseUrl,
+        withClient: makeCredentials((_, args) => ({
+          data: {
+            products:
+              args.page === 1
+                ? Object.fromEntries(Array.from({ length: 20 }, (_, i) => [String(i + 1), "App"]))
+                : { "21": "Last" },
+          },
+        })).withClient,
+      });
+      assert.equal(noCountProbe.scopes.length, 21);
+
       const fallbackPages: number[] = [];
       const nullTotalProbe = yield* adapter.probeAndListScopes({
         baseUrl,

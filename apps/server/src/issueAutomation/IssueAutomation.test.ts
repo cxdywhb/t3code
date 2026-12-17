@@ -841,7 +841,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
             return Effect.succeed({
               status: "pending" as const,
               blocker: "git_busy" as const,
-              confirmationHead: "base",
+              confirmationHead: approvedHead ?? "base",
               message: "index locked",
             });
           if (confirmed) confirmedHeads.push(approvedHead);
@@ -1724,7 +1724,30 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         stage: "needs_human",
         workspaceSync: { confirmationHead: movedHead, status: "pending" },
       });
+      yield* repository.upsertTask({
+        ...replayTask,
+        workspaceSync: {
+          ...replaySync,
+          status: "pending",
+          confirmationHead: movedHead,
+          requiresConfirmation: true,
+          previewTree: "merged-tree",
+        },
+      });
+      gitBusy = true;
       yield* replay(movedHead, "resolved");
+      expect((yield* repository.getTask(replayId))?.workspaceSync).toMatchObject({
+        previewTree: "merged-tree",
+        waitingOn: { head: movedHead, tree: "merged-tree", approved: true },
+      });
+      for (let n = 0; n < 4; n++) yield* TestClock.adjust("30 seconds");
+      expect((yield* repository.getTask(replayId))?.workspaceSync).toMatchObject({
+        blocker: "git_error",
+        previewTree: "merged-tree",
+        retryApproval: { head: movedHead, repair: "resolved", branch: "main" },
+      });
+      gitBusy = false;
+      yield* replay(movedHead, "resolved", "retry");
       expect((yield* repository.getTask(replayId))?.stage).toBe("completed");
       movedHead = undefined;
       const confirmations = confirmedHeads.length;
@@ -1734,10 +1757,11 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           ...replaySync,
           status: "pending",
           blocker: "git_error",
-          confirmationHead: "A",
+          confirmationHead: "main-head",
         },
       });
-      yield* replay("A", "resolved", "retry");
+      yield* replay("main-head", "resolved", "retry");
+      expect((yield* Effect.result(replay("main-head", "resolved", "retry")))._tag).toBe("Failure");
       expect(confirmedHeads).toHaveLength(confirmations);
       expect((yield* repository.getTask(replayId))?.workspaceSync).toMatchObject({
         status: "pending",
@@ -1753,7 +1777,6 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         },
       });
       const beforeReplay = confirmedHeads.length;
-      expect((yield* Effect.result(replay("C", "resolved", "retry")))._tag).toBe("Failure");
       expect((yield* Effect.result(replay("A", "resolved")))._tag).toBe("Failure");
       expect(confirmedHeads).toHaveLength(beforeReplay);
       yield* repository.upsertTask({
@@ -2169,6 +2192,14 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       });
       expect(duplicate.tasks).toHaveLength(0);
       yield* TestClock.adjust("1 second");
+      const cancelledId = IssueAutomationTaskId.make("cancel-pending-comment");
+      yield* repository.upsertTask({
+        ...unconfirmed,
+        id: cancelledId,
+        issueKey: "cancel-pending-comment",
+      });
+      yield* service.cancelTask({ taskId: cancelledId });
+      expect((yield* repository.getTask(cancelledId))?.stage).toBe("cancelled");
       const sent = writeBacks[0]!;
       if (sent.kind !== "comment") throw new Error("Expected an automatic comment");
       const beforeRetry = detail;

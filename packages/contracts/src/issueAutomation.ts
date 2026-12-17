@@ -236,6 +236,13 @@ export const IssueAutomationWorkspaceSync = Schema.Struct({
   requiresConfirmation: Schema.optionalKey(Schema.Boolean),
   confirmationHead: Schema.optionalKey(TrimmedNonEmptyString),
   previewTree: Schema.optionalKey(TrimmedNonEmptyString),
+  retryApproval: Schema.optionalKey(
+    Schema.Struct({
+      head: TrimmedNonEmptyString,
+      repair: TrimmedNonEmptyString,
+      branch: TrimmedNonEmptyString,
+    }),
+  ),
   committedHead: Schema.optionalKey(TrimmedNonEmptyString),
   blocker: Schema.optionalKey(
     Schema.Literals([

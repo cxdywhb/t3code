@@ -352,12 +352,13 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
           throw McpConnectionError.create("该 MCP 服务缺少禅道产品、搜索或详情工具。");
         }
         const scopes = new Map<string, { id: string; name: string }>();
-        let totalPages = 1;
-        for (let page = 1; page <= totalPages; page += 1) {
+        let totalPages: number | undefined;
+        for (let page = 1; page <= (totalPages ?? 100); page += 1) {
           const products = await callTool(client, "list_products", { page, pageSize: maxPageSize });
           if (!isRecord(products.products)) {
             throw McpConnectionError.create("该 MCP 服务未返回兼容的禅道产品列表。");
           }
+          const before = scopes.size;
           const pageEntries = entries(products.products);
           for (const scope of pageEntries) scopes.set(scope.id, scope);
           if (page === 1) {
@@ -372,6 +373,11 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
             if (reported !== undefined && reported > 0) totalPages = reported;
           }
           if (pageEntries.length === 0) break;
+          if (totalPages === undefined) {
+            if (pageEntries.length < maxPageSize || before === scopes.size) break;
+            if (page === 100)
+              throw McpConnectionError.create("禅道 MCP 产品列表超过可验证的分页范围。");
+          }
         }
         return {
           scopes: sortZenTaoScopesDesc([...scopes.values()]),
