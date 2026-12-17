@@ -1,5 +1,6 @@
 import {
   CommandId,
+  FEISHU_BASE_TASK_ID_PREFIX,
   MessageId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ProjectId,
@@ -47,6 +48,7 @@ import * as Duration from "effect/Duration";
 import * as Metric from "effect/Metric";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type { FeishuBaseConnection } from "../feishuBase/FeishuBaseConnection.ts";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -137,6 +139,7 @@ const LEGACY_DELIVERY_OUTCOMES: ReadonlySet<string> = new Set([
 ]);
 
 interface WebhookOrigin {
+  readonly feishuHookBaseUrl?: string | null;
   readonly relayHookBaseUrl: string | null;
 }
 
@@ -160,6 +163,13 @@ export class ScheduledTaskWebhookOrigin extends Context.Reference<Effect.Effect<
     defaultValue: () => Effect.succeed({ relayHookBaseUrl: null }),
   },
 ) {}
+
+// 调度器只需检查当前读取身份，无需访问应用凭据或表单接口。
+export class FeishuTaskAccess extends Context.Reference<
+  FeishuBaseConnection["Service"]["prepareTask"]
+>("t3/scheduledTasks/FeishuTaskAccess", {
+  defaultValue: () => Effect.succeed({ error: "飞书连接服务不可用，任务已停止。请检查运行环境。" }),
+}) {}
 
 class WebhookDeliverySkipped extends Schema.TaggedError<WebhookDeliverySkipped>()(
   "WebhookDeliverySkipped",
@@ -451,7 +461,9 @@ function webhookEndpoint(
   origin: WebhookOrigin | null,
 ): ScheduledTask["webhook"] {
   if (row.webhook_token === null) return undefined;
-  const base = origin?.relayHookBaseUrl ?? null;
+  const base = row.task_id.startsWith(FEISHU_BASE_TASK_ID_PREFIX)
+    ? (origin?.feishuHookBaseUrl ?? null)
+    : (origin?.relayHookBaseUrl ?? null);
   return {
     path: webhookPath(row.task_id, row.webhook_token),
     url: base === null ? null : `${base}/${encodeURIComponent(row.task_id)}/${row.webhook_token}`,
@@ -559,6 +571,7 @@ export const layer = Layer.effect(
     const secretRequests = yield* SecretRequests.SecretRequests;
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
+    const prepareFeishuTask = yield* FeishuTaskAccess;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
@@ -1524,7 +1537,19 @@ export const layer = Layer.effect(
             : `${active.id}:webhook:${webhook.deliveryId}`;
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
-        const prompt = webhook?.prompt ?? active.prompt;
+        // 新线程与绑定线程在派发前统一检查，失败沿用任务运行记录，不启动智能体。
+        const access = active.id.startsWith(FEISHU_BASE_TASK_ID_PREFIX)
+          ? yield* prepareFeishuTask
+          : null;
+        const original = webhook?.prompt ?? active.prompt;
+        const prompt =
+          access && "instruction" in access ? access.instruction + "\n\n" + original : original;
+        const blocked =
+          access && "error" in access
+            ? access.error
+            : access && prompt.trim().length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+              ? PROMPT_TOO_LONG
+              : null;
         const threadMode = scheduledTaskThreadMode(active);
 
         const boundThreadId = active.threadId === null ? null : ThreadId.make(active.threadId);
@@ -1569,8 +1594,9 @@ export const layer = Layer.effect(
             );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-        const result =
-          boundThreadId === null
+        const result = blocked
+          ? Exit.fail(taskError(blocked, { taskId: active.id }))
+          : boundThreadId === null
             ? yield* Effect.exit(
                 resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
                   Effect.flatMap((workspaceStrategy) =>
@@ -2087,6 +2113,14 @@ export const layer = Layer.effect(
       // Keep the existing next_run_at when the schedule itself is untouched:
       // editing a title or prompt must not postpone (or resurrect) a due
       // run — only schedule/enabled changes restart the clock.
+      // 旧客户端编辑 Webhook 时可能不回传飞书表单元数据。
+      const feishuForm =
+        input.schedule.type === "webhook"
+          ? (input.feishuForm ??
+            (existingTask?.schedule.type === "webhook"
+              ? existingTask.schedule.feishuForm
+              : undefined))
+          : undefined;
       const schedule: ScheduledTask["schedule"] =
         input.schedule.type === "webhook"
           ? {
@@ -2100,6 +2134,7 @@ export const layer = Layer.effect(
                       prefix: input.schedule.signature.prefix,
                     },
               maxDeliveryAgeMinutes: input.schedule.maxDeliveryAgeMinutes ?? null,
+              ...(feishuForm === undefined ? {} : { feishuForm }),
               ...(input.schedule.dedupe === undefined
                 ? existingTask?.schedule.type === "webhook" &&
                   existingTask.schedule.dedupe !== undefined
@@ -2667,10 +2702,17 @@ export const layer = Layer.effect(
         ]);
       const dispatched = yield* Ref.make(false);
       return yield* runTask(task, "webhook", { deliveryId, prompt, dispatched }).pipe(
-        Effect.flatMap(({ dispatchFailed }) =>
+        Effect.flatMap(({ dispatchFailed, task: recorded }) =>
           dispatchFailed
             ? runOutcome("failed").pipe(
-                Effect.andThen(markDeliveryFailed(deliveryId, "The run failed to start.")),
+                Effect.andThen(
+                  markDeliveryFailed(
+                    deliveryId,
+                    task.id.startsWith(FEISHU_BASE_TASK_ID_PREFIX)
+                      ? (recorded.lastRunError ?? "The run failed to start.")
+                      : "The run failed to start.",
+                  ),
+                ),
                 Effect.andThen(releaseFailedDelivery(deliveryId)),
               )
             : runOutcome("started"),

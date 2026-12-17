@@ -23,13 +23,13 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { createContext, type ReactNode, useContext, useRef, useState } from "react";
 import type {
   EnvironmentId,
+  FeishuBaseForm,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
   ScheduledTask,
-  ScheduledTaskId,
   ScheduledTaskThreadMode,
   ScheduledTaskSendMode,
   ScheduledTaskUpsertInput,
@@ -41,6 +41,7 @@ import {
   emptyWebhookFilterDraft,
   parseWebhookFilterDrafts,
   removeWebhookFilterDraft,
+  webhookFilterDrafts,
   WEBHOOK_FILTER_OPS,
   type WebhookFilterDraft,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
@@ -54,15 +55,19 @@ import {
   SCHEDULED_TASK_SEND_MODES,
 } from "@t3tools/client-runtime/scheduled-task-send-mode";
 import {
+  FEISHU_BASE_TASK_ID_PREFIX,
+  feishuBaseFormLink,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
+  ScheduledTaskId,
   ProviderInstanceId,
   reportedScheduledRunStatus,
   resolveEnvironmentMachineKind,
   scheduledTaskThreadMode,
   trimAsciiWhitespace,
 } from "@t3tools/contracts";
+import { randomUUID } from "~/lib/utils";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -128,6 +133,14 @@ import {
   type ScheduleMode,
   type WorkspaceMode,
 } from "./scheduledTasksSettings.logic";
+import {
+  FEISHU_BASE_RECORD_FILTERS,
+  FEISHU_BASE_RECORD_KEY,
+  feishuBaseUrl,
+  feishuFormFilterPath,
+  feishuFormRequestFields,
+} from "./feishuBaseAnalysisPreset";
+import { FeishuFormQuestions } from "../feishuBase/FeishuFormQuestions";
 import { Label } from "../ui/label";
 import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuSeparator } from "../ui/menu";
 import { ToggleGroup, Toggle } from "../ui/toggle-group";
@@ -267,9 +280,13 @@ const TASK_TEMPLATES = [
 }[];
 
 function WebhookFiltersField({
+  feishuBase,
+  feishuForm,
   filters,
   onChange,
 }: {
+  feishuBase: boolean;
+  feishuForm?: FeishuBaseForm | undefined;
   filters: ReadonlyArray<WebhookFilterDraft>;
   onChange: (filters: ReadonlyArray<WebhookFilterDraft>) => void;
 }) {
@@ -277,6 +294,15 @@ function WebhookFiltersField({
   const messages = useMessages();
   const update = (index: number, patch: Partial<WebhookFilterDraft>) =>
     onChange(filters.map((filter, at) => (at === index ? { ...filter, ...patch } : filter)));
+  const formFieldNames = new Map(
+    feishuForm?.questions.map(({ id, title }) => [feishuFormFilterPath(id), title] as const),
+  );
+  const possibleQuestions = feishuForm?.questions.filter(
+    (question) =>
+      !filters.some((filter) => filter.path.trim() === feishuFormFilterPath(question.id)),
+  );
+  // Webhook 动作值作为匹配示例按原样保留。
+  const actionExamples = { multiple: "opened, reopened", single: "opened" };
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
@@ -285,10 +311,17 @@ function WebhookFiltersField({
             <T>Filters</T>
           </Label>
           <p className="text-sm text-muted-foreground">
-            <T>
-              Run only when every filter matches. Other requests are logged as filtered. Separate
-              “is one of” values with commas; a value can't contain a comma.
-            </T>
+            {feishuBase ? (
+              <T>
+                Enter <code>body.record_id</code> as the path, select “starts with”, and enter{" "}
+                <code>rec</code>. Requests without a matching record ID are skipped.
+              </T>
+            ) : (
+              <T>
+                Run only when every filter matches. Other requests are logged as filtered. Separate
+                “is one of” values with commas; a value can't contain a comma.
+              </T>
+            )}
           </p>
         </div>
         <Button
@@ -302,16 +335,48 @@ function WebhookFiltersField({
           <T>Add filter</T>
         </Button>
       </div>
+      {possibleQuestions && possibleQuestions.length > 0 ? (
+        <Select
+          value={null}
+          disabled={filters.length >= MAX_WEBHOOK_FILTERS}
+          onValueChange={(id) => {
+            if (id !== null && possibleQuestions.some((question) => question.id === id)) {
+              onChange([
+                ...filters,
+                { ...emptyWebhookFilterDraft(), path: feishuFormFilterPath(id) },
+              ]);
+            }
+          }}
+        >
+          <SelectTrigger aria-label={gt`Add form field filter`}>
+            <SelectValue>
+              <T>Add form field filter</T>
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup>
+            {possibleQuestions.map((question) => (
+              <SelectItem key={question.id} value={question.id}>
+                {question.title}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      ) : null}
       {filters.map((filter, index) => (
         // Always stacked: the dialog stays narrow on wide windows, so a single line
         // would cut off typical paths and values. The grid wrappers size each control
         // without restyling it; a grid item stretches to its minmax(0, 1fr) track.
         <div key={filter.id} className="space-y-2 pt-1">
+          {formFieldNames.has(filter.path.trim()) ? (
+            <p className="text-xs text-muted-foreground">
+              {formFieldNames.get(filter.path.trim())}
+            </p>
+          ) : null}
           <div className="flex items-center gap-2">
             <div className="grid min-w-0 flex-1 grid-cols-1">
               <Input
                 aria-label={gt`Filter ${{ number: index + 1 }} path`}
-                placeholder="body.action"
+                placeholder={feishuBase ? "body.record_id" : "body.action"}
                 value={filter.path}
                 onChange={(event) => update(index, { path: event.target.value })}
               />
@@ -352,8 +417,13 @@ function WebhookFiltersField({
               <div className="grid min-w-0 flex-1 grid-cols-1">
                 <Input
                   aria-label={gt`Filter ${{ number: index + 1 }} value`}
-                  // oxlint-disable-next-line t3code/no-untranslated-copy -- webhook action values, matched literally
-                  placeholder={filter.op === "in" ? "opened, reopened" : "opened"}
+                  placeholder={
+                    formFieldNames.has(filter.path.trim())
+                      ? gt`Value to match`
+                      : filter.op === "in"
+                        ? actionExamples.multiple
+                        : actionExamples.single
+                  }
                   value={filter.value}
                   onChange={(event) => update(index, { value: event.target.value })}
                 />
@@ -419,9 +489,25 @@ function statusVariant(status: ScheduledTask["lastRunStatus"]) {
   return "outline";
 }
 
+// 早期预设任务仍可在这里管理；自动公网入口只识别新建任务的专用 ID。
+function isFeishuTask(task: ScheduledTask) {
+  return (
+    task.schedule.type === "webhook" &&
+    (task.id.startsWith(FEISHU_BASE_TASK_ID_PREFIX) ||
+      task.prompt.startsWith("Feishu Base table: "))
+  );
+}
+
+// 环境自检只限制飞书工作台的启用操作，不影响普通计划任务或已启用任务的停用。
+export const FeishuTaskSetup = createContext<{ ready: boolean; skills: readonly string[] }>({
+  ready: true,
+  skills: [],
+});
+
 export function ScheduledTasksSettings(target: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly taskId?: ScheduledTaskId | undefined;
+  readonly feishuOnly?: boolean;
 }) {
   const setting = useSearchableSetting();
   const gt = useGT();
@@ -532,6 +618,7 @@ export function ScheduledTasksSettings(target: {
           <div className="space-y-8">
             <ScheduledTaskEnvironmentList
               environmentId={linkedEnvironmentId}
+              feishuOnly={target.feishuOnly === true}
               taskId={target.taskId}
               onEdit={openForEdit}
               onUseTemplate={openCreationTemplate}
@@ -544,6 +631,7 @@ export function ScheduledTasksSettings(target: {
                 key={entry.environmentId}
                 environment={entry}
                 taskId={linkedEnvironmentId === entry.environmentId ? target.taskId : undefined}
+                feishuOnly={target.feishuOnly === true}
                 onEdit={openForEdit}
                 onUseTemplate={openCreationTemplate}
               />
@@ -556,6 +644,8 @@ export function ScheduledTasksSettings(target: {
           key={`${editor.environmentId}:${editor.task?.id ?? "new"}`}
           initialEnvironmentId={editor.environmentId}
           task={editor.task}
+          feishuBase={target.feishuOnly === true}
+          onFeishuCreated={openForEdit}
           template={editor.template}
           onClose={closeEditor}
         />
@@ -576,11 +666,13 @@ const scheduledTasksListAtom = environmentAtomList("web-scheduled-tasks-list", (
 function ScheduledTaskEnvironmentList({
   environmentId,
   taskId,
+  feishuOnly,
   onEdit,
   onUseTemplate,
 }: {
   readonly environmentId: EnvironmentId | undefined;
   readonly taskId: ScheduledTaskId | undefined;
+  readonly feishuOnly: boolean;
   readonly onEdit: (environmentId: EnvironmentId, task: ScheduledTask) => void;
   readonly onUseTemplate: ((template: Partial<DraftState>) => void) | undefined;
 }) {
@@ -602,8 +694,10 @@ function ScheduledTaskEnvironmentList({
       connected: index >= 0,
       timeZone: data?.timeZone,
       hasAnyTask: (data?.tasks.length ?? 0) > 0,
-      tasks: data?.tasks.filter((task) =>
-        matchesScheduledTaskScope(scope, environment.environmentId, task.projectId),
+      tasks: data?.tasks.filter(
+        (task) =>
+          matchesScheduledTaskScope(scope, environment.environmentId, task.projectId) &&
+          (!feishuOnly || isFeishuTask(task)),
       ),
       error: query?._tag === "Failure" ? formatEnvironmentQueryError(query.cause, messages) : null,
     };
@@ -740,11 +834,13 @@ function ScheduledTaskEnvironmentSubtitle({
 function ScheduledTaskEnvironmentSection({
   environment,
   taskId,
+  feishuOnly,
   onEdit,
   onUseTemplate,
 }: {
   readonly environment: EnvironmentPresentation;
   readonly taskId?: ScheduledTaskId | undefined;
+  readonly feishuOnly: boolean;
   readonly onEdit: (environmentId: EnvironmentId, task: ScheduledTask) => void;
   readonly onUseTemplate: ((template: Partial<DraftState>) => void) | undefined;
 }) {
@@ -761,8 +857,10 @@ function ScheduledTaskEnvironmentSection({
       : null,
     useMessages(),
   );
-  const tasks = tasksQuery.data?.tasks.filter((task) =>
-    matchesScheduledTaskScope(scope, environment.environmentId, task.projectId),
+  const tasks = tasksQuery.data?.tasks.filter(
+    (task) =>
+      matchesScheduledTaskScope(scope, environment.environmentId, task.projectId) &&
+      (!feishuOnly || isFeishuTask(task)),
   );
   const hasAnyTask = (tasksQuery.data?.tasks.length ?? 0) > 0;
   const linkedTask = tasks?.find((task) => task.id === taskId);
@@ -934,6 +1032,7 @@ function ScheduledTaskRow({
   readonly timeZone: string | undefined;
   readonly onEdit: () => void;
 }) {
+  const setup = useContext(FeishuTaskSetup);
   const messages = useMessages();
   const locale = useLocale();
   const gt = useGT();
@@ -1028,7 +1127,7 @@ function ScheduledTaskRow({
         <div className="flex items-center gap-2">
           <Switch
             checked={task.enabled}
-            disabled={busy || !canOperate}
+            disabled={busy || !canOperate || (!task.enabled && !setup.ready)}
             aria-label={gt`Enable ${{ title: task.title }}`}
             onCheckedChange={() => void act("toggle")}
           />
@@ -1309,9 +1408,11 @@ function DeliveryBlock({ title, children }: { title: string; children: ReactNode
 function WebhookEndpointField({
   environmentId,
   task,
+  publicOnly = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly task: ScheduledTask | null;
+  readonly publicOnly?: boolean;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -1335,6 +1436,13 @@ function WebhookEndpointField({
     return (
       <p className="text-sm text-muted-foreground">
         <T>The URL appears after you save.</T>
+      </p>
+    );
+  }
+  if (publicOnly && endpoint.url === null) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        <T>The public URL appears here when the public connection is ready.</T>
       </p>
     );
   }
@@ -1396,6 +1504,137 @@ function WebhookEndpointField({
   );
 }
 
+// 复用任务 URL 的展示和复制逻辑，配置指引只提供飞书可访问的地址。
+function FeishuWebhookSetup({
+  environmentId,
+  task,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly task: ScheduledTask;
+}) {
+  const gt = useGT();
+  const { copyToClipboard, isCopied } = useCopyToClipboard();
+  const schedule = task.schedule.type === "webhook" ? task.schedule : null;
+  const fields = feishuFormRequestFields(schedule?.feishuForm, schedule?.filters ?? []);
+  const body = JSON.stringify({
+    record_id: "",
+    ...(fields.length === 0
+      ? {}
+      : { fields: Object.fromEntries(fields.map(({ id }) => [id, ""])) }),
+  });
+  const signature = schedule?.signature;
+  return (
+    <section
+      aria-labelledby="feishu-webhook-setup"
+      className="space-y-3 rounded-lg border border-border p-3 text-sm"
+    >
+      <h3 id="feishu-webhook-setup" className="font-medium">
+        <T>Feishu workflow setup</T>
+      </h3>
+      <p className="text-xs text-muted-foreground">
+        <T>
+          In Feishu, choose When a record is added and add a Send HTTP Request action. Fill in the
+          action using the settings below.
+        </T>
+      </p>
+      <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1.5">
+        <dt className="text-muted-foreground">
+          <T>Request method</T>
+        </dt>
+        <dd>
+          <code>POST</code>
+        </dd>
+        <dt className="col-span-2 text-muted-foreground">
+          <T>Request URL</T>
+        </dt>
+        <dd className="col-span-2">
+          <WebhookEndpointField environmentId={environmentId} task={task} publicOnly />
+        </dd>
+        <dt className="text-muted-foreground">
+          <T>Request parameters</T>
+        </dt>
+        <dd>
+          <T>Leave empty</T>
+        </dd>
+        <dt className="text-muted-foreground">
+          <T>Request headers</T>
+        </dt>
+        <dd>
+          <code>Content-Type: application/json</code>
+        </dd>
+      </dl>
+      {signature ? (
+        <p className="text-xs text-muted-foreground">
+          <T>
+            This task also requires an HMAC-SHA256 signature of the raw body in the{" "}
+            <code>
+              <Var>{signature.header}</Var>
+            </code>{" "}
+            header.
+          </T>
+        </p>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          <T>The webhook URL contains the access token.</T>
+        </p>
+      )}
+      <div className="space-y-1.5">
+        <Label htmlFor="feishu-webhook-body">
+          <T>Request body</T> <code>(Raw JSON)</code>
+        </Label>
+        <div className="flex items-center gap-2">
+          <Input
+            id="feishu-webhook-body"
+            readOnly
+            value={body}
+            onFocus={(event) => event.currentTarget.select()}
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            type="button"
+            onClick={() => copyToClipboard(body, undefined)}
+          >
+            <CopyIcon />
+            {isCopied ? gt`Copied` : gt`Copy JSON`}
+          </Button>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          <T>
+            After pasting, put the cursor between the empty quotation marks. Use the + button to
+            insert Record ID from the trigger.
+          </T>
+        </p>
+        {fields.length > 0 ? (
+          <div className="space-y-1 text-xs text-muted-foreground">
+            <p>
+              <T>Insert each form field from the same trigger into its empty value.</T>
+            </p>
+            <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1">
+              {fields.map(({ id, title }) => (
+                <div key={id} className="contents">
+                  <dt>
+                    <code>{id}</code>
+                  </dt>
+                  <dd className="min-w-0 break-words">{title}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        ) : null}
+      </div>
+      <dl className="flex flex-wrap gap-x-3">
+        <dt className="text-muted-foreground">
+          <T>Response body</T>
+        </dt>
+        <dd>
+          <code>None</code>
+        </dd>
+      </dl>
+    </section>
+  );
+}
+
 function WebhookDeliveryMode({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const cloudLink = usePrimaryCloudLinkState();
@@ -1415,11 +1654,15 @@ function WebhookDeliveryMode({ environmentId }: { readonly environmentId: Enviro
 function ScheduledTaskEditorDialog({
   initialEnvironmentId,
   task,
+  feishuBase,
+  onFeishuCreated,
   template,
   onClose,
 }: {
   readonly initialEnvironmentId: EnvironmentId;
   readonly task: ScheduledTask | null;
+  readonly feishuBase: boolean;
+  readonly onFeishuCreated: (environmentId: EnvironmentId, task: ScheduledTask) => void;
   readonly template?: Partial<DraftState> | undefined;
   readonly onClose: () => void;
 }) {
@@ -1438,6 +1681,8 @@ function ScheduledTaskEditorDialog({
         <ScheduledTaskEditorForm
           initialEnvironmentId={initialEnvironmentId}
           task={task}
+          feishuBase={feishuBase}
+          onFeishuCreated={onFeishuCreated}
           template={template}
           saving={saving}
           onSavingChange={setSaving}
@@ -1637,6 +1882,8 @@ function ScheduledTaskDestination({
 function ScheduledTaskEditorForm({
   initialEnvironmentId,
   task,
+  feishuBase,
+  onFeishuCreated,
   template,
   saving,
   onSavingChange: setSaving,
@@ -1644,6 +1891,8 @@ function ScheduledTaskEditorForm({
 }: {
   readonly initialEnvironmentId: EnvironmentId;
   readonly task: ScheduledTask | null;
+  readonly feishuBase: boolean;
+  readonly onFeishuCreated: (environmentId: EnvironmentId, task: ScheduledTask) => void;
   readonly template?: Partial<DraftState> | undefined;
   readonly saving: boolean;
   readonly onSavingChange: (saving: boolean) => void;
@@ -1689,6 +1938,23 @@ function ScheduledTaskEditorForm({
     "webhookTasks",
     messages,
   );
+  const [baseTableLink, setBaseTableLink] = useState("");
+  const [loadedForm, setLoadedForm] = useState<{ url: string; form: FeishuBaseForm } | null>(null);
+  const [readingForm, setReadingForm] = useState(false);
+  const feishuTitle = gt`Feishu Base webhooks`;
+  const setup = useContext(FeishuTaskSetup);
+  const creatingFeishuTask = feishuBase && task === null;
+  const feishuTitleEdited = useRef(false);
+  const formLink = creatingFeishuTask ? feishuBaseFormLink(baseTableLink) : null;
+  const newFeishuForm = loadedForm?.url === formLink?.url ? loadedForm?.form : undefined;
+  const readFeishuForm = useAtomCommand(serverEnvironment.readFeishuBaseForm, {
+    reportFailure: false,
+  });
+  const [newFeishuTaskId] = useState(() =>
+    creatingFeishuTask
+      ? ScheduledTaskId.make(`${FEISHU_BASE_TASK_ID_PREFIX}${randomUUID()}`)
+      : undefined,
+  );
   const [draft, setDraft] = useState<DraftState>(() =>
     task
       ? taskToDraft(task)
@@ -1696,6 +1962,20 @@ function ScheduledTaskEditorForm({
           ...EMPTY_DRAFT,
           ...template,
           projectId: defaultScheduledTaskProjectId(scopedProjects, scope),
+          ...(creatingFeishuTask
+            ? {
+                title: feishuTitle,
+                enabled: setup.ready,
+                prompt: setup.skills
+                  .map((name) => `使用 Skill ${JSON.stringify(name)}。`)
+                  .join("\n"),
+                scheduleMode: "webhook" as const,
+                runtimeMode: "auto" as const,
+                maxDeliveryAgeMinutes: "3",
+                replayKey: FEISHU_BASE_RECORD_KEY,
+                filters: webhookFilterDrafts(FEISHU_BASE_RECORD_FILTERS),
+              }
+            : {}),
         },
   );
   // Pinned first. The chosen project stays listed after it is archived.
@@ -1716,6 +1996,13 @@ function ScheduledTaskEditorForm({
   const liveTask = tasksQuery.data
     ? (tasksQuery.data.tasks.find((entry) => entry.id === draft.editingId) ?? null)
     : task;
+  // 创建成功的返回值已经包含地址，无需等待订阅刷新。
+  const feishuSetupTask = feishuBase ? (liveTask ?? task) : null;
+  const feishuForm =
+    newFeishuForm ??
+    (feishuSetupTask?.schedule.type === "webhook"
+      ? feishuSetupTask.schedule.feishuForm
+      : undefined);
   const selectedProjectId = draft.projectId || projects[0]?.id || "";
   const selectedProject = projects.find((project) => project.id === selectedProjectId);
   const automaticBaseRef =
@@ -1779,11 +2066,48 @@ function ScheduledTaskEditorForm({
     );
   };
 
+  // 链接改变时移除基于旧题目的筛选，避免在新表单上沿用旧字段 ID。
+  const changeFeishuLink = (value: string) => {
+    setBaseTableLink(value);
+    if (loadedForm && feishuBaseFormLink(value)?.url !== loadedForm.url) {
+      const oldPaths = new Set(loadedForm.form.questions.map(({ id }) => feishuFormFilterPath(id)));
+      const titleEdited = feishuTitleEdited.current;
+      setLoadedForm(null);
+      setDraft((current) => ({
+        ...current,
+        title: titleEdited ? current.title : feishuTitle,
+        filters: current.filters.filter((filter) => !oldPaths.has(filter.path.trim())),
+      }));
+    }
+  };
+
+  // 读取仅返回表单定义，计划任务仍由用户正常保存。
+  const loadFeishuForm = async () => {
+    if (!formLink || readingForm) return;
+    setReadingForm(true);
+    const result = await readFeishuForm({ environmentId, input: { url: formLink.url } });
+    setReadingForm(false);
+    if (result._tag === "Success" && result.value.status === "ready") {
+      const form = result.value.form;
+      setLoadedForm({ url: formLink.url, form });
+      const name = form.name;
+      if (name && !feishuTitleEdited.current) {
+        setDraft((current) => ({ ...current, title: name }));
+      }
+    } else if (result._tag !== "Failure" || !isAtomCommandInterrupted(result)) {
+      reportFailure(
+        gt`Could not read Feishu form`,
+        gt`Check the form share link and Feishu permissions, then try again.`,
+      );
+    }
+  };
+
   const submit = async () => {
     if (
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
       submissionPending.current ||
       saving ||
+      readingForm ||
       editingTaskMissing ||
       !connected ||
       tasksQuery.data === null ||
@@ -1800,9 +2124,40 @@ function ScheduledTaskEditorForm({
       reportFailure(gt`Scheduled task is incomplete`, gt`Add a title, prompt, project, and model.`);
       return;
     }
+    if (formLink && !newFeishuForm) {
+      reportFailure(
+        gt`Read the Feishu form first`,
+        gt`Use Read form to load the questions before saving.`,
+      );
+      return;
+    }
+    const baseUrl = creatingFeishuTask
+      ? (newFeishuForm?.baseUrl ?? feishuBaseUrl(baseTableLink))
+      : null;
+    if (creatingFeishuTask && baseTableLink.trim() && baseUrl === null) {
+      reportFailure(
+        gt`Invalid Feishu Base link`,
+        gt`Paste a Feishu form share link or a link to the Base.`,
+      );
+      return;
+    }
     const parsedFilters = parseWebhookFilterDrafts(draft.filters, messages);
     if (draft.scheduleMode === "webhook" && "error" in parsedFilters) {
       reportFailure(gt`Invalid filter`, parsedFilters.error);
+      return;
+    }
+    const configuredFormPaths = new Set(
+      feishuFormRequestFields(feishuForm, draft.filters).map(({ id }) => feishuFormFilterPath(id)),
+    );
+    if (
+      draft.filters.some(
+        (filter) =>
+          configuredFormPaths.has(filter.path.trim()) &&
+          filter.op !== "exists" &&
+          !filter.value.trim(),
+      )
+    ) {
+      reportFailure(gt`Invalid filter`, gt`Enter a comparison value for each form field filter.`);
       return;
     }
     const schedule = scheduleFromDraft(draft, messages);
@@ -1849,12 +2204,24 @@ function ScheduledTaskEditorForm({
               baseRef: worktreeBaseRef,
               startFromOrigin: draft.startFromOrigin,
             };
+    const formPrompt =
+      formLink && newFeishuForm
+        ? `飞书提交表单：${formLink.url}\n${newFeishuForm.tableId ? `子表 ID：${newFeishuForm.tableId}\n` : ""}`
+        : "";
     const input: ScheduledTaskUpsertInput = {
-      ...(draft.editingId ? { id: draft.editingId as ScheduledTaskId, requireExisting: true } : {}),
+      ...(draft.editingId
+        ? { id: draft.editingId as ScheduledTaskId, requireExisting: true }
+        : newFeishuTaskId
+          ? { id: newFeishuTaskId }
+          : {}),
       title: draft.title.trim(),
-      prompt: draft.prompt.trim(),
-      enabled: draft.enabled,
+      // 只在创建时附带推送上下文。编辑时保持用户保存的提示词原样。
+      prompt: creatingFeishuTask
+        ? `${baseUrl ? `飞书多维表格：${baseUrl}\n` : ""}${formPrompt}记录 ID：${FEISHU_BASE_RECORD_KEY}\n\n${draft.prompt.trim()}`
+        : draft.prompt.trim(),
+      enabled: draft.enabled && (setup.ready || task?.enabled === true),
       schedule,
+      ...(schedule.type === "webhook" && newFeishuForm ? { feishuForm: newFeishuForm } : {}),
       projectId: selectedProjectId as ProjectId,
       threadId: draft.threadId ? (draft.threadId as ThreadId) : null,
       ...(draft.threadId === "" && draft.savedThreadId !== "" ? { unbindThread: true } : {}),
@@ -1883,24 +2250,34 @@ function ScheduledTaskEditorForm({
       }
       return;
     }
-    onClose();
+    if (creatingFeishuTask) onFeishuCreated(environmentId, result.value.task);
+    else onClose();
   };
 
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{draft.editingId ? gt`Edit task` : gt`New task`}</DialogTitle>
+        <DialogTitle>
+          {draft.editingId ? gt`Edit task` : feishuBase ? feishuTitle : gt`New task`}
+        </DialogTitle>
         <DialogDescription>
-          <T>
-            Run a prompt automatically on an interval, at a fixed time, once at a set date, or when
-            a webhook is called.
-          </T>
+          {feishuBase ? (
+            <T>Enter a prompt to run when Feishu sends a record ID.</T>
+          ) : (
+            <T>
+              Run a prompt automatically on an interval, at a fixed time, once at a set date, or
+              when a webhook is called.
+            </T>
+          )}
         </DialogDescription>
       </DialogHeader>
 
       <DialogPanel>
         {/* Fieldsets default to min-width: min-content, which lets one wide control widen the form past the dialog. */}
         <fieldset disabled={saving} className="min-w-0 space-y-5">
+          {feishuSetupTask && webhookDenial === undefined ? (
+            <FeishuWebhookSetup environmentId={environmentId} task={feishuSetupTask} />
+          ) : null}
           {!connected ? (
             <p className="text-sm text-destructive">
               <T>Reconnect this environment before saving.</T>
@@ -1909,7 +2286,7 @@ function ScheduledTaskEditorForm({
           <Field label={gt`Runs on`} htmlFor="scheduled-task-environment">
             <Select
               value={environmentId}
-              disabled={task !== null || saving}
+              disabled={feishuBase || task !== null || saving}
               onValueChange={(id) => {
                 const next = connectedEnvironments.find((entry) => entry.environmentId === id);
                 if (!next) return;
@@ -1987,11 +2364,41 @@ function ScheduledTaskEditorForm({
               dir={textDirection(draft.title)}
               placeholder={gt`e.g. Check for Sentry issues`}
               value={draft.title}
-              onChange={(event) =>
-                setDraft((current) => ({ ...current, title: event.target.value }))
-              }
+              onChange={(event) => {
+                if (creatingFeishuTask) feishuTitleEdited.current = true;
+                setDraft((current) => ({ ...current, title: event.target.value }));
+              }}
             />
           </Field>
+
+          {creatingFeishuTask ? (
+            <Field label={gt`Feishu form or Base URL`} htmlFor="scheduled-task-feishu-base">
+              <div className="flex items-center gap-2">
+                <Input
+                  id="scheduled-task-feishu-base"
+                  type="url"
+                  value={baseTableLink}
+                  disabled={readingForm}
+                  aria-describedby="scheduled-task-feishu-base-hint"
+                  onChange={(event) => changeFeishuLink(event.target.value)}
+                />
+                {formLink ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={readingForm}
+                    onClick={() => void loadFeishuForm()}
+                  >
+                    {readingForm ? <T>Reading form…</T> : <T>Read form</T>}
+                  </Button>
+                ) : null}
+              </div>
+              <p id="scheduled-task-feishu-base-hint" className="text-xs text-muted-foreground">
+                <T>Optional. Add a Base link for context or read a form to configure filters.</T>
+              </p>
+            </Field>
+          ) : null}
+          {feishuForm ? <FeishuFormQuestions form={feishuForm} /> : null}
 
           <ScheduledTaskDestination
             environmentId={environmentId}
@@ -2220,6 +2627,7 @@ function ScheduledTaskEditorForm({
               <ToggleGroup
                 aria-label={gt`Schedule type`}
                 value={[draft.scheduleMode]}
+                disabled={feishuBase}
                 onValueChange={(values) => {
                   const mode = values[0] as ScheduleMode | undefined;
                   if (
@@ -2281,10 +2689,20 @@ function ScheduledTaskEditorForm({
             webhookDenial !== undefined &&
             draft.enabled ? null : draft.scheduleMode === "webhook" ? (
               <div className="space-y-4">
-                <WebhookEndpointField environmentId={environmentId} task={liveTask} />
-                <p className="text-xs text-muted-foreground">
-                  {gt`Each request runs the prompt. Use ${{ bodyPath: "{{body.path}}" }}, ${{ headerName: "{{headers.name}}" }}, ${{ queryName: "{{query.name}}" }}, ${{ body: "{{body}}" }} or ${{ request: "{{request}}" }} in the prompt; only what it names reaches the agent.`}
-                </p>
+                {feishuSetupTask === null ? (
+                  <WebhookEndpointField environmentId={environmentId} task={liveTask} />
+                ) : null}
+                {feishuBase ? (
+                  feishuSetupTask === null ? (
+                    <p className="text-xs text-muted-foreground">
+                      <T>Save the task to see the fields to copy into the Feishu workflow.</T>
+                    </p>
+                  ) : null
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    {gt`Each request runs the prompt. Use ${{ bodyPath: "{{body.path}}" }}, ${{ headerName: "{{headers.name}}" }}, ${{ queryName: "{{query.name}}" }}, ${{ body: "{{body}}" }} or ${{ request: "{{request}}" }} in the prompt; only what it names reaches the agent.`}
+                  </p>
+                )}
                 <Field
                   label={gt`Skip requests older than`}
                   hint={gt`minutes, optional`}
@@ -2307,6 +2725,8 @@ function ScheduledTaskEditorForm({
                   />
                 </Field>
                 <WebhookFiltersField
+                  feishuBase={feishuBase}
+                  feishuForm={feishuForm}
                   filters={draft.filters}
                   onChange={(filters) => setDraft((current) => ({ ...current, filters }))}
                 />
@@ -2317,7 +2737,7 @@ function ScheduledTaskEditorForm({
                 >
                   <Input
                     id="scheduled-task-replay-key"
-                    placeholder="{{headers.delivery-id}}"
+                    placeholder={feishuBase ? FEISHU_BASE_RECORD_KEY : "{{headers.delivery-id}}"}
                     value={draft.replayKey}
                     onChange={(event) =>
                       setDraft((current) => ({ ...current, replayKey: event.target.value }))
@@ -2325,7 +2745,17 @@ function ScheduledTaskEditorForm({
                   />
                 </Field>
                 <p className="text-xs text-muted-foreground">
-                  <T>Requests with the same key run only once within 7 days.</T>
+                  {feishuBase ? (
+                    <T>
+                      Use{" "}
+                      <code>
+                        <Var>{FEISHU_BASE_RECORD_KEY}</Var>
+                      </code>{" "}
+                      so retries for the same Feishu record start only one run within 7 days.
+                    </T>
+                  ) : (
+                    <T>Requests with the same key run only once within 7 days.</T>
+                  )}
                 </p>
                 <Field
                   label={gt`Coalesce key`}
@@ -2334,7 +2764,7 @@ function ScheduledTaskEditorForm({
                 >
                   <Input
                     id="scheduled-task-coalesce-key"
-                    placeholder="{{body.id}}"
+                    placeholder={feishuBase ? gt`Leave empty` : "{{body.id}}"}
                     value={draft.coalesceKey}
                     onChange={(event) =>
                       setDraft((current) => ({ ...current, coalesceKey: event.target.value }))
@@ -2363,10 +2793,17 @@ function ScheduledTaskEditorForm({
                   />
                 </Field>
                 <p className="text-xs text-muted-foreground">
-                  <T>
-                    Coalescing runs the latest payload once when the window from the first delivery
-                    closes. Empty keys run normally.
-                  </T>
+                  {feishuBase ? (
+                    <T>
+                      Leave the coalesce key empty for separate runs. With a key, only the latest
+                      request for that key runs when the window closes.
+                    </T>
+                  ) : (
+                    <T>
+                      Coalescing runs the latest payload once when the window from the first
+                      delivery closes. Empty keys run normally.
+                    </T>
+                  )}
                 </p>
                 <div className="flex items-center justify-between gap-4">
                   <div className="min-w-0 space-y-1">
@@ -2374,7 +2811,14 @@ function ScheduledTaskEditorForm({
                       <T>Require signature</T>
                     </Label>
                     <p className="text-sm text-muted-foreground">
-                      <T>Reject requests without a valid HMAC-SHA256 signature of the body.</T>
+                      {feishuBase ? (
+                        <T>
+                          Enable only when the sender provides an HMAC-SHA256 signature of the
+                          request body.
+                        </T>
+                      ) : (
+                        <T>Reject requests without a valid HMAC-SHA256 signature of the body.</T>
+                      )}
                     </p>
                   </div>
                   <Switch
@@ -2579,13 +3023,18 @@ function ScheduledTaskEditorForm({
                 <T>Enabled</T>
               </Label>
               <p id="scheduled-task-enabled-description" className="text-sm text-muted-foreground">
-                <T>Disabled tasks stay saved but do not run.</T>
+                {!setup.ready && !task?.enabled ? (
+                  <T>Enable Funnel to receive webhooks.</T>
+                ) : (
+                  <T>Disabled tasks stay saved but do not run.</T>
+                )}
               </p>
             </div>
             <Switch
               id="scheduled-task-enabled"
               aria-describedby="scheduled-task-enabled-description"
-              checked={draft.enabled}
+              disabled={!setup.ready && !task?.enabled}
+              checked={draft.enabled && (setup.ready || task?.enabled === true)}
               onCheckedChange={(enabled) => setDraft((current) => ({ ...current, enabled }))}
             />
           </div>

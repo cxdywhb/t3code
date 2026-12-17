@@ -21,6 +21,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ServerSettings from "../serverSettings.ts";
+import { readCodexPluginMcp } from "../mcp/codexPluginMcp.ts";
 import { makeCodexResourcesProbe } from "./CodexProvider.ts";
 
 const Strings = Schema.Record(Schema.String, Schema.String);
@@ -45,15 +46,6 @@ const decodeConfig = Schema.decodeUnknownSync(McpConfig);
 const CodexConfig = Schema.Struct({
   mcp_servers: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
 });
-const PluginManifest = Schema.Struct({
-  mcpServers: Schema.optional(
-    Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.Unknown)]),
-  ),
-});
-const McpFile = Schema.Struct({ mcpServers: Schema.Record(Schema.String, Schema.Unknown) });
-const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
-const decodePlugin = Schema.decodeUnknownEffect(PluginManifest);
-const decodeMcpFile = Schema.decodeUnknownEffect(McpFile);
 const decodeCodexConfig = Schema.decodeUnknownEffect(CodexConfig);
 const decodeCodexSettings = Schema.decodeEffect(CodexSettings);
 const decodeOpenCodeSettings = Schema.decodeEffect(OpenCodeSettings);
@@ -77,7 +69,6 @@ export const readPortableResources = Effect.fn("SharedAgentResources.readPortabl
     readonly pluginRoots: ReadonlyArray<string>;
     readonly environment: NodeJS.ProcessEnv;
   }) {
-    const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const mcpServers: Record<string, SharedMcpServer> = {};
     const warnings: string[] = [];
@@ -160,20 +151,8 @@ export const readPortableResources = Effect.fn("SharedAgentResources.readPortabl
       }
     };
     for (const root of input.pluginRoots) {
-      const readJson = (file: string) => fs.readFileString(file).pipe(Effect.flatMap(decodeJson));
-      const result = yield* Effect.gen(function* () {
-        const manifest = yield* readJson(path.join(root, ".codex-plugin", "plugin.json")).pipe(
-          Effect.flatMap(decodePlugin),
-        );
-        const source = manifest.mcpServers;
-        if (typeof source === "object") return source;
-        const configPath = path.resolve(root, source ?? ".mcp.json");
-        const relative = path.relative(root, configPath);
-        if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
-          return {};
-        if (!(yield* fs.exists(configPath))) return {};
-        return (yield* readJson(configPath).pipe(Effect.flatMap(decodeMcpFile))).mcpServers;
-      }).pipe(
+      const result = yield* readCodexPluginMcp(root).pipe(
+        Effect.map(({ servers }) => servers),
         Effect.catch(() => {
           warnings.push(
             `Plugin ${path.basename(path.dirname(root))} MCP configuration could not be read.`,

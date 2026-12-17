@@ -1,7 +1,9 @@
-import type { McpServerConfig } from "@t3tools/contracts";
+import { ProviderDriverKind, type McpServerConfig } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { configOf, draftOf, draftProblem } from "./mcpServerForm.logic";
+
+import { pluginDirectoryChange } from "./toolsSettings.logic";
 
 const saved: McpServerConfig = {
   enabled: false,
@@ -14,6 +16,46 @@ const saved: McpServerConfig = {
 };
 
 describe("MCP server form", () => {
+  it("updates only the folder of a matching enabled plugin and keeps the saved configuration", () => {
+    const root = "/home/user/.codex/plugins/cache/store/example/";
+    const transport = {
+      type: "stdio",
+      command: "uv",
+      args: ["run"],
+      env: [],
+      cwd: root + "1.0",
+    } as const;
+    const config = { enabled: false, transport };
+    const source = { agent: "Codex", driver: ProviderDriverKind.make("codex"), file: ".mcp.json" };
+    const server = {
+      name: "example",
+      sources: [source],
+      dropped: [],
+      valuesToEnter: [],
+      transport: { ...transport, cwd: root + "1.1" },
+    };
+    const change = pluginDirectoryChange(server, config);
+    expect(change).toEqual({ from: "1.0", to: "1.1", transport: server.transport });
+    const updated = configOf(draftOf(server.name, change?.transport), config);
+    expect(updated).toEqual({ enabled: false, transport: server.transport });
+    expect(pluginDirectoryChange(server, updated)).toBeUndefined();
+    expect(
+      pluginDirectoryChange({ ...server, sources: [{ ...source, disabled: true }] }, config),
+    ).toBeUndefined();
+    expect(
+      pluginDirectoryChange(
+        { ...server, transport: { ...server.transport, args: ["other"] } },
+        config,
+      ),
+    ).toBeUndefined();
+    expect(
+      pluginDirectoryChange(
+        { ...server, transport: { ...server.transport, cwd: "/plugins/cache/store/other/1.1" } },
+        config,
+      ),
+    ).toBeUndefined();
+  });
+
   it("keeps a saved secret, moves it on a rename, and keeps what the form doesn't edit", () => {
     const draft = draftOf("tracker", saved.transport);
     expect(configOf(draft, saved)).toEqual(saved);
@@ -35,8 +77,14 @@ describe("MCP server form", () => {
 
   it("keeps arguments exactly unless they're edited", () => {
     const args = ["--label", "", "two\nlines"];
-    const draft = draftOf("notes", { type: "stdio", command: "notes-mcp", args, env: [] });
-    expect(configOf(draft).transport).toMatchObject({ args });
+    const draft = draftOf("notes", {
+      type: "stdio",
+      command: "notes-mcp",
+      cwd: "/plugin",
+      args,
+      env: [],
+    });
+    expect(configOf(draft).transport).toMatchObject({ args, cwd: "/plugin" });
     expect(configOf({ ...draft, args: "--label\nnew" }).transport).toMatchObject({
       args: ["--label", "new"],
     });
