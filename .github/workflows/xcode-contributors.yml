@@ -1,0 +1,78 @@
+name: 更新 X Code 项目贡献者
+
+on:
+  pull_request_target:
+    types: [closed]
+  workflow_dispatch:
+  schedule:
+    - cron: "23 2 * * 1"
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  update:
+    if: >-
+      github.repository == 'cxdywhb/t3code' &&
+      (github.event_name != 'pull_request_target' || github.event.pull_request.merged)
+    concurrency: xcode-contributors
+    runs-on: ubuntu-24.04
+    steps:
+      # 外部 PR 也会触发此任务。只读 GitHub API 数据，不检出或执行 PR 代码。
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            const branch = context.payload.repository.default_branch;
+            const file = { ...context.repo, path: "README.md" };
+            const { data } = await github.rest.repos.getContent({ ...file, ref: branch });
+            const readme = Buffer.from(data.content, "base64").toString("utf8");
+            const start = "<!-- xcode-contributors:start -->";
+            const end = "<!-- xcode-contributors:end -->";
+            const from = readme.indexOf(start);
+            const to = readme.indexOf(end);
+            if (from < 0 || to <= from || from !== readme.lastIndexOf(start) || to !== readme.lastIndexOf(end)) {
+              throw new Error("README 贡献者区域标记缺失、重复或顺序错误");
+            }
+
+            const authors = new Map();
+            const pages = github.paginate.iterator(github.rest.pulls.list, {
+              ...context.repo, state: "closed", per_page: 100, direction: "asc", sort: "created",
+            });
+            for await (const page of pages) {
+              for (const { merged_at, user } of page.data) {
+                if (!merged_at || user?.type !== "User" || user.login === "ghost") continue;
+                const count = authors.get(user.id)?.count ?? 0;
+                authors.set(user.id, { id: user.id, login: user.login, count: count + 1 });
+              }
+            }
+            if (!authors.size) throw new Error("未找到贡献者，保留原名单");
+
+            const sorted = [...authors.values()].sort((a, b) =>
+              b.count - a.count || a.login.localeCompare(b.login, "en")
+            );
+            const repo = `https://github.com/${context.repo.owner}/${context.repo.repo}`;
+            const lines = ["<table>"];
+            for (let i = 0; i < sorted.length; i += 4) {
+              lines.push("  <tr>");
+              for (const { id, login, count } of sorted.slice(i, i + 4)) {
+                const profile = `https://github.com/${login}`;
+                const pulls = `${repo}/pulls?q=is%3Apr+is%3Amerged+author%3A${login}`;
+                lines.push(
+                  '    <td align="center" width="160">',
+                  `      <a href="${profile}"><img src="https://avatars.githubusercontent.com/u/${id}?s=128" width="64" height="64" alt="" /><br /><strong>${login}</strong></a><br />`,
+                  `      <a href="${pulls}">${count} 个 PR</a>`,
+                  "    </td>",
+                );
+              }
+              lines.push("  </tr>");
+            }
+            lines.push("</table>");
+            const updated = readme.slice(0, from + start.length) + "\n" + lines.join("\n") + "\n" + readme.slice(to);
+            if (updated === readme) return;
+
+            await github.rest.repos.createOrUpdateFileContents({
+              ...file, branch, sha: data.sha,
+              message: "docs: 更新 X Code 项目贡献者",
+              content: Buffer.from(updated).toString("base64"),
+            });

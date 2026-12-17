@@ -56,6 +56,33 @@
 
 从源码运行请参阅[开发指南](./docs/operations/00_development.md#first-checkout)和[架构概览](./docs/internals/01_architecture.md)。向上游提交改动前，请阅读[贡献指南](./CONTRIBUTING.md)。
 
+## 项目贡献者
+
+感谢每一位为 X Code 提交改进的同学。以下按[本仓库已合入的 PR](https://github.com/cxdywhb/t3code/pulls?q=is%3Apr+is%3Amerged) 数量排序，点击数字可查看每位作者的贡献。
+
+<!-- xcode-contributors:start -->
+<table>
+  <tr>
+    <td align="center" width="160">
+      <a href="https://github.com/devTech-zhang"><img src="https://avatars.githubusercontent.com/u/233289892?s=128" width="64" height="64" alt="" /><br /><strong>devTech-zhang</strong></a><br />
+      <a href="https://github.com/cxdywhb/t3code/pulls?q=is%3Apr+is%3Amerged+author%3AdevTech-zhang">8 个 PR</a>
+    </td>
+    <td align="center" width="160">
+      <a href="https://github.com/zhumingke"><img src="https://avatars.githubusercontent.com/u/33109277?s=128" width="64" height="64" alt="" /><br /><strong>zhumingke</strong></a><br />
+      <a href="https://github.com/cxdywhb/t3code/pulls?q=is%3Apr+is%3Amerged+author%3Azhumingke">4 个 PR</a>
+    </td>
+    <td align="center" width="160">
+      <a href="https://github.com/cxdywhb"><img src="https://avatars.githubusercontent.com/u/15271963?s=128" width="64" height="64" alt="" /><br /><strong>cxdywhb</strong></a><br />
+      <a href="https://github.com/cxdywhb/t3code/pulls?q=is%3Apr+is%3Amerged+author%3Acxdywhb">2 个 PR</a>
+    </td>
+    <td align="center" width="160">
+      <a href="https://github.com/YINGCHAO-98"><img src="https://avatars.githubusercontent.com/u/57789578?s=128" width="64" height="64" alt="" /><br /><strong>YINGCHAO-98</strong></a><br />
+      <a href="https://github.com/cxdywhb/t3code/pulls?q=is%3Apr+is%3Amerged+author%3AYINGCHAO-98">2 个 PR</a>
+    </td>
+  </tr>
+</table>
+<!-- xcode-contributors:end -->
+
 ## 许可证与商标
 
 源代码采用 [MIT 许可证](./LICENSE)。T3 Code 的名称、标志和应用图标受上游[商标与品牌政策](./TRADEMARK.md)约束。公开分发衍生版本时须使用独立品牌，并清楚标明非官方身份。
