@@ -33,26 +33,30 @@ const terminal: TerminalSummary = {
   updatedAt: "2026-01-01T00:00:00.000Z",
 };
 
+const threadId = ThreadId.make("thread:another-project");
+const caller: McpInvocationContext.McpInvocationScope = {
+  environmentId: EnvironmentId.make("environment:terminal"),
+  requestNamespace: "provider:terminal",
+  thread: {
+    threadId,
+    providerSessionId: "provider:terminal",
+    providerInstanceId: ProviderInstanceId.make("codex"),
+  },
+  client: undefined,
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 0,
+};
+const input = { terminalId: "build-logs", pid: 123, data: "npm start\r" };
+
 it.effect.each(["full-access", "approval-required"] satisfies RuntimeMode[])(
-  "reads a shared tab from another thread and gates opening in %s",
+  "reads a shared tab from another thread and gates opening and input in %s",
   (runtimeMode) => {
-    const threadId = ThreadId.make("thread:another-project");
     const opened: unknown[] = [];
     const read: unknown[] = [];
+    const writes: unknown[] = [];
     const dependencies = Layer.mergeAll(
       ThreadCommandExecutor.layer,
-      Layer.succeed(McpInvocationContext.McpInvocationContext, {
-        environmentId: EnvironmentId.make("environment:terminal"),
-        requestNamespace: "provider:terminal",
-        thread: {
-          threadId,
-          providerSessionId: "provider:terminal",
-          providerInstanceId: ProviderInstanceId.make("codex"),
-        },
-        client: undefined,
-        capabilities: new Set(["orchestration" as const]),
-        issuedAt: 0,
-      }),
+      Layer.succeed(McpInvocationContext.McpInvocationContext, caller),
       Layer.mock(ThreadManagement.ThreadManagementService)({
         getThreadShell: () => Effect.succeed(liveThreadShell(threadId, { runtimeMode })),
       }),
@@ -67,6 +71,12 @@ it.effect.each(["full-access", "approval-required"] satisfies RuntimeMode[])(
           Effect.sync(() => {
             opened.push(input);
             return terminal;
+          }),
+        writeAuthorized: (input, canWrite) =>
+          Effect.gen(function* () {
+            if (!(yield* canWrite)) return false;
+            writes.push(input);
+            return true;
           }),
       }),
     );
@@ -89,12 +99,24 @@ it.effect.each(["full-access", "approval-required"] satisfies RuntimeMode[])(
           terminalId: "build-logs",
         }),
       );
+      const written = yield* result(toolkit.handle("global_terminal_write", input));
       if (runtimeMode === "full-access") {
         expect(openedResult.at(-1)?.result).toEqual(terminal);
         expect(opened).toEqual([{ terminalId: "build-logs" }]);
+        expect(written.at(-1)?.result).toEqual({ sent: true });
+        expect(writes).toEqual([
+          {
+            threadId: GLOBAL_TERMINAL_THREAD_ID,
+            terminalId: "build-logs",
+            expectedPid: 123,
+            data: "npm start\r",
+          },
+        ]);
       } else {
         expect(openedResult.at(-1)?.result).toMatchObject({ code: "capability_denied" });
         expect(opened).toEqual([]);
+        expect(written.at(-1)?.result).toMatchObject({ code: "capability_denied" });
+        expect(writes).toEqual([]);
       }
     }).pipe(
       Effect.provide(
@@ -105,3 +127,53 @@ it.effect.each(["full-access", "approval-required"] satisfies RuntimeMode[])(
     );
   },
 );
+
+it.effect.each([
+  { scenario: "outside client", code: "thread_credential_required" },
+  { scenario: "access revoked", code: "capability_denied" },
+  { scenario: "run ended", code: "parent_not_active" },
+  { scenario: "previous input cancelled", code: "invalid_request" },
+] as const)("refuses shared terminal input when $scenario", ({ scenario, code }) => {
+  let shell = liveThreadShell(threadId);
+  const scope: McpInvocationContext.McpInvocationScope =
+    scenario === "outside client"
+      ? {
+          ...caller,
+          requestNamespace: "client:terminal",
+          thread: undefined,
+          client: { sessionId: "terminal", label: "External", access: "full-access" },
+        }
+      : caller;
+  const dependencies = Layer.mergeAll(
+    ThreadCommandExecutor.layer,
+    Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
+    Layer.mock(ThreadManagement.ThreadManagementService)({
+      getThreadShell: () => Effect.sync(() => shell),
+    }),
+    Layer.mock(TerminalManager.TerminalManager)({
+      writeAuthorized: (_, canWrite) =>
+        Effect.gen(function* () {
+          if (scenario === "outside client") return yield* Effect.die("Unexpected terminal access");
+          if (scenario === "previous input cancelled") return false;
+          shell =
+            scenario === "run ended"
+              ? liveThreadShell(threadId, { activeRunId: null })
+              : liveThreadShell(threadId, { runtimeMode: "approval-required" });
+          return yield* canWrite;
+        }),
+    }),
+  );
+  return Effect.gen(function* () {
+    const toolkit = yield* TerminalToolkit;
+    const result = yield* toolkit
+      .handle("global_terminal_write", input)
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(result.at(-1)?.result).toMatchObject({ code });
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(TerminalHandlers.layer).pipe(
+        Layer.provideMerge(dependencies),
+      ),
+    ),
+  );
+});
