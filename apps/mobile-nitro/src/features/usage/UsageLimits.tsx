@@ -6,6 +6,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import {
   collectHttpQuotaSources,
   collectLimitAccounts,
+  collectLimitPoolEnvironments,
   collectLimitPools,
   displayLimitWindows,
   paceRemainingPercent,
@@ -419,6 +420,19 @@ const LimitPoolCard = memo(function LimitPoolCard(props: {
             {single.displayName}
           </Text>
         ) : null}
+        <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+          {collectLimitPoolEnvironments(pool).map(({ environmentId, label: deviceName }) => (
+            <View
+              key={environmentId}
+              layout={{ maxWidth: "100%", paddingHorizontal: 8, paddingVertical: 3 }}
+              style={{ background: theme.subtle, cornerRadius: 10 }}
+            >
+              <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
+                {deviceName}
+              </Text>
+            </View>
+          ))}
+        </View>
       </View>
       {single?.email ? <AccountChip email={single.email} /> : null}
       {single ? <CreditCount account={single} /> : null}

@@ -777,11 +777,11 @@ function PoolSection({
   const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
   const windows = displayLimitWindows(pool);
   const { title, alias, emailPrefix } = limitDashboardAccountTitle(pool, label, accountNumber);
-  const environments = collectLimitPoolEnvironments(pool);
-  const deviceName = (
-    environments.find(({ environmentId }) => environmentId === localEnvironmentId) ??
-    environments[0]
-  )?.label;
+  const environments = collectLimitPoolEnvironments(pool).toSorted(
+    (a, b) =>
+      Number(b.environmentId === localEnvironmentId) -
+      Number(a.environmentId === localEnvironmentId),
+  );
   const headingId = useId();
   const m = useMessages();
   return (
@@ -789,7 +789,7 @@ function PoolSection({
       <div className="flex flex-wrap items-center gap-1">
         <h2
           id={headingId}
-          className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground"
+          className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium text-foreground"
         >
           <ProviderInstanceIcon
             driverKind={pool.driver}
@@ -804,11 +804,17 @@ function PoolSection({
               <span className="truncate">{emailPrefix}</span>
             </Badge>
           ) : null}
-          {deviceName ? (
-            <Badge variant="outline" size="control" className="max-w-full" title={deviceName}>
+          {environments.map(({ environmentId, label: deviceName }) => (
+            <Badge
+              key={environmentId}
+              variant="outline"
+              size="control"
+              className="max-w-full"
+              title={deviceName}
+            >
               <span className="truncate">{deviceName}</span>
             </Badge>
-          ) : null}
+          ))}
         </h2>
         {links.map((link) => (
           <ExternalUsageInfo key={link.key} link={link} />

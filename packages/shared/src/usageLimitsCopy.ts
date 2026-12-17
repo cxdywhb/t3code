@@ -10,7 +10,6 @@ import type { M } from "gt-i18n";
 import {
   CHATGPT_USAGE_URL,
   collectExternalUsageLinks as collectExternalUsageLinksWith,
-  collectLimitPoolEnvironments,
   cursorUsageWindowDetails as cursorUsageWindowDetailsBase,
   isPerAccountDashboardDriver,
   type LimitPool,
@@ -85,20 +84,16 @@ export function limitDashboardHeading(
   pool: LimitPool,
   providerLabel: string,
   accountNumber: number | undefined,
-  showEnvironments: boolean,
 ): string {
   const { title, alias, emailPrefix } = limitDashboardAccountTitle(
     pool,
     providerLabel,
     accountNumber,
   );
-  const environments = showEnvironments
-    ? collectLimitPoolEnvironments(pool).map(({ label }) => label)
-    : [];
   if (pool.driver === "antigravity") {
-    return [alias ?? title, emailPrefix, ...environments].filter(Boolean).join(" · ");
+    return [alias ?? title, emailPrefix].filter(Boolean).join(" · ");
   }
-  return [title, alias, ...environments, emailPrefix].filter(Boolean).join(" · ");
+  return [title, alias, emailPrefix].filter(Boolean).join(" · ");
 }
 
 const CURSOR_USAGE_WINDOW_COPY: Readonly<

@@ -7,6 +7,7 @@ import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/prov
 import {
   collectHttpQuotaSources,
   collectLimitAccounts,
+  collectLimitPoolEnvironments,
   collectLimitPools,
   displayLimitWindows,
   isPerAccountDashboardDriver,
@@ -35,6 +36,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Chip } from "../../components/ui/Chip";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import type { MessageResolver } from "../../i18n/messages";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
@@ -625,15 +627,20 @@ export function UsageLimitsSection({
           pool,
           providerClients.get(pool.driver)?.label ?? pool.driver,
           accountNumber,
-          selected.size > 1 || pool.driver === "antigravity",
         );
-        const account = single && accountName(single, m);
+        const environments = collectLimitPoolEnvironments(pool);
+        const account = single && !splitAccount ? accountName(single, m) : undefined;
         const count = single?.limits.resetCredits?.availableCount ?? 0;
         const credits =
           count > 0
             ? gt`${plural({ count }, { one: part`${{ count }} reset credit banked`, other: part`${{ count }} reset credits banked` })}`
             : undefined;
-        const accountLabel = [provider, account === provider ? null : account, credits]
+        const accountLabel = [
+          provider,
+          account === provider ? null : account,
+          ...environments.map(({ label }) => label),
+          credits,
+        ]
           .filter(Boolean)
           .join(", ");
         const heading = (
@@ -646,6 +653,11 @@ export function UsageLimitsSection({
                   {account}
                 </Text>
               ) : null}
+              <View className="mt-1 flex-row flex-wrap gap-1">
+                {environments.map(({ environmentId, label }) => (
+                  <Chip key={environmentId} label={label} />
+                ))}
+              </View>
             </View>
             {count > 0 ? (
               <View className="flex-row items-center gap-1" accessible accessibilityLabel={credits}>

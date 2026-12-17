@@ -186,6 +186,7 @@ describe("Antigravity usage limits", () => {
         expect(limits.unavailable).toBeUndefined();
         expect(limits.windows).toHaveLength(3);
         expect(limits.accountEmailPrefix).toBe("person");
+        expect(limits.credentialFingerprint).toMatch(/^[a-f0-9]{64}$/);
         expect(yield* usage.accountEmail).toBe("person@x.com");
         yield* usage.clear;
         expect(yield* usage.accountEmail).toBeUndefined();
@@ -323,7 +324,21 @@ describe("Antigravity usage limits", () => {
           yield* fs.writeFileString(legacyToken, "old-copy");
           const status = path.join(profile, "mock-status");
           yield* fs.writeFileString(status, '{"email":"first@example.org"}');
-          expect((yield* usage.probe).accountEmailPrefix).toBe("first");
+          const first = yield* usage.probe;
+          expect(first.accountEmailPrefix).toBe("first");
+          expect(first.credentialFingerprint).toMatch(/^[a-f0-9]{64}$/);
+          const otherMachine = yield* probeWith({
+            signedIn: false,
+            script: [
+              writeLoginLog.replace("person@x.com", "FIRST@EXAMPLE.ORG"),
+              `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+            ].join("\n"),
+          });
+          expect((yield* otherMachine.probe).credentialFingerprint).toBe(
+            first.credentialFingerprint,
+          );
+          yield* fs.writeFileString(status, '{"email":"first@example.net"}');
+          expect((yield* usage.probe).credentialFingerprint).not.toBe(first.credentialFingerprint);
           expect(yield* fs.exists(legacyToken)).toBe(false);
           expect(yield* fs.exists(path.join(profile, "antigravity-oauth-token"))).toBe(true);
           yield* fs.writeFileString(status, '{"email":"second@example.net"}');
@@ -332,6 +347,7 @@ describe("Antigravity usage limits", () => {
           yield* fs.writeFileString(status, "{}");
           const anonymous = yield* usage.probe;
           expect(anonymous.accountEmailPrefix).toBeUndefined();
+          expect(anonymous.credentialFingerprint).toBeUndefined();
           expect(anonymous.windows.length).toBeGreaterThan(0);
           yield* fs.writeFileString(status, '{"email":"restored@example.net"}');
           expect((yield* usage.probe).accountEmailPrefix).toBe("restored");

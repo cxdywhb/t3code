@@ -1318,7 +1318,7 @@ export const AntigravityDriver: ProviderDriver<
       ),
     );
 
-    // 额度刷新需要完整地址判断账号切换，对外快照只保留额度中的账号前缀。
+    // 完整邮箱只用于本机判断账号切换，对外额度快照用前缀展示、用指纹跨环境去重。
     const publicSnapshot = (snapshot: ServerProvider): ServerProvider => {
       if (snapshot.auth.email === undefined) return snapshot;
       const { email: _email, ...auth } = snapshot.auth;

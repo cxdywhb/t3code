@@ -69,11 +69,16 @@ describe("UsageLimitsPooled ChatGPT usage card", () => {
   });
 });
 
-function account(instanceId: string, usedPercent: number, resetsAt: string): ServerProvider {
+function account(
+  instanceId: string,
+  usedPercent: number,
+  resetsAt: string,
+  readAt = checkedAt,
+): ServerProvider {
   return {
     ...managedChatGpt(instanceId, instanceId),
     usageLimits: {
-      checkedAt,
+      checkedAt: readAt,
       windows: [{ id: "weekly", label: "Weekly", kind: "weekly", usedPercent, resetsAt }],
     },
   };
@@ -114,7 +119,7 @@ describe("UsageLimitsPooled next refill", () => {
   });
 });
 
-it("labels Codex accounts with their instance name, email prefix and preferred device", async () => {
+it("shows one account across devices with the latest limits from the selected environments", async () => {
   const workAccount = {
     ...account("work", 20, "2026-10-25T17:00:00.000Z"),
     displayName: "Codex",
@@ -141,23 +146,32 @@ it("labels Codex accounts with their instance name, email prefix and preferred d
       EnvironmentId.make("desk"),
       {
         entry: { target: { label: "Desk" } },
-        serverConfig: { providers: [workAccount] },
+        serverConfig: {
+          providers: [
+            {
+              ...account("office", 35, "2026-10-25T19:00:00.000Z", "2026-10-25T15:55:00.000Z"),
+              displayName: "Codex",
+              auth: workAccount.auth,
+            },
+          ],
+        },
       },
     ],
   ]);
   await using screen = await render(
     <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
   );
-  const work = screen.getByRole("region", { name: "Codex work.dev Desk", exact: true });
+  const work = screen.getByRole("region", { name: "Codex work.dev Desk Laptop", exact: true });
   const personal = screen.getByRole("region", {
     name: "Codex Pro personal+codex Laptop",
     exact: true,
   });
   await expect.element(work.getByRole("button", { name: /80% left.*1h/ })).toBeVisible();
+  expect(screen.getByRole("region").all()).toHaveLength(2);
   await expect.element(personal.getByRole("button", { name: /40% left.*2h/ })).toBeVisible();
   const workHeading = work.getByRole("heading").element();
   const badges = [...workHeading.querySelectorAll('[data-slot="badge"]')];
-  expect(badges.map((badge) => badge.textContent)).toEqual(["work.dev", "Desk"]);
+  expect(badges.map((badge) => badge.textContent)).toEqual(["work.dev", "Desk", "Laptop"]);
   expect(badges[0]?.className).toBe(badges[1]?.className);
   expect(personal.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(
     work.element().getBoundingClientRect().bottom,
@@ -165,13 +179,22 @@ it("labels Codex accounts with their instance name, email prefix and preferred d
 
   await screen.rerender(
     <UsageLimitsPooled
-      presentations={new Map([...presentations].filter(([id]) => id === "laptop"))}
+      presentations={new Map([...presentations].reverse())}
+      now={Date.parse(checkedAt)}
+    />,
+  );
+  await expect.element(work.getByRole("button", { name: /80% left.*1h/ })).toBeVisible();
+
+  await screen.rerender(
+    <UsageLimitsPooled
+      presentations={new Map([...presentations].filter(([id]) => id === "desk"))}
       now={Date.parse(checkedAt)}
     />,
   );
   await expect
-    .element(screen.getByRole("heading", { name: "Codex work.dev Laptop", exact: true }))
+    .element(screen.getByRole("heading", { name: "Codex work.dev Desk", exact: true }))
     .toBeVisible();
+  await expect.element(screen.getByRole("button", { name: /65% left.*3h/ })).toBeVisible();
 });
 
 function antigravityAccount(

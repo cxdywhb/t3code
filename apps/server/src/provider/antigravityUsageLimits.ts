@@ -32,7 +32,7 @@ import {
   resolveAntigravityCaBundle,
 } from "./antigravityAuthSupport.ts";
 import type { AntigravityInstallationError } from "./AntigravityInstallation.ts";
-import { readAntigravityAccountPrefix } from "./antigravityAccountPrefix.ts";
+import { readAntigravityAccountLabel } from "./antigravityAccountPrefix.ts";
 
 /** The first release with `agy usage`. */
 const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
@@ -276,14 +276,17 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
 
     // A session may have replaced the credential while the CLI ran,
     // even when neither credential carries an email.
-    if (
-      (yield* activeToken) !== token ||
-      (token &&
-        (yield* tokenIdentity(path.join(profile, token))).fingerprint !== stored?.fingerprint)
-    ) {
-      lastRead = undefined;
-      return yield* Effect.fail("credentialChanged" as const);
-    }
+    const checkCredential = Effect.gen(function* () {
+      if (
+        (yield* activeToken) !== token ||
+        (token &&
+          (yield* tokenIdentity(path.join(profile, token))).fingerprint !== stored?.fingerprint)
+      ) {
+        lastRead = undefined;
+        return yield* Effect.fail("credentialChanged" as const);
+      }
+    });
+    yield* checkCredential;
     if (Number(exitCode) === 0) {
       const limits = antigravityUsageOutputToLimits(stdout.text, checkedAt);
       if (!limits.windows.length) return limits;
@@ -297,14 +300,18 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         log?.text.match(
           /server_oauth\.go:\d+\] applyAuthResult: email=([^,\s@]+@[^,\s@]+), authMethod=/u,
         )?.[1] ?? stored?.email;
+      const label = yield* readAntigravityAccountLabel(executable.executablePath, env, email).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, path),
+        Effect.provideService(Digest.Digest, digest),
+      );
+      if (!email) yield* checkCredential;
       lastRead = { token, fingerprint: stored?.fingerprint, email };
-      const prefix =
-        email?.split("@")[0] ||
-        (yield* readAntigravityAccountPrefix(executable.executablePath, env).pipe(
-          Effect.provideService(FileSystem.FileSystem, fs),
-          Effect.provideService(Path.Path, path),
-        ));
-      return { ...limits, cliEmail: email, ...(prefix ? { accountEmailPrefix: prefix } : {}) };
+      return {
+        ...limits,
+        cliEmail: email,
+        ...(label && !token && !email ? { accountEmailPrefix: label.accountEmailPrefix } : label),
+      };
     }
     if (/please sign in/i.test(stderr.text)) {
       lastRead = undefined;

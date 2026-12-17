@@ -1455,6 +1455,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       expect(before.usageLimits?.windows.map((window) => window.id)).toEqual(["gemini-weekly"]);
       expect(before.auth.email).toBeUndefined();
       expect(before.usageLimits?.accountEmailPrefix).toBe("person");
+      expect(before.usageLimits?.credentialFingerprint).toMatch(/^[a-f0-9]{64}$/);
       expect(usageArgs()).toEqual([["usage", "--json"]]);
 
       allowed = false;
@@ -1465,6 +1466,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       const after = yield* usageLimitsMatching(h, (limits) => limits.needsUsageAccess === true);
       expect(after.usageLimits?.windows).toEqual([]);
       expect(after.usageLimits?.accountEmailPrefix).toBeUndefined();
+      expect(after.usageLimits?.credentialFingerprint).toBeUndefined();
       expect(after.auth.email).toBeUndefined();
       expect(usageArgs()).toEqual([["usage", "--json"]]);
       yield* h.assertClosed;
