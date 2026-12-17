@@ -76,15 +76,18 @@ function normalizeContextMenuItems(source: readonly ContextMenuItem[]): ContextM
       continue;
     }
 
+    const accelerator =
+      typeof sourceItem.accelerator === "string" ? sourceItem.accelerator.trim() : "";
+
     const normalizedItem: ContextMenuItem = {
       id: sourceItem.id,
       label:
-        !sourceItem.accelerator &&
+        accelerator.length === 0 &&
         typeof sourceItem.detail === "string" &&
         sourceItem.detail.length > 0
           ? `${sourceItem.label} (${sourceItem.detail})`
           : sourceItem.label,
-      ...(sourceItem.accelerator ? { accelerator: sourceItem.accelerator } : {}),
+      ...(accelerator.length > 0 ? { accelerator } : {}),
       destructive: sourceItem.destructive === true,
       disabled: sourceItem.disabled === true,
       ...(sourceItem.separatorBefore === true ? { separatorBefore: true } : {}),

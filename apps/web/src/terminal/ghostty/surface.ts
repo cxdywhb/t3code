@@ -847,6 +847,7 @@ export class GhosttyTerminalSurface {
       this.linkActivationRequestId += 1;
       this.clearHoveredLink();
       this.linkRowStability = [];
+      this.invalidateSearch();
       this.cancelRender();
       this.setSelectionAutoscroll(0);
       return;
@@ -1157,14 +1158,21 @@ export class GhosttyTerminalSurface {
     this.searchResult = null;
   }
 
+  clearSearchSelection(): void {
+    if (this.disposed || !this.searchSelection) return;
+    this.clearSelection();
+  }
+
   endFind(): void {
     this.invalidateSearch();
-    if (this.searchSelection) this.clearSelection();
+    this.clearSearchSelection();
   }
 
   findMatches(query: string): TerminalFindMatch[] {
+    if (this.disposed) return [];
     if (!query) {
-      this.endFind();
+      this.searchResult = null;
+      this.clearSearchSelection();
       return [];
     }
     // 日志写入和窗口重排只让缓存失效，用户再次查找时才重新读取回滚历史。
@@ -1174,7 +1182,7 @@ export class GhosttyTerminalSurface {
     const matches: TerminalFindMatch[] = [];
     let lineStart = 0;
     let row = 0;
-    for (const line of buffer.text.split("\n")) {
+    for (const line of buffer.lines) {
       const lengths: number[] = [];
       const offsets = findThreadSearchOccurrences(line, query, lengths);
       for (let i = 0; i < offsets.length; i++) {
@@ -1197,6 +1205,7 @@ export class GhosttyTerminalSurface {
   }
 
   revealMatch(match: TerminalFindMatch): boolean {
+    if (this.disposed) return false;
     const state = this.readScrollbarState();
     const height = match.endRow - match.row + 1;
     let end: number | undefined;
@@ -1208,7 +1217,10 @@ export class GhosttyTerminalSurface {
       // 当匹配跨越整屏时，先在末行读取实际字符宽度，再在同一帧定位到开头。
       if (height > state.len) {
         this.scrollViewport(match.endRow - state.len + 1 - state.offset);
-        end = endColumn(this.core.snapshot().rowData.at(-1)!);
+        const endPoint = this.core.screenPointToViewport(0, match.endRow);
+        const endRow = endPoint ? this.core.snapshot().rowData[endPoint.y] : undefined;
+        if (!endRow) return false;
+        end = endColumn(endRow);
       }
       const margin = Math.max(0, Math.floor((state.len - height) / 2));
       this.scrollViewport(match.row - margin - (this.scrollbarState?.offset ?? state.offset));
@@ -1217,8 +1229,15 @@ export class GhosttyTerminalSurface {
     if (!point) return false;
     // 同步输出期间渲染可能延迟，需要读取当前网格才能定位宽字符和组合字符。
     this.snapshot = this.core.snapshot();
-    const start = terminalColumnAtOffset(this.snapshot.rowData[point.y]!, match.index);
-    end ??= endColumn(this.snapshot.rowData[point.y + height - 1]!);
+    const startRow = this.snapshot.rowData[point.y];
+    if (!startRow) return false;
+    const start = terminalColumnAtOffset(startRow, match.index);
+    if (end === undefined) {
+      const endPoint = this.core.screenPointToViewport(0, match.endRow);
+      const endRow = endPoint ? this.snapshot.rowData[endPoint.y] : undefined;
+      if (!endRow) return false;
+      end = endColumn(endRow);
+    }
     this.linkActivationRequestId += 1;
     this.clearPrimedCopy();
     this.core.setSelection({ x: start, y: match.row, tag: 2 }, { x: end, y: match.endRow, tag: 2 });
@@ -1251,6 +1270,7 @@ export class GhosttyTerminalSurface {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.invalidateSearch();
     this.clearHoveredLink();
     this.stopObservingResize();
     this.stopObservingI18n();

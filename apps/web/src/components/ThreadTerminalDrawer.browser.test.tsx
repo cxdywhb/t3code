@@ -4,6 +4,7 @@ import {
 } from "@t3tools/client-runtime/state/terminal";
 import {
   EnvironmentId,
+  GLOBAL_TERMINAL_THREAD_ID,
   ThreadId,
   TerminalProcessChangedError,
   type ScopedThreadRef,
@@ -22,7 +23,7 @@ import { extractTerminalLinks } from "../terminal-links";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../test/render";
-import ThreadTerminalDrawer from "./ThreadTerminalDrawer";
+import ThreadTerminalDrawer, { TerminalViewport } from "./ThreadTerminalDrawer";
 
 const fixture = vi.hoisted(() => ({
   statusByThreadId: new Map<string, "starting" | "running" | "exited">(),
@@ -452,6 +453,58 @@ it.each(["menu", "shortcut"])("clears only the current terminal tab via the %s",
     },
   ]);
   expect(fixture.writes).toEqual([]);
+});
+
+it("only intercepts Cmd/Ctrl+Shift+Enter when text is selected and lets shell shortcuts pass in global terminal", async () => {
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  const { original } = setup("running");
+  await using _screen = await render(<Drawer threadRef={original} onCloseTerminal={() => {}} />);
+  await act(async () => {
+    fixture.pendingSurfaces.shift()?.();
+  });
+  const surface = fixture.surfaceOptions.at(-1)!;
+  const addShortcut = new KeyboardEvent("keydown", {
+    key: "Enter",
+    code: "Enter",
+    ctrlKey: true,
+    shiftKey: true,
+  });
+  expect(surface.beforeKey(addShortcut)).toBe(true);
+
+  const globalThreadId = ThreadId.make(GLOBAL_TERMINAL_THREAD_ID);
+  const globalRef: ScopedThreadRef = {
+    environmentId: original.environmentId,
+    threadId: globalThreadId,
+  };
+  fixture.statusByThreadId.set(globalThreadId, "running");
+  await using _global = await render(
+    <AppAtomRegistryProvider>
+      <TerminalViewport
+        advancedTypography={false}
+        threadRef={globalRef}
+        threadId={globalThreadId}
+        terminalId="term-1"
+        terminalLabel="term-1"
+        cwd="/repo"
+        visible
+        keybindings={compileResolvedKeybindingsConfig(DEFAULT_KEYBINDINGS)}
+        onSessionExited={() => {}}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await act(async () => {
+    fixture.pendingSurfaces.shift()?.();
+  });
+  const globalSurface = fixture.surfaceOptions.at(-1)!;
+  for (const [key, code] of [
+    ["d", "KeyD"],
+    ["n", "KeyN"],
+    ["w", "KeyW"],
+  ] as const) {
+    expect(
+      globalSurface.beforeKey(new KeyboardEvent("keydown", { key, code, ctrlKey: true })),
+    ).toBe(true);
+  }
 });
 
 it("closes an exited terminal on its own thread after navigating to one reusing its ID", async () => {

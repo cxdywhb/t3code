@@ -42,6 +42,7 @@ const MOUSE_ENCODER_OPT = {
 
 const FORMATTER_OPT = {
   unwrap: 2,
+  trim: 3,
   selection: 4,
 } as const;
 
@@ -895,8 +896,9 @@ export class GhosttyTerminalCore {
     // 对同一份内容分别读取逻辑行和屏幕行，不改变用户选区。
     return this.withFullSelection((selection, { start }) => {
       const indent = " ".repeat(start.x);
-      const text = indent + this.formatSelection(selection, true);
-      const rows = (indent + this.formatSelection(selection, false)).split("\n");
+      // 关闭行尾空白裁剪，保证软换行末端的显式空格在两种模式下长度严格一致。
+      const text = indent + this.formatSelection(selection, true, false);
+      const rows = (indent + this.formatSelection(selection, false, false)).split("\n");
       const offsets: number[] = [];
       let offset = 0;
       for (const row of rows) {
@@ -904,7 +906,7 @@ export class GhosttyTerminalCore {
         offset += row.length;
         if (text[offset] === "\n") offset++;
       }
-      return { firstRow: start.y, text, offsets };
+      return { firstRow: start.y, lines: text.split("\n"), offsets };
     });
   }
 
@@ -1114,7 +1116,7 @@ export class GhosttyTerminalCore {
     }
   }
 
-  private formatSelection(selection: number, unwrap: boolean): string {
+  private formatSelection(selection: number, unwrap: boolean, trim = true): string {
     const formatterSlot = this.runtime.allocOpaque();
     const written = this.runtime.alloc(USIZE_BYTES);
     let formatter = 0;
@@ -1127,6 +1129,8 @@ export class GhosttyTerminalCore {
       this.runtime.call("ghostty_formatter_set", formatter, FORMATTER_OPT.selection, selection);
       this.runtime.bytes(this.scratch, 1)[0] = unwrap ? 1 : 0;
       this.runtime.call("ghostty_formatter_set", formatter, FORMATTER_OPT.unwrap, this.scratch);
+      this.runtime.bytes(this.scratch, 1)[0] = trim ? 1 : 0;
+      this.runtime.call("ghostty_formatter_set", formatter, FORMATTER_OPT.trim, this.scratch);
       return decoder.decode(
         this.encodeOutput(written, (output, outputSize) =>
           this.runtime.call("ghostty_formatter_format_buf", formatter, output, outputSize, written),

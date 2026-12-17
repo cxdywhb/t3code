@@ -26,6 +26,7 @@ export interface ContextMenuItem<T extends string = string> {
   id: T;
   label: string;
   detail?: string;
+  /** Native Electron shortcut hint (display-only); suppresses appending `detail` to `label`. */
   accelerator?: string;
   destructive?: boolean;
   disabled?: boolean;

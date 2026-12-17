@@ -297,6 +297,29 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(surface.hasSelection()).toBe(false);
   });
 
+  it("keeps search offsets aligned after trailing-space soft wraps and preserves manual selection", async () => {
+    const harness = createHarness();
+    const surface = await harness.create();
+    surface.setSharedGrid({ cols: 10, rows: 5 });
+    surface.write("123456789 12345\r\n12345678 中\r\nEND_TOKEN");
+    const matches = surface.findMatches("END_TOKEN");
+    expect(matches).toHaveLength(1);
+    surface.revealMatch(matches[0]!);
+    expect(surface.getSelection()).toBe("END_TOKEN");
+
+    // A user selection created while find is active must survive clearSearchSelection / empty query.
+    surface.selectAll();
+    const fullText = surface.getSelection();
+    expect(surface.findMatches("")).toEqual([]);
+    surface.clearSearchSelection();
+    expect(surface.getSelection()).toBe(fullText);
+
+    surface.dispose();
+    expect(surface.findMatches("END_TOKEN")).toEqual([]);
+    expect(surface.revealMatch(matches[0]!)).toBe(false);
+    expect(() => surface.endFind()).not.toThrow();
+  });
+
   it("preserves shell Ctrl+A and ordinary application navigation", async () => {
     vi.stubGlobal("navigator", { platform: "Linux x86_64" });
     const harness = createHarness();

@@ -57,6 +57,7 @@ export function GlobalTerminalPanel({
   };
   return (
     <section
+      data-terminal-owner="global"
       className="flex h-full min-h-0 flex-col bg-background"
       aria-label={gt`Global terminal`}
     >
@@ -144,7 +145,6 @@ export function GlobalTerminalPanel({
       </header>
       <div
         id="global-terminal-content"
-        data-terminal-owner="global"
         role="tabpanel"
         aria-labelledby={active ? `global-terminal-tab-${tabs.indexOf(active)}` : undefined}
         className="relative min-h-0 flex-1"

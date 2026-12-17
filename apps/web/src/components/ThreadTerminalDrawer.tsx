@@ -595,7 +595,7 @@ function TerminalSessionViewport({
     // The newest match first, nearest the prompt.
     const active = matches.length - 1;
     const nearTop = active >= 0 && terminal?.revealMatch(matches[active]!) === true;
-    if (active < 0 && find.active >= 0) terminal?.clearSelection();
+    if (active < 0 && find.active >= 0) terminal?.clearSearchSelection();
     setFind((current) => ({ ...current, query, matches, active, nearTop }));
   };
   const stepFind = (forward: boolean) => {
@@ -620,7 +620,7 @@ function TerminalSessionViewport({
     const next = forward ? (exact ? after + 1 : after) : after - 1;
     const active = matches.length === 0 ? -1 : (next + matches.length) % matches.length;
     const nearTop = active >= 0 && terminal.revealMatch(matches[active]!);
-    if (active < 0 && find.active >= 0) terminal.clearSelection();
+    if (active < 0 && find.active >= 0) terminal.clearSearchSelection();
     setFind((state) => ({ ...state, matches, active, nearTop }));
   };
   const closeFind = () => {
@@ -1271,9 +1271,10 @@ function TerminalSessionViewport({
       };
 
       function handleBeforeKey(event: KeyboardEvent): boolean {
+        const isGlobalTerminal = threadId === GLOBAL_TERMINAL_THREAD_ID;
         const currentKeybindings = readKeybindings();
         const options = { context: { ...readThreadShortcutContext(), terminalFocus: true } };
-        if (preventTerminalCloseShortcut(event, currentKeybindings)) {
+        if (!isGlobalTerminal && preventTerminalCloseShortcut(event, currentKeybindings)) {
           return false;
         }
         if (event.isComposing || event.keyCode === 229) return true;
@@ -1284,14 +1285,15 @@ function TerminalSessionViewport({
           return false;
         }
         if (
-          isTerminalToggleShortcut(event, currentKeybindings, options) ||
-          isTerminalSplitShortcut(event, currentKeybindings, options) ||
-          isTerminalSplitVerticalShortcut(event, currentKeybindings, options) ||
-          isTerminalNewShortcut(event, currentKeybindings, options) ||
-          isTerminalCycleShortcut(event, currentKeybindings, options) ||
-          isDiffToggleShortcut(event, currentKeybindings, options) ||
-          // Match Sidebar's context, or a key it will reject skips the shell.
-          isThreadNavigationShortcut(event, currentKeybindings, options)
+          !isGlobalTerminal &&
+          (isTerminalToggleShortcut(event, currentKeybindings, options) ||
+            isTerminalSplitShortcut(event, currentKeybindings, options) ||
+            isTerminalSplitVerticalShortcut(event, currentKeybindings, options) ||
+            isTerminalNewShortcut(event, currentKeybindings, options) ||
+            isTerminalCycleShortcut(event, currentKeybindings, options) ||
+            isDiffToggleShortcut(event, currentKeybindings, options) ||
+            // Match Sidebar's context, or a key it will reject skips the shell.
+            isThreadNavigationShortcut(event, currentKeybindings, options))
         ) {
           return false;
         }
@@ -1302,7 +1304,11 @@ function TerminalSessionViewport({
           if (!event.repeat) void clearCurrentTerminal();
           return false;
         }
-        if (matchesTerminalMenuShortcut(event, "enter") && canAddSelectionToChat()) {
+        if (
+          matchesTerminalMenuShortcut(event, "enter") &&
+          canAddSelectionToChat() &&
+          terminalRef.current?.hasSelection()
+        ) {
           event.preventDefault();
           event.stopPropagation();
           if (!event.repeat) addSelectionToChat();
