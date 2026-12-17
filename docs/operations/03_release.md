@@ -19,7 +19,7 @@ vp exec node scripts/release-xcode-mac.ts 0.1.25 --publish --notes /path/to/rele
 - macOS arm64 运行在 `macos-15` 并自动切换至预装的 Xcode 26+ SDK（满足 `AppleSpeechEngine.swift` 编译要求），自动产物含 `X-Code-<version>-arm64.dmg`、`.zip`、`.blockmap` 与 `latest-mac.yml`，并自带 `app-update.yml`。
 - Windows x64 先由 `windows-2025` 原生编译 `t3-resource-monitor.exe`，再打包 NSIS + WSL 运行时并回 `windows-2025` 实机校验，保留规范清单 `latest.yml`。
 - Android arm64 APK 使用下方固定的包名和签名。首次安装独立版需重新配对，旧版 T3 Code 和原有数据可保留。
-- 默认发布为正式 `Release`（`--latest`，非 `Pre-release`），仅当显式勾选 `prerelease` 时才标记为预发布。
+- 手动运行工作流和使用 `sync-upstream` 同步上游时，默认开启 `publish_release`，将正式版公开发布为 GitHub 最新稳定版。仅打包时关闭 `publish_release`。要公开试用版并保留现有最新稳定版，保持 `publish_release` 开启并勾选 `prerelease`。
 
 ### Android 构建与升级
 

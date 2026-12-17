@@ -36,9 +36,9 @@ on:
           - production
           - preview
       publish_release:
-        description: "Publish verified assets to GitHub Release v<version>"
+        description: "公开发布 GitHub Release（默认设为最新稳定版，仅打包时取消勾选）"
         required: false
-        default: false
+        default: true
         type: boolean
       prerelease:
         description: "Mark GitHub Release as Pre-release (leave unchecked for normal Release)"

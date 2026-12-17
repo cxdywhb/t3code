@@ -1,6 +1,6 @@
 ---
 name: sync-upstream
-description: 当用户要求在本项目“更新上游代码”或“同步上游代码”时执行。将 pingdotgg/t3code 的 main 快进同步到 cxdywhb/t3code 的 main，再合入 xcode-dev；有冲突先汇报并等待确认，随后自行解决、自测、推送并打包。
+description: 当用户要求在本项目“更新上游代码”或“同步上游代码”时执行。将 pingdotgg/t3code 的 main 快进同步到 cxdywhb/t3code 的 main，再合入 xcode-dev。有冲突先汇报并等待确认，随后自行解决、自测、推送、打包，默认公开发布为最新稳定版。
 ---
 
 # 更新上游代码
@@ -29,20 +29,21 @@ description: 当用户要求在本项目“更新上游代码”或“同步上�
 
 ## 4. 打包并交付
 
-- 读取当前提交的 [X Code 发布工作流](../../../.github/workflows/xcode-release.yml) 和[发布手册](../../../docs/operations/03_release.md)。默认打包 macOS arm64、Windows x64 和 Android arm64。普通“更新上游代码”只生成构建产物；用户明确要求发版时，才执行公开发布流程，使用简版中文说明。
+- 读取当前提交的 [X Code 发布工作流](../../../.github/workflows/xcode-release.yml) 和[发布手册](../../../docs/operations/03_release.md)。默认打包 macOS arm64、Windows x64 和 Android arm64，校验通过后在 `cxdywhb/t3code` 公开发布为最新稳定版，使用简版中文说明。用户要求仅打包或不发布时传 `publish_release=false`。用户指定预发布时传 `publish_release=true` 和 `prerelease=true`，保留当前最新稳定版。
 - 优先使用用户指定版本。未指定时，从本 fork 最近的稳定版选择下一个未占用的补丁版本。派发前按仓库、工作流、目标 SHA、版本、平台和发布模式核对现有运行及产物；相同任务已排队或运行就接着跟进，已完成且成品可用就复用。恢复中断的任务时沿用原版本。
-- 向 `cxdywhb/t3code` 派发 `xcode-release.yml`，工作流分支选 `xcode-dev`，输入 `ref` 传已验证 SHA。示例中的变量先替换为本次值：
+- 向 `cxdywhb/t3code` 派发 `xcode-release.yml`，工作流分支选 `xcode-dev`，输入 `ref` 传已验证 SHA。按第 5 节准备中文更新说明，示例中的变量先替换为本次值。
 
   ```sh
   gh workflow run xcode-release.yml -R cxdywhb/t3code --ref xcode-dev \
     -f ref="$build_sha" -f version="$version" \
     -f build_mac=true -f build_windows=true -f build_android=true \
-    -f android_variant=production -f publish_release=false
+    -f android_variant=production -f publish_release=true -f prerelease=false \
+    -f notes="$(cat "$notes_file")"
   ```
 
 - 如果工作流原为手动禁用，仅在需要派发时临时启用，记录原状态，结束或中止时恢复并复核。记录 run ID，跟进至终态。失败时从首个失败作业的日志或调度提示定位原因，优先复用同次成功的平台产物，只重试可恢复的失败作业。
 - Android 按[构建与升级规则](../../../docs/operations/03_release.md#android-构建与升级)执行。合并时保留独立包名、自动版本计算和固定签名校验。交付前核对运行摘要及 APK，正式包名应为 `com.cxdywhb.xcode`，签名 SHA-256 应与工作流固定值一致，版本码应高于上游公开 APK 和本项目上次正式包。缺失签名时恢复原密钥。旧运行的安装包未满足条件时，按当前流程重新打包。汇报 Android 实际版本和版本码，简版发布说明注明首次安装需重新配对。
-- 下载或核验 `desktop-mac-arm64`、`desktop-win-x64`、`android-arm64-apk`。核对版本、架构、安装包和桌面更新清单；可用仓库的 `scripts/publish-xcode-prerelease-assets.ts` 对下载的产物做本地校验（省略 `--publish`，传入 APK）。汇报两条分支的前后 SHA、冲突取舍、验证结果、远端 SHA、构建链接及可取用的成品。只有已完成公开发布时才给出 Release 下载链接。
+- 下载或核验 `desktop-mac-arm64`、`desktop-win-x64`、`android-arm64-apk`。核对版本、架构、安装包和桌面更新清单。可用仓库的 `scripts/publish-xcode-prerelease-assets.ts` 对下载的产物做本地校验（省略 `--publish`，传入 APK）。发布后核对标签指向打包提交、附件摘要和发布状态，正式版还要核对 GitHub 最新稳定版。汇报两条分支的前后 SHA、冲突取舍、验证结果、远端 SHA、构建链接及可取用的成品。只有已完成公开发布时才给出 Release 下载链接。
 
 ## 5. 发版说明
 
