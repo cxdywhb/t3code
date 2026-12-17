@@ -48,6 +48,7 @@ const descriptor: IssueAutomationPlatformDescriptor = {
   ],
 };
 
+const maxPageSize = 20;
 const readTools = ["list_products", "search_bugs", "get_bug"];
 const writeTools = {
   comment: "add_bug_comment",
@@ -93,6 +94,18 @@ function normalizeZenTaoWebUrl(value: string): string {
   return normalizeZenTaoBaseUrl(url.href);
 }
 
+function parseCount(value: unknown): number | undefined {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  }
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
+// 保留列表响应顶层的总数，供分页请求判断结束位置。
 async function callTool(client: Client, name: string, args: Record<string, unknown> = {}) {
   const result = await client.callTool({ name, arguments: args });
   const block = records(result.content).find((item) => item.type === "text");
@@ -121,7 +134,8 @@ async function callTool(client: Client, name: string, args: Record<string, unkno
       `禅道 MCP 无法完成操作（${name}），请检查当前账号权限或工具参数。`,
     );
   }
-  return data;
+  const topTotal = parseCount(body.total);
+  return topTotal === undefined ? data : { ...data, total: topTotal };
 }
 
 function parseId(value: string): number {
@@ -323,18 +337,24 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
         const scopes = new Map<string, { id: string; name: string }>();
         let totalPages = 1;
         for (let page = 1; page <= totalPages; page += 1) {
-          const products = await callTool(client, "list_products", { page, pageSize: 100 });
+          const products = await callTool(client, "list_products", { page, pageSize: maxPageSize });
           if (!isRecord(products.products)) {
             throw McpConnectionError.create("该 MCP 服务未返回兼容的禅道产品列表。");
           }
-          for (const scope of entries(products.products)) scopes.set(scope.id, scope);
+          const pageEntries = entries(products.products);
+          for (const scope of pageEntries) scopes.set(scope.id, scope);
           if (page === 1) {
-            const reported = Number(record(products.pager).pageTotal);
-            if (reported > 100) {
+            const totalCount = parseCount(products.total);
+            const reported =
+              totalCount !== undefined
+                ? Math.ceil(totalCount / maxPageSize)
+                : parseCount(record(products.pager).pageTotal);
+            if (reported !== undefined && reported > 100) {
               throw McpConnectionError.create("禅道 MCP 产品列表超过可验证的分页范围。");
             }
-            if (Number.isInteger(reported) && reported > 0) totalPages = reported;
+            if (reported !== undefined && reported > 0) totalPages = reported;
           }
+          if (pageEntries.length === 0) break;
         }
         return {
           scopes: sortZenTaoScopesDesc([...scopes.values()]),
@@ -343,34 +363,62 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
       }),
     listIssues: ({ credentials, scopeId, browseType, keyword, page, pageSize }) =>
       credentials.withClient("zentao.listIssues", async (client) => {
+        const productID = parseId(scopeId);
         const unresolved = browseType === "unresolved";
-        const data = await callTool(client, "search_bugs", {
-          productID: parseId(scopeId),
-          browseType: unresolved ? "all" : browseType,
-          ...(unresolved ? { filters: [{ field: "status", operator: "=", value: "active" }] } : {}),
-          page,
-          pageSize,
-          orderBy: "id_desc",
-        });
-        if (!Array.isArray(data.bugs) && (typeof data.bugs !== "object" || data.bugs === null)) {
-          throw McpConnectionError.create("禅道 MCP 未返回兼容的 Bug 列表。");
-        }
+        // 将界面和自动轮询需要的区间映射到禅道分页，先截取区间再做本地筛选。
+        const offset = (page - 1) * pageSize;
+        const limit = Math.min(pageSize, maxPageSize);
         const needle = keyword?.toLowerCase().trim() ?? "";
-        const items = records(data.bugs)
-          .map((bug) => summarize(bug, data, scopeId, credentials.baseUrl))
-          .filter(
-            (item) =>
+        const items: PlatformIssueSummary[] = [];
+        const seenKeys = new Set<string>();
+        let total = 0;
+        for (let start = offset - (offset % limit); start < offset + pageSize; start += limit) {
+          const data = await callTool(client, "search_bugs", {
+            productID,
+            browseType: unresolved ? "all" : browseType,
+            ...(unresolved
+              ? { filters: [{ field: "status", operator: "=", value: "active" }] }
+              : {}),
+            page: start / limit + 1,
+            pageSize: limit,
+            orderBy: "id_desc",
+          });
+          if (!Array.isArray(data.bugs) && !isRecord(data.bugs)) {
+            throw McpConnectionError.create("禅道 MCP 未返回兼容的 Bug 列表。");
+          }
+          const bugs = Array.isArray(data.bugs)
+            ? records(data.bugs)
+            : records(data.bugs).toSorted(
+                (left, right) => (parseCount(right.id) ?? 0) - (parseCount(left.id) ?? 0),
+              );
+          const reportedTotal = parseCount(data.total) ?? parseCount(record(data.pager).recTotal);
+          if (reportedTotal !== undefined) {
+            total = reportedTotal;
+            if (offset >= reportedTotal || start >= reportedTotal) break;
+          } else {
+            total = start + bugs.length;
+          }
+          for (const bug of bugs.slice(Math.max(0, offset - start), offset + pageSize - start)) {
+            const item = summarize(bug, data, scopeId, credentials.baseUrl);
+            if (
               item.key &&
+              !seenKeys.has(item.key) &&
               item.scopeId === scopeId &&
               (!needle ||
                 [item.title, item.key, item.moduleName].some((value) =>
                   value?.toLowerCase().includes(needle),
-                )),
-          );
-        const total = Number(data.total ?? record(data.pager).recTotal);
+                ))
+            ) {
+              seenKeys.add(item.key);
+              items.push(item);
+            }
+          }
+          if (bugs.length < limit) break;
+          if (reportedTotal !== undefined && start + limit >= reportedTotal) break;
+        }
         return {
           items,
-          total: Number.isSafeInteger(total) && total >= 0 ? total : items.length,
+          total,
           page,
           pageSize,
         };

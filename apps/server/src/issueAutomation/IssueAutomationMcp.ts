@@ -251,6 +251,7 @@ export class McpAuthorization {
       : undefined;
   }
 
+  // 换码前清除旧跳转地址，避免把后续工具错误误判为再次要求授权。
   async withClient<A>(
     signal: AbortSignal,
     run: (client: Client) => Promise<A>,
@@ -262,7 +263,10 @@ export class McpAuthorization {
     });
     const client = new Client({ name: "t3-code", version: "1" });
     try {
-      if (authorizationCode !== undefined) await transport.finishAuth(authorizationCode);
+      if (authorizationCode !== undefined) {
+        this.authorizationUrl = undefined;
+        await transport.finishAuth(authorizationCode);
+      }
       await client.connect(transport);
       return await run(client);
     } catch (error) {
