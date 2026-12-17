@@ -57,7 +57,8 @@ export function isTaskCancellable(task: IssueAutomationTask): boolean {
     (task.stage === "needs_human" &&
       (task.repairOfTaskId !== undefined ||
         task.workspaceSync?.status === "pending" ||
-        task.workspaceSync?.resolveAfterCommit === true)) ||
+        task.workspaceSync?.resolveAfterCommit === true ||
+        task.workspaceSync?.commentAfterCommit === true)) ||
     (isStageActive(task.stage) &&
       task.stage !== "pausing" &&
       (task.stage !== "cancelling" || task.lastError !== null))

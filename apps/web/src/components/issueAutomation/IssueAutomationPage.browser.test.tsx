@@ -702,6 +702,7 @@ it("confirms and syncs a repair from its diagnosis report", async () => {
   await expect.element(page.getByText("Synced to ZenTao")).not.toBeInTheDocument();
   expect(confirm).toHaveBeenCalledWith({
     taskId: repair.id,
+    intent: "confirm",
     workspaceBranch: "main",
     repairCommit: "repair",
     targetHead: "abc123def4567890",
@@ -719,6 +720,7 @@ it("confirms and syncs a repair from its diagnosis report", async () => {
   await page.getByRole("button", { name: "Confirm repair", exact: true }).click();
   expect(confirm).toHaveBeenLastCalledWith({
     taskId: repair.id,
+    intent: "confirm",
     workspaceBranch: "main",
     repairCommit: "published-repair",
     targetHead: "approved-target",

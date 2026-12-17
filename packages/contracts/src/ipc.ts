@@ -26,6 +26,8 @@ export interface ContextMenuItem<T extends string = string> {
   id: T;
   label: string;
   detail?: string;
+  /** Native Electron shortcut hint (display-only); suppresses appending `detail` to `label`. */
+  accelerator?: string;
   destructive?: boolean;
   disabled?: boolean;
   header?: boolean;
@@ -45,6 +47,7 @@ export interface ContextMenuItemSchemaType {
   readonly id: string;
   readonly label: string;
   readonly detail?: string;
+  readonly accelerator?: string;
   readonly destructive?: boolean;
   readonly disabled?: boolean;
   readonly header?: boolean;
@@ -59,6 +62,7 @@ export const ContextMenuItemSchema: Schema.Codec<ContextMenuItemSchemaType> = Sc
   id: Schema.String,
   label: Schema.String,
   detail: Schema.optionalKey(Schema.String),
+  accelerator: Schema.optionalKey(Schema.String),
   destructive: Schema.optionalKey(Schema.Boolean),
   disabled: Schema.optionalKey(Schema.Boolean),
   header: Schema.optionalKey(Schema.Boolean),

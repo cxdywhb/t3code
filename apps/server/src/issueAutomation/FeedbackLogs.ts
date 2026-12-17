@@ -1,7 +1,6 @@
 import type { EvidenceSource } from "./IssueEvidence.ts";
 import type { PlatformIssueDetail } from "./plugin/IssuePlatformPlugin.ts";
 
-const miot = "ym-rn-dev:ym-miot-platform-ops";
 const miwear = "ym-miwear-ops:miwear-feedback-export";
 const analyzer = "ym-rn-dev:ym-rn-log-analyzer";
 
@@ -82,32 +81,16 @@ export function feedbackSkillInstructions(
   plan: ReturnType<typeof feedbackLogPlan>,
   sources: ReadonlyArray<EvidenceSource>,
   directory: string | null,
+  allowedWearIds: readonly string[] = [],
 ) {
-  const { ids, tickets, rn, count } = plan;
+  const { ids, rn, count } = plan;
+  const wear = directory ? [...ids.miwear].filter((id) => allowedWearIds.includes(id)) : [];
   const downloads: string[] = [];
-  const home = [...ids.miot].filter((id) => !sources.some((s) => s.id === `feedback-${id}`));
-  if (count && !directory) {
-    downloads.push("本次跳过平台日志下载，直接根据已有材料诊断。");
-  } else {
-    if (home.length || tickets.size) {
-      if (home.length) downloads.push(`米家 IoT 用户反馈 ID ${home.join("、")}。`);
-      if (tickets.size)
-        downloads.push(
-          `米家工单 ${[...tickets].join("、")} 先只读查询详情，仅提取明确关联的用户反馈 ID。工单号的数字部分不可用作反馈 ID。`,
-        );
-      downloads.push(
-        `米家使用 $${miot} 核对产品、账号环境、Region 和反馈归属，按确认的反馈 ID 导出并下载日志。核对导出任务，不重复提交。`,
-      );
-    }
-    if (ids.miwear.size)
-      downloads.push(
-        `小米运动健康（穿戴）反馈 ${[...ids.miwear].join("、")} 用 $${miwear} 精确查询、下载并本地解密，按清单读取 decrypted/ 中的文件。`,
-      );
-    if (ids.unknown.size)
-      downloads.push(
-        `反馈 ${[...ids.unknown].join("、")} 需先根据工单、截图和项目上下文确认来源。仅对米家 IoT 使用 ${miot} 下载，对小米运动健康（穿戴）使用 ${miwear} 下载并解密。不得按数字猜平台或逐个平台试查。`,
-      );
-  }
+  if (wear.length)
+    downloads.push(
+      `仅允许对以下小米运动健康（穿戴）反馈使用 $${miwear} 精确查询、下载并本地解密，按清单读取 decrypted/ 中的文件。允许的编号为 ${wear.join("、")}。不得调用其他平台或查询其他编号。`,
+    );
+  else if (count) downloads.push("仅使用已有现场材料，不得自行查询、下载或解密平台日志。");
   const hasLog = sources.some((source) => source.kind === "log");
   if (!downloads.length && !hasLog) return "";
   return [

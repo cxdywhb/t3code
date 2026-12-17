@@ -652,7 +652,12 @@ export const IssueAutomationCancelTaskInput = Schema.Struct({
 });
 export type IssueAutomationCancelTaskInput = typeof IssueAutomationCancelTaskInput.Type;
 
+export function issueAutomationRepairIntent(sync: IssueAutomationWorkspaceSync | undefined) {
+  return sync?.blocker === "git_error" ? "retry" : "confirm";
+}
+
 export const IssueAutomationConfirmRepairInput = Schema.Struct({
+  intent: Schema.Literals(["retry", "confirm"]),
   taskId: IssueAutomationTaskId,
   workspaceBranch: Schema.optionalKey(Schema.String),
   repairCommit: Schema.optionalKey(TrimmedNonEmptyString),

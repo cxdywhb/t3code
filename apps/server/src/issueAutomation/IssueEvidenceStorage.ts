@@ -2,6 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
+import { feedbackExportReceipt } from "./IotFeedbackLog.ts";
 import { lock } from "proper-lockfile";
 import { IssueAutomationError } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -36,15 +37,6 @@ export const makeEvidenceInputs = (stateDir: string, taskId: string) =>
         : Effect.void,
   );
 
-// Older servers stored export receipts alongside the downloads that still need to expire.
-const feedbackExportReceipt = Schema.Struct({
-  taskId: Schema.optionalKey(Schema.String),
-  name: Schema.optionalKey(Schema.String),
-  submitted: Schema.optionalKey(Schema.String),
-  file: Schema.optionalKey(Schema.String),
-  downloadDirectory: Schema.optionalKey(Schema.String),
-  verifiedModel: Schema.optionalKey(Schema.String),
-});
 const decodeReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(feedbackExportReceipt));
 
 export async function pruneIssueEvidence(

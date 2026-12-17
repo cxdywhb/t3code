@@ -57,6 +57,7 @@ export function GlobalTerminalPanel({
   };
   return (
     <section
+      data-terminal-owner="global"
       className="flex h-full min-h-0 flex-col bg-background"
       aria-label={gt`Global terminal`}
     >

@@ -728,7 +728,8 @@ const make = Effect.gen(function* () {
       ORDER BY CASE WHEN stage NOT IN ('completed','needs_human','failed','cancelled')
         OR (stage = 'needs_human' AND (repair_of_task_id IS NOT NULL
           OR json_extract(workspace_sync_json,'$.status') = 'pending'
-          OR json_extract(workspace_sync_json,'$.resolveAfterCommit') = 1))
+          OR json_extract(workspace_sync_json,'$.resolveAfterCommit') = 1
+          OR json_extract(workspace_sync_json,'$.commentAfterCommit') = 1))
         THEN 1 ELSE 0 END DESC, created_at DESC, rowid DESC
       LIMIT 1`.pipe(
       Effect.map((rows) => rows[0]),

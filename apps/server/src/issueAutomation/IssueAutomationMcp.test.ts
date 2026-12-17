@@ -1,3 +1,4 @@
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { assert, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
@@ -8,6 +9,7 @@ import { vi } from "vite-plus/test";
 import {
   automaticMcpCallback,
   McpAuthorization,
+  McpConnectionError,
   parseMcpCallback,
   parseMcpUrl,
   readStoredOAuth,
@@ -169,21 +171,26 @@ it.effect(
                       : name === "bug_file_download"
                         ? { downloadUrl: endpoint.origin + "/signed-asset" }
                         : {
-                            bugs: [
-                              {
-                                id: "9",
-                                product: "5",
-                                title: "Something broke",
-                                status: "active",
-                                activatedDate: "2026-11-25 13:00:00",
-                                lastEditedDate: "2026-11-25 14:00:00",
-                              },
-                            ],
+                            bugs: Array.from({ length: 20 }, (_, index) => ({
+                              id: String(89 - (args.page - 1) * 20 - index),
+                              product: "5",
+                              title: "Something broke",
+                              status: "active",
+                              activatedDate: "2026-11-25 13:00:00",
+                            })),
                             productName: "App",
-                            pager: { recTotal: 1 },
                           };
                 result = {
-                  content: [{ type: "text", text: JSON.stringify({ source: "fixture", data }) }],
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify({
+                        source: "fixture",
+                        data,
+                        total: name === "search_bugs" ? 80 : undefined,
+                      }),
+                    },
+                  ],
                 };
                 break;
               }
@@ -229,6 +236,7 @@ it.effect(
             catch: (cause) => new IssueAutomationError({ operation, detail: String(cause) }),
           }),
       });
+      assert.isUndefined(session.authorizationUrl);
       assert.deepEqual(
         probe.scopes.map((scope) => scope.id),
         ["60", "5"],
@@ -254,14 +262,24 @@ it.effect(
       const page = yield* adapter.listIssues({
         scopeId: "5",
         browseType: "all",
-        page: 1,
+        page: 2,
         pageSize: 25,
         credentials,
       });
-      assert.equal(page.items[0]?.url, `${baseUrl}/bug-view-9.html`);
-      expect(page.items[0]?.reactivatedAt).toBe("2026-11-25T13:00:00+08:00");
+      assert.equal(page.items[0]?.url, `${baseUrl}/bug-view-64.html`);
+      assert.equal(page.total, 80);
+      assert.deepEqual(
+        page.items.map((issue) => issue.key),
+        Array.from({ length: 25 }, (_, i) => String(64 - i)),
+      );
       assert.deepEqual(grants, ["authorization_code", "refresh_token"]);
-      assert.deepEqual(toolsCalled, ["list_products", "list_products", "search_bugs"]);
+      assert.deepEqual(toolsCalled, [
+        "list_products",
+        "list_products",
+        "search_bugs",
+        "search_bugs",
+      ]);
+      expect(page.items[0]?.reactivatedAt).toBe("2026-11-25T13:00:00+08:00");
       const nextPage = yield* adapter.listIssues({
         scopeId: "60",
         browseType: "all",
@@ -343,3 +361,284 @@ it("uses automatic callbacks for HTTPS and loopback, with manual callbacks for p
     "manual",
   );
 });
+
+it.effect(
+  "handles ZenTao pagination totals, out-of-range clamping, missing totals and object bug maps",
+  () =>
+    Effect.gen(function* () {
+      const adapter = makeZenTaoPlatformPlugin();
+      const baseUrl = "https://bugs.example.test/zentao";
+      const makeCredentials = (
+        callTool: (name: string, args: Record<string, unknown>) => Record<string, unknown>,
+      ): PlatformCredentials => ({
+        mcpUrl: "https://mcp.example.test/zentao/mcp",
+        baseUrl,
+        withClient: (operation, run) =>
+          Effect.tryPromise({
+            try: () =>
+              run({
+                listTools: async () => ({
+                  tools: ["list_products", "search_bugs", "get_bug"].map((name) => ({ name })),
+                }),
+                callTool: async ({
+                  name,
+                  arguments: args,
+                }: {
+                  name: string;
+                  arguments?: Record<string, unknown>;
+                }) => ({
+                  content: [{ type: "text", text: JSON.stringify(callTool(name, args ?? {})) }],
+                }),
+              } as unknown as Client),
+            catch: (cause) => new IssueAutomationError({ operation, detail: String(cause) }),
+          }),
+      });
+
+      // 顶层 total 计算产品分页，以及 total 为 null 时回退 pager.pageTotal，空页提前止损
+      const productPages: number[] = [];
+      const topTotalProbe = yield* adapter.probeAndListScopes({
+        baseUrl,
+        withClient: makeCredentials((name, args) => {
+          assert.equal(name, "list_products");
+          const page = Number(args.page);
+          productPages.push(page);
+          return {
+            total: 35,
+            data: { products: page === 1 ? { 5: "App" } : { 60: "Newer product" } },
+          };
+        }).withClient,
+      });
+      assert.deepEqual(productPages, [1, 2]);
+      assert.deepEqual(
+        topTotalProbe.scopes.map((scope) => scope.id),
+        ["60", "5"],
+      );
+
+      const fallbackPages: number[] = [];
+      const nullTotalProbe = yield* adapter.probeAndListScopes({
+        baseUrl,
+        withClient: makeCredentials((name, args) => {
+          assert.equal(name, "list_products");
+          const page = Number(args.page);
+          fallbackPages.push(page);
+          return {
+            total: null,
+            data: {
+              products: page === 1 ? { 5: "App" } : {},
+              pager: { pageTotal: 5 },
+            },
+          };
+        }).withClient,
+      });
+      assert.deepEqual(fallbackPages, [1, 2]);
+      assert.deepEqual(
+        nullTotalProbe.scopes.map((scope) => scope.id),
+        ["5"],
+      );
+
+      // 越界页码即使禅道钳位返回末页数据，也应返回空列表而不重复输出
+      const clampedPages: number[] = [];
+      const clamped = yield* adapter.listIssues({
+        scopeId: "5",
+        browseType: "all",
+        page: 5,
+        pageSize: 25,
+        credentials: makeCredentials((name, args) => {
+          assert.equal(name, "search_bugs");
+          clampedPages.push(Number(args.page));
+          return {
+            total: 100,
+            data: {
+              bugs: Array.from({ length: 20 }, (_, index) => ({
+                id: String(20 - index),
+                product: "5",
+                title: "Clamped last page",
+                status: "active",
+              })),
+            },
+          };
+        }),
+      });
+      assert.deepEqual(clampedPages, [6]);
+      assert.deepEqual(clamped.items, []);
+      assert.equal(clamped.total, 100);
+
+      // 响应缺失 total 与 pager.recTotal 时，满页继续拉取，短页提前结束
+      const missingTotalPages: number[] = [];
+      const missingTotal = yield* adapter.listIssues({
+        scopeId: "5",
+        browseType: "all",
+        page: 2,
+        pageSize: 25,
+        credentials: makeCredentials((name, args) => {
+          assert.equal(name, "search_bugs");
+          const page = Number(args.page);
+          missingTotalPages.push(page);
+          return {
+            data: {
+              bugs: Array.from({ length: 20 }, (_, index) => ({
+                id: String(89 - (page - 1) * 20 - index),
+                product: "5",
+                title: "No total",
+                status: "active",
+              })),
+            },
+          };
+        }),
+      });
+      assert.deepEqual(missingTotalPages, [2, 3]);
+      assert.deepEqual(
+        missingTotal.items.map((issue) => issue.key),
+        Array.from({ length: 25 }, (_, i) => String(64 - i)),
+      );
+
+      const aligned = yield* adapter.listIssues({
+        scopeId: "5",
+        browseType: "all",
+        page: 1,
+        pageSize: 20,
+        credentials: makeCredentials((_, args) => ({
+          data: {
+            bugs: Array.from({ length: args.page === 1 ? 20 : 1 }, (_, i) => ({
+              id: String(41 - Number(args.page) * 20 - i),
+              product: "5",
+            })),
+          },
+        })),
+      });
+      assert.equal(aligned.items.length, 20);
+      assert.isAbove(aligned.total, 20);
+
+      // 空字符串 total 回退 pager.recTotal；对象形式 bugs 按 ID 降序切片且跨页去重
+      const objectBugs = yield* adapter.listIssues({
+        scopeId: "5",
+        browseType: "all",
+        page: 1,
+        pageSize: 30,
+        credentials: makeCredentials((name, args) => {
+          assert.equal(name, "search_bugs");
+          const page = Number(args.page);
+          const startId = page === 1 ? 80 : 60;
+          const bugs: Record<string, unknown> = {};
+          for (let index = 0; index < 20; index += 1) {
+            const id = String(startId - index);
+            bugs[id] = { id, product: "5", title: `Bug ${id}`, status: "active" };
+          }
+          return {
+            total: "",
+            data: {
+              bugs,
+              pager: { recTotal: 80 },
+            },
+          };
+        }),
+      });
+      assert.equal(objectBugs.total, 80);
+      assert.deepEqual(
+        objectBugs.items.map((issue) => issue.key),
+        Array.from({ length: 30 }, (_, i) => String(80 - i)),
+      );
+    }),
+);
+
+it.effect("preserves non-auth tool errors after exchanging an authorization code", () =>
+  Effect.gen(function* () {
+    const endpoint = parseMcpUrl("https://mcp.example.test/zentao/mcp");
+    const nonce = "exchange-error-state";
+    using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      switch (url.pathname) {
+        case "/.well-known/oauth-protected-resource/zentao/mcp":
+          return Response.json({
+            resource: endpoint.href,
+            authorization_servers: [`${endpoint.origin}/zentao`],
+          });
+        case "/.well-known/oauth-authorization-server/zentao":
+        case "/zentao/.well-known/oauth-authorization-server":
+          return Response.json({
+            issuer: `${endpoint.origin}/zentao`,
+            authorization_endpoint: `${endpoint.origin}/authorize`,
+            token_endpoint: `${endpoint.origin}/token`,
+            registration_endpoint: `${endpoint.origin}/register`,
+            response_types_supported: ["code"],
+            code_challenge_methods_supported: ["S256"],
+            token_endpoint_auth_methods_supported: ["none"],
+          });
+        case "/register":
+          return Response.json({
+            ...JSON.parse(String(init?.body)),
+            client_id: "registered-client",
+          });
+        case "/token":
+          return Response.json({
+            access_token: "fresh-token",
+            token_type: "Bearer",
+            refresh_token: "refresh-token",
+          });
+        case "/zentao/mcp": {
+          if (new Headers(init?.headers).get("authorization") !== "Bearer fresh-token") {
+            return new Response(null, {
+              status: 401,
+              headers: {
+                "www-authenticate": `Bearer resource_metadata="${endpoint.origin}/.well-known/oauth-protected-resource/zentao/mcp"`,
+              },
+            });
+          }
+          const request = JSON.parse(String(init?.body));
+          if (request.id === undefined) return new Response(null, { status: 202 });
+          const result =
+            request.method === "initialize"
+              ? {
+                  protocolVersion: request.params.protocolVersion,
+                  capabilities: { tools: {} },
+                  serverInfo: { name: "ZenTao fixture", version: "1" },
+                }
+              : request.method === "tools/list"
+                ? {
+                    tools: ["list_products", "search_bugs", "get_bug"].map((name) => ({
+                      name,
+                      inputSchema: { type: "object" },
+                    })),
+                  }
+                : {
+                    isError: true,
+                    content: [{ type: "text", text: JSON.stringify({ ok: false }) }],
+                  };
+          return Response.json({ jsonrpc: "2.0", id: request.id, result });
+        }
+        default:
+          throw new Error(`Unexpected route: ${url.pathname}`);
+      }
+    });
+
+    const redirectUri = automaticMcpCallback("http://127.0.0.1:5734");
+    if (!redirectUri) throw new Error("Missing test callback URI");
+    const session = new McpAuthorization(endpoint, nonce, undefined, redirectUri);
+    const signal = yield* Effect.abortSignal;
+    yield* Effect.promise(() =>
+      expect(session.withClient(signal, (client) => client.listTools())).rejects.toThrow(),
+    );
+    assert.isDefined(session.authorizationUrl);
+
+    const adapter = makeZenTaoPlatformPlugin();
+    let capturedCause: unknown;
+    const outcome = yield* Effect.result(
+      adapter.probeAndListScopes({
+        baseUrl: "https://bugs.example.test/zentao",
+        withClient: (operation, run) =>
+          Effect.tryPromise({
+            try: (abortSignal) => session.withClient(abortSignal, run, "user-approved"),
+            catch: (cause) => {
+              capturedCause = cause;
+              return new IssueAutomationError({ operation, detail: String(cause) });
+            },
+          }),
+      }),
+    );
+    assert.equal(outcome._tag, "Failure");
+    assert.isUndefined(session.authorizationUrl);
+    assert.instanceOf(capturedCause, McpConnectionError);
+    assert.equal(capturedCause.needsAuthorization, false);
+    assert.include(capturedCause.message, "list_products");
+  }),
+);

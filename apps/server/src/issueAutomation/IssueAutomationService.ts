@@ -11,6 +11,8 @@ import {
   CommandId,
   isIssueAutomationFeishuWebhook,
   issueAutomationRepairTargetHead,
+  issueAutomationRepairIntent,
+  issueAutomationRepairPreviewRange,
   isOrchestrationV2WorkActive,
   IssueAutomationConnectorId,
   IssueAutomationError,
@@ -99,6 +101,8 @@ import * as Stream from "effect/Stream";
 import { HttpClient } from "effect/http";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import { acquireIotFeedbackLog } from "./IotFeedbackLog.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import { ProjectionStoreThreadNotFoundError } from "../orchestration-v2/ProjectionStore.ts";
@@ -343,7 +347,8 @@ function blocksNewTask(task: IssueAutomationTask): boolean {
     !isTerminalStage(task.stage) ||
     ((task.repairOfTaskId !== undefined ||
       task.workspaceSync?.status === "pending" ||
-      task.workspaceSync?.resolveAfterCommit === true) &&
+      task.workspaceSync?.resolveAfterCommit === true ||
+      task.workspaceSync?.commentAfterCommit === true) &&
       task.stage === "needs_human")
   );
 }
@@ -362,7 +367,7 @@ function pollMarker(issue: PlatformIssueSummary) {
 function isNewActivation(activated: number, previous: IssueAutomationRepository.PollTask) {
   const completed = Date.parse(previous.completedAt ?? "");
   const marker = previous.remoteUpdatedMarker ? remoteTime(previous.remoteUpdatedMarker) : 0;
-  return activated > completed && activated > marker;
+  return Number.isFinite(activated) && activated > Math.max(completed || 0, marker || 0);
 }
 
 function shouldCheckPollDetail(
@@ -389,6 +394,18 @@ function canPollIssue(
       !comment.body.includes(ISSUE_AUTOMATION_COMMENT_MARKER) ||
       remoteTime(comment.createdAt) < activated,
   );
+}
+
+function checkWriteBackActivation(task: IssueAutomationTask, detail: PlatformIssueDetail) {
+  const marker = remoteTime(task.remoteUpdatedMarker ?? "") || Date.parse(task.createdAt);
+  if (detail.reactivatedAt && remoteTime(detail.reactivatedAt) > marker)
+    return Effect.fail(
+      new IssueAutomationError({
+        operation: "writeBack",
+        detail: "缺陷已重新激活，请重新诊断后再同步。",
+      }),
+    );
+  return Effect.void;
 }
 
 function requireSourceWriteAccess(
@@ -601,6 +618,22 @@ export class IssueAutomationService extends Context.Service<
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
+  const runner = yield* ProcessRunner.ProcessRunner;
+  const iotBindings = yield* Config.String("T3_ISSUE_IOT_BINDINGS").pipe(
+    Effect.orElseSucceed(() => "{}"),
+  );
+  const iotCommand = yield* Config.String("T3_ISSUE_IOT_CLI").pipe(
+    Effect.orElseSucceed(() => "iot-platform"),
+  );
+  const iotWorkers = yield* Semaphore.make(2);
+  const wearBindings = yield* Config.String("T3_ISSUE_MIWEAR_BINDINGS").pipe(
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(
+        Schema.fromJsonString(Schema.Record(Schema.String, Schema.Array(Schema.String))),
+      ),
+    ),
+    Effect.orElseSucceed((): Record<string, readonly string[]> => ({})),
+  );
   const pilotProfile = yield* Config.String("T3_ISSUE_EVIDENCE_PILOT_PROFILE").pipe(
     Effect.orElseSucceed(() => ""),
   );
@@ -983,7 +1016,9 @@ const make = Effect.gen(function* () {
             patch.completedAt !== undefined
               ? patch.completedAt
               : isTerminalStage(nextStage)
-                ? (latest.completedAt ?? at)
+                ? nextStage === "completed" && latest.stage !== "completed"
+                  ? at
+                  : (latest.completedAt ?? at)
                 : latest.completedAt,
         };
         yield* repo.upsertTask(updated).pipe(Effect.mapError(mapRepoErr("upsertTask")));
@@ -1094,9 +1129,44 @@ const make = Effect.gen(function* () {
         remaining -= size;
       }
     }
+    const bindingKey = task.execution
+      ? [task.connectorId, task.execution.instanceKey, task.scopeId].join("/")
+      : undefined;
+    if (!readOnly && bindingKey && directory && withinLimit && iotBindings !== "{}") {
+      for (const feedbackId of plan.ids.miot) {
+        if (sources.some((source) => source.id === "feedback-" + feedbackId)) continue;
+        const result = yield* Effect.result(
+          acquireIotFeedbackLog({
+            stateDir: config.stateDir,
+            bindingKey,
+            issueKey: detail.key,
+            feedbackId,
+            inputsDirectory: directory,
+            maxBytes: remaining,
+            workers: iotWorkers,
+            bindings: iotBindings,
+            command: iotCommand,
+            run: runner.run,
+          }),
+        );
+        if (result._tag === "Failure") continue;
+        remaining -= result.success.size;
+        sources.push({
+          id: "feedback-" + feedbackId,
+          kind: "log",
+          path: result.success.path,
+          feedbackVerified: true,
+        });
+      }
+    }
     const feedback = readOnly
       ? "只读诊断仅使用工单附件和已有的已核实日志，不调用平台技能采集新日志。缺少可选日志时用已有材料继续诊断，在报告中说明缺口，不要仅因此填写 blocked。"
-      : feedbackSkillInstructions(plan, sources, withinLimit ? directory : null);
+      : feedbackSkillInstructions(
+          plan,
+          sources,
+          withinLimit ? directory : null,
+          bindingKey ? wearBindings[bindingKey] : undefined,
+        );
     return { sources, feedback };
   }, Effect.scoped);
 
@@ -1589,6 +1659,7 @@ const make = Effect.gen(function* () {
               commentSyncedAt: writing.commentSyncedAt,
               message: "代码已提交，禅道问题已解决或已关闭。",
             };
+          yield* checkWriteBackActivation(task, detail);
           if (!connector.writeActions.includes("resolve"))
             return yield* new IssueAutomationError({
               operation: "resolveCommittedRepair",
@@ -1673,6 +1744,7 @@ const make = Effect.gen(function* () {
             scopeId: task.scopeId,
             issueKey: task.issueKey,
           });
+          yield* checkWriteBackActivation(task, detail);
           const comment = formatIssueAutomationWriteBackComment(task.diagnosisReport);
           // ZenTao timestamps have second precision and its HTML round trip changes paragraph spacing.
           const attempt = task.steps.find((step) => step.stage === "writing_back");
@@ -1822,6 +1894,10 @@ const make = Effect.gen(function* () {
         );
         if (!outcome) return sync;
         if (outcome.blocker === "git_busy" && outcome.confirmationHead) {
+          const previewTree =
+            confirmed && approvedHead === outcome.confirmationHead && approvedHead !== sync.base
+              ? issueAutomationRepairPreviewRange(initial).head
+              : undefined;
           const attempts =
             mode === "retry" && initial.waitingOn ? (initial.waitingOn.attempts ?? 0) + 1 : 0;
           if (attempts >= MAX_GIT_SYNC_RETRIES)
@@ -1834,9 +1910,10 @@ const make = Effect.gen(function* () {
           return {
             ...sync,
             ...outcome,
+            ...(previewTree ? { previewTree } : {}),
             waitingOn: {
               head: outcome.confirmationHead,
-              tree: sync.repair,
+              tree: previewTree ?? sync.repair,
               approved: confirmed,
               attempts,
             },
@@ -2646,7 +2723,8 @@ const make = Effect.gen(function* () {
                 { stage: "needs_human" },
                 { message: sync?.message ?? "未检测到可提交的修复，已保留禅道状态。" },
               );
-            if (sync.resolveAfterCommit) return yield* resolveCommittedRepair(current, sync);
+            if (sync.resolveAfterCommit)
+              return yield* withRepairClaim(current.id, resolveCommittedRepair(current, sync));
           }
 
           if (
@@ -2655,7 +2733,10 @@ const make = Effect.gen(function* () {
               policy.autoWriteComment &&
               connector.writeActions.includes("comment"))
           )
-            return yield* writeAutomaticComment(current, current.workspaceSync);
+            return yield* withRepairClaim(
+              current.id,
+              writeAutomaticComment(current, current.workspaceSync),
+            );
 
           return yield* updateTaskState(
             current,
@@ -2781,6 +2862,8 @@ const make = Effect.gen(function* () {
     });
   });
 
+  // 仅缓存已核实的列表版本，不改写用于判断重新激活的任务时间。
+  const checkedEdits = new Map<IssueAutomationTaskId, string>();
   const pollSingleProfile = Effect.fn("IssueAutomationService.pollSingleProfile")(function* (
     profileId: IssueAutomationProfileId,
     requireEnabled = false,
@@ -2867,7 +2950,14 @@ const make = Effect.gen(function* () {
         .getPollTask(connector.id, profile.scopeId, item.key, instanceKey)
         .pipe(Effect.mapError(mapRepoErr("getPollTask")));
       const previous = yield* pollTask;
-      if (previous && !shouldCheckPollDetail(item, previous)) {
+      const edit =
+        item.reactivatedAt === undefined && item.updatedAt
+          ? zenTaoTimestamp(item.updatedAt)
+          : undefined;
+      if (
+        previous &&
+        (!shouldCheckPollDetail(item, previous) || (edit && checkedEdits.get(previous.id) === edit))
+      ) {
         skippedCount += 1;
         continue;
       }
@@ -2878,6 +2968,17 @@ const make = Effect.gen(function* () {
       const detail =
         detailCheck._tag === "Success" ? { ...item, ...detailCheck.success } : undefined;
       if (!detail || !canPollIssue(detail, previous)) {
+        if (
+          detail &&
+          previous &&
+          edit &&
+          detail.status === "active" &&
+          zenTaoTimestamp(detail.updatedAt) === edit &&
+          !isNewActivation(remoteTime(detail.reactivatedAt ?? ""), previous)
+        ) {
+          if (checkedEdits.size >= 2048) checkedEdits.clear();
+          checkedEdits.set(previous.id, edit);
+        }
         skippedCount += 1;
         continue;
       }
@@ -4591,7 +4692,7 @@ const make = Effect.gen(function* () {
   const confirmRepair: IssueAutomationService["Service"]["confirmRepair"] = Effect.fn(
     "IssueAutomationService.confirmRepair",
   )(
-    function* ({ taskId, workspaceBranch, repairCommit, targetHead }) {
+    function* ({ taskId, workspaceBranch, repairCommit, targetHead, intent }) {
       const task = yield* repo.getTask(taskId).pipe(Effect.mapError(mapRepoErr("getTask")));
       if (
         task?.stage === "completed" &&
@@ -4611,6 +4712,11 @@ const make = Effect.gen(function* () {
       }
       if (task.repairConfirmedAt) return;
       let workspaceSync = task.workspaceSync;
+      if (intent !== issueAutomationRepairIntent(workspaceSync))
+        return yield* new IssueAutomationError({
+          operation: "confirmRepair",
+          detail: "同步状态已改变，请刷新后重新选择操作。",
+        });
       if (task.execution?.requiresWorkspaceSync && !workspaceSync)
         return yield* new IssueAutomationError({
           operation: "confirmRepair",
@@ -4687,7 +4793,7 @@ const make = Effect.gen(function* () {
             task,
             project,
             workspaceSync,
-            workspaceSync.blocker === "git_error" ? "retry" : "confirmed",
+            intent === "retry" ? "retry" : "confirmed",
           );
           if (workspaceSync.status === "pending") {
             const message = workspaceSync.message ?? "等待同步";
@@ -4756,6 +4862,7 @@ const make = Effect.gen(function* () {
         scopeId: task.scopeId,
         issueKey: task.issueKey,
       });
+      yield* checkWriteBackActivation(task, detail);
       if (resolvedBuild !== undefined) {
         if (
           detail.status !== "active" ||
@@ -4812,128 +4919,132 @@ const make = Effect.gen(function* () {
 
   const writeBack: IssueAutomationService["Service"]["writeBack"] = Effect.fn(
     "IssueAutomationService.writeBack",
-  )(function* (input) {
-    if (input.action.kind === "sync_repair") {
-      return yield* syncRepair(input.connectorId, input.action);
-    }
-    const found =
-      input.action.kind !== "create" && input.action.taskId !== undefined
-        ? yield* repo.getTask(input.action.taskId).pipe(Effect.mapError(mapRepoErr("getTask")))
-        : undefined;
-    if (found?.repairOfTaskId !== undefined) {
-      return yield* new IssueAutomationError({
-        operation: "writeBack",
-        detail: "请在修复报告中同步修复结果",
-      });
-    }
-    const linkedTask =
-      input.action.kind !== "create" &&
-      found?.connectorId === input.connectorId &&
-      found.issueKey === input.action.issueKey
-        ? found
-        : undefined;
-    if (input.action.kind !== "create" && input.action.taskId !== undefined && !linkedTask)
-      return yield* new IssueAutomationError({
-        operation: "writeBack",
-        detail: "任务与当前连接或缺陷不匹配。",
-      });
-    if (
-      linkedTask?.stage === "writing_back" &&
-      (linkedTask.workspaceSync?.resolveAfterCommit ||
-        linkedTask.workspaceSync?.commentAfterCommit) &&
-      (input.action.kind === "resolve" || input.action.kind === "comment")
-    )
-      return yield* new IssueAutomationError({
-        operation: "writeBack",
-        detail: "任务已有同步操作正在进行。",
-      });
-    const report = linkedTask?.diagnosisReport?.trim();
-    const action =
-      input.action.kind !== "create" && report && input.action.comment?.trim() === report
-        ? { ...input.action, comment: formatIssueAutomationWriteBackComment(report) }
-        : input.action;
-    if (
-      linkedTask?.stage === "needs_human" &&
-      linkedTask.actionMode === "auto_resolve" &&
-      linkedTask.workspaceSync?.resolveAfterCommit &&
-      linkedTask.workspaceSync.status === "committed" &&
-      action.kind === "resolve" &&
-      action.resolution === "fixed" &&
-      action.resolvedBuild
-    ) {
-      const sync = linkedTask.workspaceSync;
-      const manual = {
-        buildId: action.resolvedBuild,
-        ...(input.instanceKey ? { instanceKey: input.instanceKey } : {}),
-        ...(action.assignedTo ? { assignedTo: action.assignedTo } : {}),
-        ...(action.comment ? { comment: action.comment } : {}),
-      };
-      const result = yield* withRepairClaim(
-        linkedTask.id,
-        resolveCommittedRepair(linkedTask, sync, manual),
-      );
-      if (result.stage !== "completed")
+  )(
+    function* (input) {
+      if (input.action.kind === "sync_repair") {
+        return yield* syncRepair(input.connectorId, input.action);
+      }
+      const found =
+        input.action.kind !== "create" && input.action.taskId !== undefined
+          ? yield* repo.getTask(input.action.taskId).pipe(Effect.mapError(mapRepoErr("getTask")))
+          : undefined;
+      if (found?.repairOfTaskId !== undefined) {
         return yield* new IssueAutomationError({
           operation: "writeBack",
-          detail: result.lastError ?? "禅道写回未完成。",
+          detail: "请在修复报告中同步修复结果",
         });
-      return { ok: true };
-    }
-    const { connector, plugin, credentials } = yield* readConnectorCredentials(
-      input.connectorId,
-      action.kind === "create" ? action.scopeId : linkedTask?.scopeId,
-      linkedTask,
-      input.instanceKey,
-    );
-    if (!linkedTask && (connector.bindingVersion ?? 0) > 0 && input.instanceKey === undefined)
-      return yield* new IssueAutomationError({
-        operation: "writeBack",
-        detail: "请刷新客户端，确认当前实例后再操作。",
-      });
-    if (linkedTask) {
-      const detail = yield* plugin.getIssueDetail({
-        credentials,
-        scopeId: linkedTask.scopeId,
-        issueKey: linkedTask.issueKey,
-      });
+      }
+      const linkedTask =
+        input.action.kind !== "create" &&
+        found?.connectorId === input.connectorId &&
+        found.issueKey === input.action.issueKey
+          ? found
+          : undefined;
+      if (input.action.kind !== "create" && input.action.taskId !== undefined && !linkedTask)
+        return yield* new IssueAutomationError({
+          operation: "writeBack",
+          detail: "任务与当前连接或缺陷不匹配。",
+        });
       if (
-        action.kind === "resolve" &&
-        linkedTask.workspaceSync?.resolveAfterCommit &&
-        linkedTask.stateSyncedAt &&
-        (detail.status === "resolved" || detail.status === "closed")
+        linkedTask?.stage === "writing_back" &&
+        (input.action.kind === "resolve" || input.action.kind === "comment")
       )
+        return yield* new IssueAutomationError({
+          operation: "writeBack",
+          detail: "任务已有同步操作正在进行。",
+        });
+      const report = linkedTask?.diagnosisReport?.trim();
+      const action =
+        input.action.kind !== "create" && report && input.action.comment?.trim() === report
+          ? { ...input.action, comment: formatIssueAutomationWriteBackComment(report) }
+          : input.action;
+      if (
+        linkedTask?.stage === "needs_human" &&
+        linkedTask.actionMode === "auto_resolve" &&
+        linkedTask.workspaceSync?.resolveAfterCommit &&
+        linkedTask.workspaceSync.status === "committed" &&
+        action.kind === "resolve" &&
+        action.resolution === "fixed" &&
+        action.resolvedBuild
+      ) {
+        const sync = linkedTask.workspaceSync;
+        const manual = {
+          buildId: action.resolvedBuild,
+          ...(input.instanceKey ? { instanceKey: input.instanceKey } : {}),
+          ...(action.assignedTo ? { assignedTo: action.assignedTo } : {}),
+          ...(action.comment ? { comment: action.comment } : {}),
+        };
+        const result = yield* resolveCommittedRepair(linkedTask, sync, manual);
+        if (result.stage !== "completed")
+          return yield* new IssueAutomationError({
+            operation: "writeBack",
+            detail: result.lastError ?? "禅道写回未完成。",
+          });
         return { ok: true };
-    }
-    if (
-      (linkedTask?.actionMode === "auto_resolve" || linkedTask?.execution?.requiresWorkspaceSync) &&
-      action.kind === "resolve" &&
-      linkedTask.workspaceSync?.status !== "committed"
-    )
-      return yield* new IssueAutomationError({
-        operation: "writeBack",
-        detail: "代码同步并提交成功后，才能从修复任务标记已解决。",
-      });
-    if (linkedTask && action.kind === "resolve")
-      yield* verifyCommittedRepair(linkedTask, linkedTask.workspaceSync);
-    const result = yield* plugin.writeBack({ credentials, action });
-
-    if (result.ok && linkedTask && action.kind !== "create") {
-      const syncedAt = yield* nowIso;
-      yield* updateTaskState(
+      }
+      const { connector, plugin, credentials } = yield* readConnectorCredentials(
+        input.connectorId,
+        action.kind === "create" ? action.scopeId : linkedTask?.scopeId,
         linkedTask,
-        {
-          ...(action.kind === "comment" || action.comment ? { commentSyncedAt: syncedAt } : {}),
-          ...(action.kind !== "comment" ? { stateSyncedAt: syncedAt } : {}),
-        },
-        {
-          stage: linkedTask.stage,
-          message: `已向平台执行写入动作: ${action.kind}`,
-        },
+        input.instanceKey,
       );
-    }
+      if (!linkedTask && (connector.bindingVersion ?? 0) > 0 && input.instanceKey === undefined)
+        return yield* new IssueAutomationError({
+          operation: "writeBack",
+          detail: "请刷新客户端，确认当前实例后再操作。",
+        });
+      if (linkedTask) {
+        const detail = yield* plugin.getIssueDetail({
+          credentials,
+          scopeId: linkedTask.scopeId,
+          issueKey: linkedTask.issueKey,
+        });
+        if (action.kind === "resolve" || action.kind === "comment")
+          yield* checkWriteBackActivation(linkedTask, detail);
+        if (
+          action.kind === "resolve" &&
+          linkedTask.workspaceSync?.resolveAfterCommit &&
+          linkedTask.stateSyncedAt &&
+          (detail.status === "resolved" || detail.status === "closed")
+        )
+          return { ok: true };
+      }
+      if (
+        (linkedTask?.actionMode === "auto_resolve" ||
+          linkedTask?.execution?.requiresWorkspaceSync) &&
+        action.kind === "resolve" &&
+        linkedTask.workspaceSync?.status !== "committed"
+      )
+        return yield* new IssueAutomationError({
+          operation: "writeBack",
+          detail: "代码同步并提交成功后，才能从修复任务标记已解决。",
+        });
+      if (linkedTask && action.kind === "resolve")
+        yield* verifyCommittedRepair(linkedTask, linkedTask.workspaceSync);
+      const result = yield* plugin.writeBack({ credentials, action });
 
-    return result;
-  });
+      if (result.ok && linkedTask && action.kind !== "create") {
+        const syncedAt = yield* nowIso;
+        yield* updateTaskState(
+          linkedTask,
+          {
+            ...(action.kind === "comment" || action.comment ? { commentSyncedAt: syncedAt } : {}),
+            ...(action.kind !== "comment" ? { stateSyncedAt: syncedAt } : {}),
+          },
+          {
+            stage: linkedTask.stage,
+            message: `已向平台执行写入动作: ${action.kind}`,
+          },
+        );
+      }
+
+      return result;
+    },
+    (effect, { action }) =>
+      (action.kind === "resolve" || action.kind === "comment") && action.taskId !== undefined
+        ? withRepairClaim(action.taskId, effect)
+        : effect,
+  );
 
   const subscribe: IssueAutomationService["Service"]["subscribe"] = Stream.unwrap(
     Effect.gen(function* () {
@@ -4974,4 +5085,5 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(IssueAutomationService, make).pipe(
   Layer.provide(UserInputAdmission.layer),
+  Layer.provide(ProcessRunner.layer),
 );

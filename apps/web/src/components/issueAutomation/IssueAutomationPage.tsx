@@ -3,6 +3,7 @@ import {
   IssueAutomationStage,
   issueAutomationRepairPreviewRange,
   issueAutomationRepairTargetHead,
+  issueAutomationRepairIntent,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
@@ -1048,6 +1049,7 @@ export function IssueAutomationPage() {
       environmentId,
       input: {
         taskId: task.id,
+        intent: issueAutomationRepairIntent(task.workspaceSync),
         ...(task.workspaceSync
           ? {
               workspaceBranch: task.workspaceSync.branch,

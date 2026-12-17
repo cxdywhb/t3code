@@ -277,17 +277,21 @@ describe("optional feedback log skills", () => {
     ]);
     expect([...request.ids.miot]).toEqual(["5412"]);
     expect([...request.ids.miwear]).toEqual(["8123", "5412"]);
-    const prompt = feedbackSkillInstructions(request, [], "/private/logs");
+    expect(feedbackSkillInstructions(request, [], "/private/logs")).not.toContain(
+      "feedback-export",
+    );
+    const prompt = feedbackSkillInstructions(request, [], "/private/logs", ["8123", "9999"]);
+    expect(prompt).toContain("8123");
+    expect(prompt).not.toMatch(/5412|9999|platform-ops/);
     expect(prompt).toContain("$ym-miwear-ops:miwear-feedback-export ");
     expect(prompt).not.toContain("secret");
   });
-  it("looks up a linked IoT ticket without exporting its numeric suffix as feedback", () => {
+  it("never authorizes a linked IoT ticket as a feedback ID", () => {
     const request = plan("https://iot.mi.com/fe-op/personalCenter/feedback/IOT-1278");
     expect([...request.tickets]).toEqual(["IOT-1278"]);
     expect(request.ids.miot.size).toBe(0);
     const prompt = feedbackSkillInstructions(request, [], "/private/logs");
-    expect(prompt).toContain("IOT-1278");
-    expect(prompt).toContain("$ym-rn-dev:ym-miot-platform-ops ");
+    expect(prompt).not.toMatch(/1278|platform-ops|feedback-export/);
   });
   it("uses the updated feedback number without reviving a superseded one", () => {
     const updated = plan("反馈 ID 12", "小米运动健康", ["没有日志", "已补充反馈日志ID：39"]);

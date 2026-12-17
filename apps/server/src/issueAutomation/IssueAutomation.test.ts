@@ -673,6 +673,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       availableUsers: [],
       comments: [],
     };
+    let detailReads = 0;
     const plugin: IssuePlatformPlugin = {
       kind: platform,
       descriptor: {
@@ -741,6 +742,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         Effect.succeed((maxBytes ?? 0) - (issueKey === "budget-short" ? 1 : 0)),
       findIssueByKey: ({ issueKey }) => Effect.succeed({ ...detail, key: issueKey }),
       getIssueDetail: ({ issueKey }) => {
+        detailReads++;
         if (issueKey.startsWith("budget-"))
           return Effect.succeed({
             ...detail,
@@ -1324,7 +1326,10 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         expect((yield* pollAgain).enqueuedCount, stage).toBe(0);
       }
       yield* repository.upsertTask({ ...first, stage: "completed", lastError: null });
+      const readsBeforeEdit = detailReads;
       expect((yield* pollAgain).enqueuedCount).toBe(0);
+      expect((yield* pollAgain).enqueuedCount).toBe(0);
+      expect(detailReads - readsBeforeEdit).toBe(1);
       yield* repository.upsertTask({
         ...first,
         stage: "completed",
@@ -1348,6 +1353,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       };
       detail = {
         ...detail,
+        updatedAt: "2026-11-25T00:01:00.000Z",
         reactivatedAt: detail.updatedAt,
         comments: [{ ...comment, createdAt: detail.updatedAt }],
       };
@@ -1359,6 +1365,13 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       });
       expect((yield* pollAgain).enqueuedCount).toBe(0);
       detail = { ...detail, comments: [comment] };
+      yield* repository.upsertTask({
+        ...first,
+        stage: "completed",
+        lastError: null,
+        completedAt: null,
+        remoteUpdatedMarker: "0000-00-00 00:00:00",
+      });
       const polls = yield* Effect.all([pollAgain, pollAgain], { concurrency: "unbounded" });
       expect(polls.map((result) => result.enqueuedCount).sort()).toEqual([0, 1]);
       const [updatedTask] = yield* repository.listIssueTasks(
@@ -1589,12 +1602,14 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         });
       expect((yield* Effect.result(sync(true)))._tag).toBe("Failure");
       expect(writeBacks).toEqual([]);
-      expect((yield* Effect.result(service.confirmRepair({ taskId: repair.id })))._tag).toBe(
-        "Failure",
-      );
+      expect(
+        (yield* Effect.result(service.confirmRepair({ intent: "confirm", taskId: repair.id })))
+          ._tag,
+      ).toBe("Failure");
       expect(
         (yield* Effect.result(
           service.confirmRepair({
+            intent: "confirm",
             taskId: repair.id,
             workspaceBranch: "main",
             repairCommit: "repair",
@@ -1604,6 +1619,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       ).toBe("Failure");
       const confirmTarget = (targetHead: string) =>
         service.confirmRepair({
+          intent: "confirm",
           taskId: repair.id,
           workspaceBranch: "main",
           repairCommit: "resolved",
@@ -1675,8 +1691,13 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         ...ordinary
       } = (yield* repository.getTask(repair.id))!;
       const replayId = IssueAutomationTaskId.make("approved-workspace-replay");
-      const replay = (targetHead: string, repairCommit: string) =>
+      const replay = (
+        targetHead: string,
+        repairCommit: string,
+        intent: "confirm" | "retry" = "confirm",
+      ) =>
         service.confirmRepair({
+          intent,
           taskId: replayId,
           workspaceBranch: "main",
           targetHead,
@@ -1693,7 +1714,11 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           waitingOn: { head: movedHead, tree: "tree", approved: false },
         },
       });
-      yield* service.confirmRepair({ taskId: replayId, workspaceBranch: "main" });
+      yield* service.confirmRepair({
+        intent: "confirm",
+        taskId: replayId,
+        workspaceBranch: "main",
+      });
       expect(confirmedHeads.at(-1)).toBe("A");
       expect(yield* repository.getTask(replayId)).toMatchObject({
         stage: "needs_human",
@@ -1712,7 +1737,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           confirmationHead: "A",
         },
       });
-      yield* replay("A", "resolved");
+      yield* replay("A", "resolved", "retry");
       expect(confirmedHeads).toHaveLength(confirmations);
       expect((yield* repository.getTask(replayId))?.workspaceSync).toMatchObject({
         status: "pending",
@@ -1728,6 +1753,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         },
       });
       const beforeReplay = confirmedHeads.length;
+      expect((yield* Effect.result(replay("C", "resolved", "retry")))._tag).toBe("Failure");
       expect((yield* Effect.result(replay("A", "resolved")))._tag).toBe("Failure");
       expect(confirmedHeads).toHaveLength(beforeReplay);
       yield* repository.upsertTask({
@@ -1772,9 +1798,10 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       const detachedId = IssueAutomationTaskId.make("detached-repair");
       const { repairConfirmedAt: _notConfirmed, ...detached } = unpublished;
       yield* repository.upsertTask({ ...detached, id: detachedId, stage: "needs_human" });
-      expect((yield* Effect.result(service.confirmRepair({ taskId: detachedId })))._tag).toBe(
-        "Failure",
-      );
+      expect(
+        (yield* Effect.result(service.confirmRepair({ intent: "confirm", taskId: detachedId })))
+          ._tag,
+      ).toBe("Failure");
       yield* service.cancelTask({ taskId: detachedId });
       expect((yield* repository.getTask(detachedId))?.stage).toBe("cancelled");
       const cancelledWaitId = IssueAutomationTaskId.make("cancel-waiting-workspace");
@@ -1826,6 +1853,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       expect(writeBacks).toEqual([]);
       const confirmMain = () =>
         service.confirmRepair({
+          intent: "confirm",
           taskId: autoMain.id,
           workspaceBranch: "main",
           targetHead: "main-head",
@@ -1844,6 +1872,11 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       expect((yield* Effect.result(confirmMain()))._tag).toBe("Failure");
       expect(writeBacks).toHaveLength(beforeSwap);
       yield* repository.upsertConnector(connector);
+      const beforeReactivation = detail;
+      detail = { ...detail, reactivatedAt: "2030-01-01T00:00:00Z" };
+      expect((yield* Effect.result(confirmMain()))._tag).toBe("Failure");
+      expect(writeBacks).toHaveLength(beforeSwap);
+      detail = beforeReactivation;
       holdWriteBack = true;
       const writing = yield* confirmMain().pipe(Effect.forkChild);
       yield* Deferred.await(writeStarted);
@@ -2054,10 +2087,15 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       };
       expect(
         (yield* Effect.result(
-          service.confirmRepair({ taskId: blocked.id, ...pinnedRepair, repairCommit: "other" }),
+          service.confirmRepair({
+            intent: "confirm",
+            taskId: blocked.id,
+            ...pinnedRepair,
+            repairCommit: "other",
+          }),
         ))._tag,
       ).toBe("Failure");
-      yield* service.confirmRepair({ taskId: blocked.id, ...pinnedRepair });
+      yield* service.confirmRepair({ intent: "confirm", taskId: blocked.id, ...pinnedRepair });
       expect(yield* repository.getTask(blocked.id)).toMatchObject({
         stage: "completed",
         workspaceSync: { status: "committed" },
@@ -2080,7 +2118,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       });
       expect(exhausted?.waitingOn).toBeUndefined();
       gitBusy = false;
-      yield* service.confirmRepair({ taskId: locked.id, ...pinnedRepair });
+      yield* service.confirmRepair({ intent: "retry", taskId: locked.id, ...pinnedRepair });
       expect((yield* repository.getTask(locked.id))?.stage).toBe("completed");
       expect(startedMessages).toHaveLength(launchesBeforeRetry);
 
@@ -2117,12 +2155,20 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       acceptsWriteBack = false;
       expect(
         (yield* Effect.result(
-          service.confirmRepair({ taskId: waitingComment.id, ...pinnedRepair }),
+          service.confirmRepair({ intent: "confirm", taskId: waitingComment.id, ...pinnedRepair }),
         ))._tag,
       ).toBe("Failure");
       acceptsWriteBack = true;
       const unconfirmed = (yield* repository.getTask(waitingComment.id))!;
       expect(unconfirmed.stage).toBe("needs_human");
+      const duplicate = yield* service.analyzeIssues({
+        connectorId: connector.id,
+        scopeId: scope.id,
+        scopeName: scope.name,
+        issueKeys: ["2871"],
+      });
+      expect(duplicate.tasks).toHaveLength(0);
+      yield* TestClock.adjust("1 second");
       const sent = writeBacks[0]!;
       if (sent.kind !== "comment") throw new Error("Expected an automatic comment");
       const beforeRetry = detail;
@@ -2136,13 +2182,24 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
           },
         ],
       };
-      yield* service.confirmRepair({ taskId: waitingComment.id, ...pinnedRepair });
+      yield* service.confirmRepair({
+        intent: "confirm",
+        taskId: waitingComment.id,
+        ...pinnedRepair,
+      });
       detail = beforeRetry;
+      expect((yield* repository.getTask(waitingComment.id))?.completedAt).not.toBe(
+        unconfirmed.completedAt,
+      );
       expect(yield* repository.getTask(waitingComment.id)).toMatchObject({
         stage: "completed",
         commentSyncedAt: expect.any(String),
       });
-      yield* service.confirmRepair({ taskId: waitingComment.id, ...pinnedRepair });
+      yield* service.confirmRepair({
+        intent: "confirm",
+        taskId: waitingComment.id,
+        ...pinnedRepair,
+      });
       expect(writeBacks).toMatchObject([{ kind: "comment", issueKey: "2871" }]);
       writeBacks.length = 0;
       targetBranch = "main";
@@ -2427,12 +2484,14 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       yield* preparePending("unrelated-B", false, routedProject.id);
       const pendingA = yield* service
         .confirmRepair({
+          intent: "confirm",
           taskId: IssueAutomationTaskId.make("conflict-A"),
           workspaceBranch: "feature",
         })
         .pipe(Effect.forkChild);
       yield* Deferred.await(resolverWaiting);
       yield* service.confirmRepair({
+        intent: "confirm",
         taskId: IssueAutomationTaskId.make("unrelated-B"),
         workspaceBranch: "main",
       });
@@ -2456,7 +2515,11 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
       const writesBeforeDiscard = writeBacks.length;
       expect(
         (yield* Effect.result(
-          service.confirmRepair({ taskId: discardedId, workspaceBranch: "main" }),
+          service.confirmRepair({
+            intent: "confirm",
+            taskId: discardedId,
+            workspaceBranch: "main",
+          }),
         ))._tag,
       ).toBe("Failure");
       expect(yield* repository.getTask(discardedId)).toMatchObject({
