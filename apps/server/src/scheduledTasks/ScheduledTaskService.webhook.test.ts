@@ -26,6 +26,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import { FeishuBaseConnection } from "../feishuBase/FeishuBaseConnection.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
@@ -103,6 +104,8 @@ const withService = <A, E>(
     readonly gate?: Deferred.Deferred<void>;
     readonly gateForTask?: (input: LaunchInput) => Deferred.Deferred<void> | undefined;
     readonly relayHookBaseUrl?: string;
+    readonly feishuHookBaseUrl?: string;
+    readonly access?: { instruction: string } | { error: string };
     readonly sql?: SqlClient.SqlClient;
     readonly workers?: Map<string, Effect.Effect<void>>;
     readonly policy?: ManagedPolicyDocument;
@@ -182,8 +185,14 @@ const withService = <A, E>(
       }),
       Layer.succeed(
         ScheduledTaskService.ScheduledTaskWebhookOrigin,
-        Effect.succeed({ relayHookBaseUrl: options.relayHookBaseUrl ?? null }),
+        Effect.succeed({
+          relayHookBaseUrl: options.relayHookBaseUrl ?? null,
+          feishuHookBaseUrl: options.feishuHookBaseUrl ?? null,
+        }),
       ),
+      Layer.mock(FeishuBaseConnection)({
+        prepareTask: Effect.succeed(options.access ?? { error: "No Feishu access" }),
+      }),
       ManagedPolicy.layerTest(options.policy),
     );
     return yield* Effect.gen(function* () {
@@ -930,7 +939,7 @@ it.effect(
               type: "webhook",
               filters: [
                 { path: "body.record_id", op: "startsWith", value: "rec" },
-                { path: "body.fields.fldProject", op: "equals", value: "S400" },
+                { path: "body.fields.fldProject", op: "equals", value: "Project Alpha" },
               ],
               dedupe: { replayKey: "{{body.record_id}}" },
             },
@@ -951,7 +960,7 @@ it.effect(
         );
         assert.deepInclude(wrongProject, { _tag: "accepted", outcome: "filtered" });
         const matchingBody =
-          '{"record_id":"recExample","fields":{"fldProject":"S400"},"description":"unreferenced input"}';
+          '{"record_id":"recExample","fields":{"fldProject":"Project Alpha"},"description":"unreferenced input"}';
         const accepted = yield* service.triggerWebhook(request(matchingBody));
         assert.deepInclude(accepted, { _tag: "accepted", outcome: "accepted" });
         const run = yield* Queue.take(launches);
@@ -967,4 +976,59 @@ it.effect(
         );
       }),
     ),
+);
+
+it.effect("keeps Feishu task URLs on Funnel and other tasks on their own relay", () =>
+  withService(
+    ({ service }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(
+          yield* webhookTaskInput({ id: "scheduled-task:feishu-base:demo" }),
+        );
+        const { task: other } = yield* service.upsert(yield* webhookTaskInput());
+        assert.equal(task.webhook?.url, `https://mac.example.ts.net:8443${task.webhook?.path}`);
+        assert.isTrue(other.webhook?.url?.startsWith("https://relay.example/hooks/"));
+      }),
+    {
+      feishuHookBaseUrl: "https://mac.example.ts.net:8443/api/hooks",
+      relayHookBaseUrl: "https://relay.example/hooks",
+    },
+  ),
+);
+
+it.effect("stops before launching a Feishu task when the selected login expires", () =>
+  withService(
+    ({ service, launches, sql }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(
+          yield* webhookTaskInput({ id: "scheduled-task:feishu-base:expired" }),
+        );
+        yield* waitForSpan(
+          service.triggerWebhook(requestFor(task)),
+          "ScheduledTaskService.runWebhookDelivery",
+        );
+        assert.equal(yield* Queue.size(launches), 0);
+        assert.equal((yield* service.list()).tasks[0]?.lastRunError, "Reauthorize MCP");
+        const [delivery] = yield* sql`SELECT outcome, error FROM scheduled_task_webhook_deliveries`;
+        assert.equal(delivery?.outcome, "dispatch_failed");
+        assert.equal(delivery?.error, "Reauthorize MCP");
+      }),
+    { access: { error: "Reauthorize MCP" } },
+  ),
+);
+
+it.effect("passes the verified channel to Feishu task runs without changing the saved prompt", () =>
+  withService(
+    ({ service, launches }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(
+          yield* webhookTaskInput({ id: "scheduled-task:feishu-base:verified" }),
+        );
+        yield* service.triggerWebhook(requestFor(task));
+        const text = (yield* Queue.take(launches)).initialMessage?.text;
+        assert.isTrue(text?.startsWith("Use selected MCP only\n\nReview this PR:"));
+        assert.equal((yield* service.list()).tasks[0]?.prompt, task.prompt);
+      }),
+    { access: { instruction: "Use selected MCP only" } },
+  ),
 );

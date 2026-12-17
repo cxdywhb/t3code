@@ -51,6 +51,7 @@ import {
   gatewayOffImpact,
   groupMcpServers,
   isAgentMcpServerInT3,
+  pluginDirectoryChange,
   mcpServerNote,
   sortAgentMcpServers,
   type McpServerGroup,
@@ -160,6 +161,8 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
           canAdd={canEdit}
           addLockedReason={addLockedReason}
           editDisabledReason={editDisabledReason}
+          onEdit={servers.edit}
+          lockedReason={lockedReason}
           onImport={servers.importServer}
         />
       ) : null}
@@ -781,6 +784,8 @@ function AgentMcpServerRows({
   canAdd,
   addLockedReason,
   editDisabledReason,
+  onEdit,
+  lockedReason,
   onImport,
 }: {
   readonly environmentId: EnvironmentId;
@@ -788,6 +793,8 @@ function AgentMcpServerRows({
   readonly canAdd: boolean;
   readonly addLockedReason: string | undefined;
   readonly editDisabledReason: string | undefined;
+  readonly onEdit: (name: string, config: McpServerConfig) => void;
+  readonly lockedReason: (name: string) => string | undefined;
   readonly onImport: (server: AgentMcpServer, name: string) => void;
 }) {
   const gt = useGT();
@@ -917,6 +924,8 @@ function AgentMcpServerRows({
         </div>
         {servers.map((server, index) => {
           const added = isAgentMcpServerInT3(server, configs);
+          const saved = configs[server.name];
+          const change = !added && pluginDirectoryChange(server, saved);
           const unsupported = server.transport === undefined;
           const quiet = added || unsupported;
           const compactSources = formatAgentSourcesCompact(server.sources);
@@ -945,7 +954,14 @@ function AgentMcpServerRows({
 
               <div className="col-start-1 row-start-2 min-w-0 @min-[42rem]/tools-table:col-start-2 @min-[42rem]/tools-table:row-start-1">
                 {summary !== undefined ? (
-                  <ServerAddressText summary={summary} />
+                  <>
+                    <ServerAddressText summary={summary} />
+                    {change && (
+                      <p className="text-xs text-warning" role="status">
+                        {gt`Saved plugin version ${{ previous: change.from }} differs from detected version ${{ current: change.to }}. If the old folder was removed, tasks will fail to start this server.`}
+                      </p>
+                    )}
+                  </>
                 ) : server.unsupported === "sse" ? (
                   <span className="block truncate text-xs leading-5 text-muted-foreground">
                     <T>SSE transport</T>
@@ -970,7 +986,21 @@ function AgentMcpServerRows({
               </div>
 
               <div className="col-start-2 row-span-3 row-start-1 flex items-center justify-end @min-[42rem]/tools-table:col-start-4 @min-[42rem]/tools-table:row-span-1">
-                {added ? (
+                {change && saved ? (
+                  <EditControl
+                    lockedReason={lockedReason(server.name)}
+                    disabledReason={editDisabledReason}
+                  >
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!canAdd}
+                      onClick={() => onEdit(server.name, { ...saved, transport: change.transport })}
+                    >
+                      <T>Update folder</T>
+                    </Button>
+                  </EditControl>
+                ) : added ? (
                   <SharedTooltipTrigger
                     render={
                       <span className="inline-flex cursor-default items-center gap-1 text-xs leading-5 text-muted-foreground" />

@@ -8,77 +8,19 @@ import {
 import { AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
+import { userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { serverEnvironment } from "~/state/server";
 import { act, render } from "../../../test/render";
 import { FeishuBasePage } from "./FeishuBasePage";
 
-const { configured, auth, openAuthPrompt, readCachedTask, readSettings, reconcile, run } =
-  vi.hoisted(() => {
-    let signedIn = false;
-    const listeners = new Set<() => void>();
-    return {
-      configured: vi.fn(() => false),
-      auth: {
-        read: () => signedIn,
-        subscribe: (listener: () => void) => {
-          listeners.add(listener);
-          return () => {
-            listeners.delete(listener);
-          };
-        },
-        set: (value: boolean) => {
-          signedIn = value;
-          for (const listener of listeners) listener();
-        },
-      },
-      openAuthPrompt: vi.fn(),
-      readCachedTask: vi.fn<() => { tasks: Array<{ webhook: { url: string | null } }> }>(() => ({
-        tasks: [],
-      })),
-      readSettings: vi.fn<() => ServerSettings | undefined>(() => undefined),
-      reconcile: vi.fn(),
-      run: vi.fn(),
-    };
-  });
-
-vi.mock("~/env", async (original) => ({
-  ...(await original<typeof import("~/env")>()),
-  isElectron: true,
+const { readCachedTask, readSettings, run } = vi.hoisted(() => ({
+  readCachedTask: vi.fn<() => { tasks: Array<{ webhook: { url: string | null } }> }>(() => ({
+    tasks: [],
+  })),
+  readSettings: vi.fn<() => ServerSettings | undefined>(() => undefined),
+  run: vi.fn(),
 }));
-vi.mock("~/cloud/publicConfig", async (original) => ({
-  ...(await original<typeof import("~/cloud/publicConfig")>()),
-  hasCloudPublicConfig: configured,
-}));
-vi.mock("@clerk/react", async (original) => {
-  const { useSyncExternalStore } = await import("react");
-  return {
-    ...(await original<typeof import("@clerk/react")>()),
-    useAuth: () => ({
-      isLoaded: true,
-      isSignedIn: useSyncExternalStore(auth.subscribe, auth.read),
-    }),
-    useUser: () => ({
-      user: useSyncExternalStore(auth.subscribe, auth.read)
-        ? { primaryEmailAddress: { emailAddress: "owner@example.test" } }
-        : null,
-    }),
-  };
-});
-vi.mock("../clerk/useT3ConnectAuthPrompt", () => ({
-  useT3ConnectAuthPrompt: () => ({ openAuthPrompt }),
-}));
-vi.mock("../clerk/clerkLoadFailure", () => ({ useClerkLoadFailed: () => false }));
-vi.mock("~/cloud/useT3ConnectTurnOn", () => ({ useT3ConnectTurnOn: () => ({ kind: "here" }) }));
-vi.mock("~/cloud/useCloudLinkController", () => ({
-  useCloudLinkController: () => ({
-    linkState: { target: {}, isPending: false },
-    managedTunnelActive: false,
-    publishAgentActivity: false,
-    reconcileCloudState: reconcile,
-  }),
-}));
-
 vi.mock("@t3tools/client-runtime/state/runtime", async (original) => {
   const { Atom } = await import("effect/reactivity");
   const permission = Atom.make(true);
@@ -98,20 +40,63 @@ vi.mock("~/state/server", async (original) => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
   const module = await original<typeof import("~/state/server")>();
   const taskList = Atom.make(() => AsyncResult.success(readCachedTask()));
+  const discovered = Atom.make(
+    AsyncResult.success({
+      servers: [
+        {
+          name: "another-tool",
+          transport: { type: "stdio", command: "other", args: [], env: [] },
+          sources: [{ agent: "Codex", driver: "codex", file: "config.toml" }],
+          valuesToEnter: [],
+          dropped: [],
+        },
+        {
+          name: "remote-tool",
+          transport: { type: "http", url: "https://example.com" },
+          sources: [{ agent: "Claude", driver: "claude", file: "config.json" }],
+          valuesToEnter: [],
+          dropped: [],
+        },
+      ],
+    }),
+  );
+  const providers = Atom.make([
+    {
+      enabled: true,
+      skills: [
+        { name: "triage", enabled: true },
+        { name: "report", enabled: true },
+        { name: "private-report", enabled: true, userInvocationOnly: true },
+      ],
+    },
+  ]);
   const settings = Atom.make(() => readSettings());
   return {
     ...module,
     primaryServerSettingsAtom: settings,
+    primaryServerProvidersAtom: providers,
     serverEnvironment: {
       ...module.serverEnvironment,
+      agentMcpServers: () => discovered,
       scheduledTasksLive: () => taskList,
     },
   };
 });
-vi.mock("../settings/ScheduledTasksSettings", () => ({ ScheduledTasksSettings: () => null }));
+vi.mock("../settings/ScheduledTasksSettings", async () => {
+  const { createContext, useContext } = await import("react");
+  const FeishuTaskSetup = createContext({ ready: false });
+  return {
+    FeishuTaskSetup,
+    ScheduledTasksSettings: () => (
+      <div data-testid="tasks">{useContext(FeishuTaskSetup).ready ? "enabled" : "draft"}</div>
+    ),
+  };
+});
 
 const ready: FeishuBaseConnectionState = {
   status: "ready",
+  cliVersion: "1.0.57",
+  funnel: "available",
   ingress: "idle",
   authorizationUrl: null,
   error: null,
@@ -137,17 +122,83 @@ it("offers MCP setup while checking an unconfigured environment", async () => {
 
   await using screen = await render(<FeishuBasePage />);
   await expect
-    .element(screen.getByRole("link", { name: "Open MCP settings" }))
+    .element(screen.getByRole("link", { name: "Configure MCP servers" }))
     .toHaveAttribute("href", "/settings/tools?machine=laptop");
   await act(async () =>
     status.resolve({ _tag: "Success", value: { ...ready, status: "missing" } }),
   );
-  await expect
-    .element(screen.getByText(/Add a compatible stdio MCP server in the environment/))
-    .toBeVisible();
+  await expect.element(screen.getByText("Not configured")).toBeVisible();
 });
 
-it("saves a configured connector with a custom name", async () => {
+it("waits for an explicit first login and shows the authorization status", async () => {
+  run
+    .mockReset()
+    .mockResolvedValueOnce({ _tag: "Success", value: { ...ready, status: "disconnected" } })
+    .mockResolvedValueOnce({ _tag: "Success", value: { ...ready, status: "authorizing" } })
+    .mockResolvedValue({ _tag: "Success", value: ready });
+  await using screen = await render(<FeishuBasePage />);
+  await expect.element(screen.getByTestId("tasks")).toHaveTextContent("draft");
+  const authorize = screen.getByRole("button", { name: "Authorize Feishu app" });
+  await expect.element(authorize).toBeVisible();
+  expect(run.mock.calls.map(([request]) => request.input.action)).toEqual(["status"]);
+  await authorize.click();
+  await expect.element(screen.getByText("Approve access in Feishu to continue.")).toBeVisible();
+  await expect.element(screen.getByText("Authorized", { exact: true })).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Check connection" }).click();
+  await expect.element(screen.getByText("Authorized", { exact: true })).toBeVisible();
+});
+
+it("opens authorization once when choosing the only disconnected local app", async () => {
+  const app = {
+    ...ready,
+    source: "cli",
+    status: "disconnected",
+    cliProfile: "work",
+    appName: "Work",
+    cliProfiles: [{ name: "work", appName: "Work", authorized: false }],
+  };
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  try {
+    run
+      .mockReset()
+      .mockResolvedValueOnce({ _tag: "Success", value: app })
+      .mockResolvedValue({
+        _tag: "Success",
+        value: {
+          ...app,
+          status: "authorizing",
+          authorizationUrl: "https://accounts.feishu.cn/authorize",
+        },
+      });
+    await using screen = await render(<FeishuBasePage />);
+    await screen.getByRole("combobox", { name: "Feishu app" }).click();
+    expect(open).not.toHaveBeenCalled();
+    await screen.getByRole("option", { name: /Work/ }).click();
+    await expect
+      .element(screen.getByRole("link", { name: "Open Feishu authorization" }))
+      .toBeVisible();
+    expect(open).toHaveBeenCalledTimes(1);
+    await screen.getByRole("button", { name: "Check connection" }).click();
+    expect(open).toHaveBeenCalledTimes(1);
+  } finally {
+    open.mockRestore();
+  }
+});
+
+it("does not import or authorize a discovered server when the user cancels", async () => {
+  run.mockReset().mockResolvedValue({ _tag: "Success", value: ready });
+  await using screen = await render(<FeishuBasePage />);
+  await screen.getByRole("button", { name: "Custom MCP connector" }).click();
+  const picker = screen.getByRole("combobox", { name: "Custom MCP connector" });
+  await picker.click();
+  await screen.getByRole("option", { name: /another-tool.*Codex/ }).click();
+  await expect.element(screen.getByRole("dialog")).toBeVisible();
+  await screen.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(picker).toHaveTextContent("Select MCP server");
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("starts authorization after saving a selected custom connector", async () => {
   readSettings.mockReturnValue({
     ...DEFAULT_SERVER_SETTINGS,
     mcpServers: {
@@ -164,43 +215,74 @@ it("saves a configured connector with a custom name", async () => {
         <FeishuBasePage />
       </RegistryContext.Provider>,
     );
-    await screen.getByRole("combobox", { name: "Feishu MCP connector" }).click();
-    await screen.getByRole("option", { name: "my-workspace-app" }).click();
+    const picker = screen.getByRole("combobox", { name: "Custom MCP connector" });
+    await expect.element(picker).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Custom MCP connector" }).click();
+    await expect
+      .element(screen.getByRole("combobox", { name: "Feishu app" }))
+      .not.toBeInTheDocument();
+    await expect.element(picker).toHaveTextContent("Select MCP server");
+    await picker.click();
+    expect(run).toHaveBeenCalledTimes(1);
+    await expect.element(screen.getByRole("option", { name: /another-tool.*Codex/ })).toBeVisible();
+    await expect
+      .element(screen.getByRole("option", { name: /remote-tool.*Claude/ }))
+      .toHaveAttribute("aria-disabled", "true");
+    await screen.getByRole("option", { name: /my-workspace-app/ }).click();
     expect(run).toHaveBeenCalledWith({
       environmentId: "laptop",
       input: { patch: { feishuBaseMcpServer: "my-workspace-app" } },
     });
+    expect(run.mock.calls.map(([request]) => request.input.action)).toEqual([
+      "status",
+      undefined,
+      "connect",
+    ]);
   } finally {
     readSettings.mockReset().mockReturnValue(undefined);
   }
 });
 
-it("shows the current environment's verification code and authorization page", async () => {
-  const url = "https://accounts.example.test/device?user_code=BCDF-GHJK";
+it("explains incompatible MCP tools without offering authorization", async () => {
+  run.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      ...ready,
+      source: "mcp",
+      status: "unavailable",
+      error: "FEISHU_CONNECTOR_INCOMPATIBLE",
+    },
+  });
+  await using screen = await render(<FeishuBasePage />);
+  await expect.element(screen.getByText(/lacks required Feishu tools/)).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Authorize Feishu app" }))
+    .not.toBeInTheDocument();
+});
+
+it("starts and stops Funnel on request without a Feishu login or CLI", async () => {
+  const receiver = { ...ready, status: "missing", cliVersion: null };
   run
     .mockReset()
-    .mockResolvedValueOnce({ _tag: "Success", value: ready })
-    .mockResolvedValue({
+    .mockResolvedValueOnce({ _tag: "Success", value: receiver })
+    .mockResolvedValueOnce({
       _tag: "Success",
-      value: {
-        ...ready,
-        connectAuthorization: { status: "awaiting_approval", url, code: "BCDF-GHJK" },
-      },
-    });
-
+      value: { ...receiver, funnel: "active", ingress: "managed" },
+    })
+    .mockResolvedValue({ _tag: "Success", value: receiver });
   await using screen = await render(<FeishuBasePage />);
-  await screen.getByRole("button", { name: "Sign in to T3 Connect" }).click();
-  await expect.element(screen.getByText("BCDF-GHJK", { exact: true })).toBeVisible();
-  await expect
-    .element(screen.getByRole("link", { name: "Open authorization page" }))
-    .toHaveAttribute("href", url);
+  await screen.getByRole("button", { name: "Enable Tailscale Funnel" }).click();
+  await expect.element(screen.getByTestId("tasks")).toHaveTextContent("enabled");
+  await screen.getByRole("button", { name: "Environment checks" }).click();
+  await screen.getByRole("button", { name: "Stop Funnel" }).click();
   expect(run.mock.calls.map(([request]) => request.input.action)).toEqual([
     "status",
-    "authorize_t3_connect",
+    "enable_funnel",
+    "disable_funnel",
   ]);
 });
 
-it("refreshes the existing task list when returning after enabling T3 Connect", async () => {
+it("refreshes the existing task list when returning after enabling Funnel", async () => {
   readCachedTask.mockReset().mockReturnValue({ tasks: [{ webhook: { url: null } }] });
   const status = Promise.withResolvers<{ _tag: "Success"; value: FeishuBaseConnectionState }>();
   run.mockReset().mockReturnValue(status.promise);
@@ -211,48 +293,90 @@ it("refreshes the existing task list when returning after enabling T3 Connect", 
       <FeishuBasePage />
     </RegistryContext.Provider>,
   );
-  const url = "https://relay.example.test/v1/hooks/environment/task/token";
+  const url = "https://host.example.ts.net:8443/api/hooks/task/token";
   await expect.element(screen.getByTestId("cached-task-url")).toHaveTextContent("");
   readCachedTask.mockReturnValue({ tasks: [{ webhook: { url } }] });
   await act(async () =>
-    status.resolve({ _tag: "Success", value: { ...ready, ingress: "managed" } }),
+    status.resolve({ _tag: "Success", value: { ...ready, ingress: "managed", funnel: "active" } }),
   );
   await expect.element(screen.getByTestId("cached-task-url")).toHaveTextContent(url);
 });
 
-it("explains when the environment has no T3 Connect configuration", async () => {
-  run.mockReset().mockResolvedValue({
-    _tag: "Success",
-    value: { ...ready, connectAuthorization: { status: "unavailable" } },
-  });
-
+it("offers installation when the host has no Tailscale CLI", async () => {
+  run.mockReset().mockResolvedValue({ _tag: "Success", value: { ...ready, funnel: "missing" } });
   await using screen = await render(<FeishuBasePage />);
   await expect
-    .element(screen.getByRole("alert"))
-    .toHaveTextContent("T3 Connect is unavailable in this build.");
-  expect(run.mock.calls.map(([request]) => request.input.action)).toEqual(["status"]);
+    .element(screen.getByRole("link", { name: "Install Tailscale" }))
+    .toHaveAttribute("href", "https://tailscale.com/download");
 });
 
-it("shares desktop sign-in and links the environment from that session", async () => {
-  configured.mockReturnValue(true);
-  auth.set(false);
-  openAuthPrompt.mockClear();
-  run.mockReset().mockResolvedValue({ _tag: "Success", value: ready });
-  reconcile.mockReset().mockResolvedValue(true);
-  try {
-    await using screen = await render(<FeishuBasePage />);
-    await screen.getByRole("button", { name: "Sign in to T3 Connect" }).click();
-    expect(openAuthPrompt).toHaveBeenCalledOnce();
-    expect(run.mock.calls.map(([request]) => request.input.action)).toEqual(["status"]);
+it("keeps both optional extensions accessible when the CLI is missing", async () => {
+  run.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      ...ready,
+      cliVersion: null,
+      status: "missing",
+      error: "CLI_MISSING",
+      funnel: "offline",
+    },
+  });
+  await using screen = await render(<FeishuBasePage />);
+  await expect.element(screen.getByRole("link", { name: "Install CLI" })).toBeVisible();
+  await expect.element(screen.getByRole("link", { name: "Configure MCP servers" })).toBeVisible();
+  await expect.element(screen.getByRole("combobox", { name: "Custom skill" })).toBeVisible();
+  await expect.element(screen.getByRole("link", { name: "Sign in" })).toBeVisible();
+  await expect.element(screen.getByTestId("tasks")).toHaveTextContent("draft");
+  await expect.element(screen.getByText("Not configured")).not.toBeInTheDocument();
+});
 
-    await act(() => auth.set(true));
-    await expect.element(screen.getByText("owner@example.test")).toBeVisible();
-    run.mockResolvedValue({ _tag: "Success", value: { ...ready, ingress: "managed" } });
-    await screen.getByRole("button", { name: "Enable T3 Connect" }).click();
-    await expect.element(screen.getByRole("link", { name: "Manage access" })).toBeVisible();
-    expect(reconcile).toHaveBeenCalledWith({ managedTunnel: true, publish: false });
+it("filters skills by name and keeps earlier selections until removed", async () => {
+  run.mockReset().mockResolvedValue({ _tag: "Success", value: ready });
+  await using screen = await render(<FeishuBasePage />);
+  const input = screen.getByRole("combobox", { name: "Custom skill" });
+  await input.fill("TRI");
+  await expect.element(screen.getByRole("option", { name: "report" })).not.toBeInTheDocument();
+  await screen.getByRole("option", { name: "triage" }).click();
+  await input.fill("rep");
+  await expect
+    .element(screen.getByRole("option", { name: "private-report" }))
+    .not.toBeInTheDocument();
+  await screen.getByRole("option", { name: "report" }).click();
+  await input.fill("unknown");
+  await expect.element(screen.getByText("No matching skills")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await screen.getByRole("button", { name: "Remove triage" }).click();
+  await expect
+    .element(screen.getByRole("button", { name: "Remove triage" }))
+    .not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Remove report" })).toBeVisible();
+});
+
+it("offers manual reauthorization for expired MCP access without requiring the CLI", async () => {
+  run.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      ...ready,
+      source: "mcp",
+      status: "disconnected",
+      cliVersion: null,
+      funnel: "active",
+    },
+  });
+  readSettings.mockReturnValue({ ...DEFAULT_SERVER_SETTINGS, feishuBaseMcpServer: "example" });
+  try {
+    await using screen = await render(
+      <RegistryContext.Provider value={AtomRegistry.make()}>
+        <FeishuBasePage />
+      </RegistryContext.Provider>,
+    );
+    const button = screen.getByRole("button", { name: "Reauthorize" });
+    await expect.element(button).toBeVisible();
+    await expect.element(screen.getByRole("link", { name: "Install CLI" })).not.toBeInTheDocument();
+    expect(run.mock.calls.map(([request]) => request.input.action)).toEqual(["status"]);
+    await button.click();
+    expect(run.mock.calls.map(([request]) => request.input.action)).toEqual(["status", "connect"]);
   } finally {
-    configured.mockReturnValue(false);
-    auth.set(false);
+    readSettings.mockReset().mockReturnValue(undefined);
   }
 });

@@ -33,6 +33,8 @@ import {
   type McpVariableDraft,
 } from "./mcpServerForm.logic";
 
+import { pluginDirectory } from "./toolsSettings.logic";
+
 type Mode =
   | { readonly kind: "add" }
   | { readonly kind: "edit"; readonly name: string; readonly config: McpServerConfig }
@@ -159,6 +161,7 @@ function McpServerForm({
     });
   };
 
+  const plugin = draft.kind === "stdio" && pluginDirectory(draft.cwd);
   const http = draft.kind === "http";
   return (
     <>
@@ -177,6 +180,11 @@ function McpServerForm({
             <T>Every agent in this environment gets it.</T>
           )}
         </DialogDescription>
+        {plugin && (
+          <p className="text-xs text-muted-foreground">
+            {gt`Plugin version ${{ version: plugin.version }}. This configuration uses a version-specific folder. After upgrading, check the folder in MCP settings before running tasks.`}
+          </p>
+        )}
       </DialogHeader>
       <DialogPanel>
         <form

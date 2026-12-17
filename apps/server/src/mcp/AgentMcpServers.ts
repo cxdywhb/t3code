@@ -266,6 +266,44 @@ const pluginServers = Effect.fn("AgentMcpServers.pluginServers")(function* (
   return results.flat();
 });
 
+// 插件升级会移除旧目录。只允许同一已启用插件、同名且启动命令未变的唯一替代目录。
+export const resolveImportedPluginCwd = Effect.fn("AgentMcpServers.resolveImportedPluginCwd")(
+  function* (name: string, transport: Extract<McpServerTransport, { type: "stdio" }>) {
+    const cwd = transport.cwd;
+    if (!cwd) return undefined;
+    const fs = yield* FileSystem.FileSystem;
+    if (yield* fs.exists(cwd).pipe(Effect.orElseSucceed(() => true))) return cwd;
+    const path = yield* Path.Path;
+    const home = yield* HostProcess.HomeDirectory;
+    const env = yield* HostProcess.Environment;
+    const codexHome = env.CODEX_HOME?.trim() || path.join(home, ".codex");
+    const cache = path.join(codexHome, "plugins", "cache");
+    const parts = path.relative(cache, cwd).split(path.sep);
+    if (parts.length !== 3 || parts.includes("..") || !path.isAbsolute(cwd)) return cwd;
+    const file = path.join(codexHome, "config.toml");
+    const candidates = yield* fs.readFileString(file).pipe(
+      Effect.flatMap((text) => pluginServers(file, text)),
+      Effect.orElseSucceed(() => []),
+    );
+    const matches = candidates.flatMap((candidate) => {
+      const next = candidate.transport;
+      if (
+        candidate.disabled ||
+        candidate.name !== name ||
+        next?.type !== "stdio" ||
+        !next.cwd ||
+        path.dirname(next.cwd) !== path.dirname(cwd) ||
+        next.command !== transport.command ||
+        next.args.length !== transport.args.length ||
+        !next.args.every((arg, i) => arg === transport.args[i])
+      )
+        return [];
+      return [next.cwd];
+    });
+    return matches.length === 1 ? matches[0] : cwd;
+  },
+);
+
 interface ConfigFile {
   readonly agent: string;
   readonly driver: ProviderDriverKind;

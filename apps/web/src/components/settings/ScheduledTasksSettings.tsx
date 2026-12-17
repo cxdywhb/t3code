@@ -15,7 +15,7 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { createContext, type ReactNode, useContext, useRef, useState } from "react";
 import type {
   EnvironmentId,
   FeishuBaseForm,
@@ -120,10 +120,8 @@ import {
   type WorkspaceMode,
 } from "./scheduledTasksSettings.logic";
 import {
-  FEISHU_BASE_ANALYSIS_PROMPT,
   FEISHU_BASE_RECORD_FILTERS,
   FEISHU_BASE_RECORD_KEY,
-  FEISHU_FORM_VALIDATION_PROMPT,
   feishuBaseUrl,
   feishuFormFilterPath,
   feishuFormRequestFields,
@@ -479,6 +477,12 @@ function isFeishuTask(task: ScheduledTask) {
       task.prompt.startsWith("Feishu Base table: "))
   );
 }
+
+// 环境自检只限制飞书工作台的启用操作，不影响普通计划任务或已启用任务的停用。
+export const FeishuTaskSetup = createContext<{ ready: boolean; skills: readonly string[] }>({
+  ready: true,
+  skills: [],
+});
 
 export function ScheduledTasksSettings(target: {
   readonly environmentId?: EnvironmentId | undefined;
@@ -906,6 +910,7 @@ function ScheduledTaskRow({
   readonly timeZone: string | undefined;
   readonly onEdit: () => void;
 }) {
+  const setup = useContext(FeishuTaskSetup);
   const messages = useMessages();
   const locale = useLocale();
   const gt = useGT();
@@ -997,7 +1002,7 @@ function ScheduledTaskRow({
         <div className="flex items-center gap-2">
           <Switch
             checked={task.enabled}
-            disabled={busy || !canOperate}
+            disabled={busy || !canOperate || (!task.enabled && !setup.ready)}
             aria-label={gt`Enable ${{ title: task.title }}`}
             onCheckedChange={() => void act("toggle")}
           />
@@ -1782,7 +1787,8 @@ function ScheduledTaskEditorForm({
   const [baseTableLink, setBaseTableLink] = useState("");
   const [loadedForm, setLoadedForm] = useState<{ url: string; form: FeishuBaseForm } | null>(null);
   const [readingForm, setReadingForm] = useState(false);
-  const feishuTitle = gt`Feishu Base issue analysis`;
+  const feishuTitle = gt`Feishu Base webhooks`;
+  const setup = useContext(FeishuTaskSetup);
   const creatingFeishuTask = feishuBase && task === null;
   const feishuTitleEdited = useRef(false);
   const formLink = creatingFeishuTask ? feishuBaseFormLink(baseTableLink) : null;
@@ -1804,7 +1810,10 @@ function ScheduledTaskEditorForm({
           ...(creatingFeishuTask
             ? {
                 title: feishuTitle,
-                prompt: FEISHU_BASE_ANALYSIS_PROMPT,
+                enabled: setup.ready,
+                prompt: setup.skills
+                  .map((name) => `使用 Skill ${JSON.stringify(name)}。`)
+                  .join("\n"),
                 scheduleMode: "webhook" as const,
                 runtimeMode: "auto" as const,
                 maxDeliveryAgeMinutes: "3",
@@ -1968,7 +1977,7 @@ function ScheduledTaskEditorForm({
     const baseUrl = creatingFeishuTask
       ? (newFeishuForm?.baseUrl ?? feishuBaseUrl(baseTableLink))
       : null;
-    if (creatingFeishuTask && baseUrl === null) {
+    if (creatingFeishuTask && baseTableLink.trim() && baseUrl === null) {
       reportFailure(
         gt`Invalid Feishu Base link`,
         gt`Paste a Feishu form share link or a link to the Base.`,
@@ -2048,10 +2057,11 @@ function ScheduledTaskEditorForm({
           ? { id: newFeishuTaskId }
           : {}),
       title: draft.title.trim(),
-      prompt: baseUrl
-        ? `飞书多维表格：${baseUrl}\n${formPrompt}记录 ID：${FEISHU_BASE_RECORD_KEY}\n\n${draft.prompt.trim()}${formPrompt ? `\n\n${FEISHU_FORM_VALIDATION_PROMPT}` : ""}`
+      // 只在创建时附带推送上下文。编辑时保持用户保存的提示词原样。
+      prompt: creatingFeishuTask
+        ? `${baseUrl ? `飞书多维表格：${baseUrl}\n` : ""}${formPrompt}记录 ID：${FEISHU_BASE_RECORD_KEY}\n\n${draft.prompt.trim()}`
         : draft.prompt.trim(),
-      enabled: draft.enabled,
+      enabled: draft.enabled && (setup.ready || task?.enabled === true),
       schedule,
       ...(schedule.type === "webhook" && newFeishuForm ? { feishuForm: newFeishuForm } : {}),
       projectId: selectedProjectId as ProjectId,
@@ -2091,7 +2101,7 @@ function ScheduledTaskEditorForm({
         </DialogTitle>
         <DialogDescription>
           {feishuBase ? (
-            <T>Analyze each submitted record in a connected Feishu Base table.</T>
+            <T>Enter a prompt to run when Feishu sends a record ID.</T>
           ) : (
             <T>
               Run a prompt automatically on an interval, at a fixed time, once at a set date, or
@@ -2218,10 +2228,7 @@ function ScheduledTaskEditorForm({
                 ) : null}
               </div>
               <p id="scheduled-task-feishu-base-hint" className="text-xs text-muted-foreground">
-                <T>
-                  Paste a Feishu form share link to load its questions and use them in filters. You
-                  can also use a Base link.
-                </T>
+                <T>Optional. Add a Base link for context or read a form to configure filters.</T>
               </p>
             </Field>
           ) : null}
@@ -2797,13 +2804,18 @@ function ScheduledTaskEditorForm({
                 <T>Enabled</T>
               </Label>
               <p id="scheduled-task-enabled-description" className="text-sm text-muted-foreground">
-                <T>Disabled tasks stay saved but do not run.</T>
+                {!setup.ready && !task?.enabled ? (
+                  <T>Enable Funnel to receive webhooks.</T>
+                ) : (
+                  <T>Disabled tasks stay saved but do not run.</T>
+                )}
               </p>
             </div>
             <Switch
               id="scheduled-task-enabled"
               aria-describedby="scheduled-task-enabled-description"
-              checked={draft.enabled}
+              disabled={!setup.ready && !task?.enabled}
+              checked={draft.enabled && (setup.ready || task?.enabled === true)}
               onCheckedChange={(enabled) => setDraft((current) => ({ ...current, enabled }))}
             />
           </div>

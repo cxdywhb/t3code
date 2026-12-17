@@ -72,6 +72,4 @@ Choose **On webhook** as a task's schedule to trigger runs from external service
 
 #### Feishu Base workflows
 
-In **Feishu Base issue analysis**, authorize the Feishu app and select **Set up T3 Connect**. Sign in and enable T3 Connect for the task's environment in **Sharing & access**. Open or save a task, then copy its **Webhook URL** into Feishu's **Send HTTP request** step. The same URL works after ordinary restarts of the linked environment. Rotating the URL requires updating the Feishu workflow.
-
-Builds without T3 Connect configuration offer a manually started temporary connection for testing. Each new temporary connection has a different URL. To provide stable URLs in a release, configure its [T3 Connect deployment and build](../operations/02_connect-setup.md).
+In **Feishu Base webhooks**, enable Tailscale Funnel and create a task with your own prompt. Copy its **Webhook URL** into Feishu’s **Send HTTP request** step. Send the new record ID as `record_id` in a JSON POST. Receiving the ID requires no Feishu login. Reading a form or querying records requires access to the corresponding data.

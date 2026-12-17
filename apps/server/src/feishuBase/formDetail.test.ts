@@ -9,7 +9,7 @@ describe("readFeishuFormDetail", () => {
       result: {
         ok: true,
         data: {
-          name: " S400 incident form ",
+          name: " Project Alpha incident form ",
           base_token: "basExample",
           table_id: "tblExample",
           questions: [
@@ -21,7 +21,7 @@ describe("readFeishuFormDetail", () => {
               required: true,
               filter: {
                 conjunction: "and",
-                conditions: [{ field_name: "Project", operator: "is", value: ["S400"] }],
+                conditions: [{ field_name: "Project", operator: "is", value: ["Project Alpha"] }],
               },
             },
           ],
@@ -31,7 +31,7 @@ describe("readFeishuFormDetail", () => {
     const result = {
       status: "ready",
       form: {
-        name: "S400 incident form",
+        name: "Project Alpha incident form",
         baseUrl: "https://tenant.feishu.cn/base/basExample",
         tableId: "tblExample",
         questions: [

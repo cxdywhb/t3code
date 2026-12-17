@@ -1720,6 +1720,7 @@ export const ServerSettings = Schema.Struct({
   usageModelFilter: ForwardCompatibleOptional(UsageModelFilter),
   /** MCP servers T3 adds to every provider session, keyed by server name. */
   mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  feishuBaseCliProfile: Schema.optionalKey(Schema.NullOr(Schema.String)),
   feishuBaseMcpServer: Schema.optionalKey(Schema.NullOr(McpServerName)),
   /** Skill names hidden from every agent on this environment. */
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
@@ -2366,6 +2367,7 @@ export const ServerSettingsPatch = Schema.Struct({
    * sent back with `valueRedacted` and no value keeps its stored secret.
    */
   mcpServers: Schema.optionalKey(Schema.Record(McpServerName, Schema.NullOr(McpServerConfig))),
+  feishuBaseCliProfile: Schema.optionalKey(Schema.NullOr(Schema.String)),
   feishuBaseMcpServer: Schema.optionalKey(Schema.NullOr(McpServerName)),
   disabledSkills: Schema.optionalKey(DisabledSkills),
 });

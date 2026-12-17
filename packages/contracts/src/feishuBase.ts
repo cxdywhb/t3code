@@ -51,9 +51,17 @@ export function feishuBaseFormLink(value: string) {
     : null;
 }
 
-export const FeishuBaseConnectionInput = Schema.Struct({
-  action: Schema.Literals(["status", "connect", "authorize_t3_connect"]),
-});
+export const FeishuBaseConnectionInput = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literals(["status", "connect", "enable_funnel", "disable_funnel"]),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("add_app"),
+    appId: Schema.String.check(Schema.isPattern(/^cli_[A-Za-z0-9]{1,100}$/)),
+    secret: Schema.RedactedFromValue(Schema.String.check(Schema.isPattern(/^[^\s\0]{1,1024}$/))),
+  }),
+]);
+export type FeishuBaseConnectionInput = typeof FeishuBaseConnectionInput.Type;
 
 export const FeishuBaseConnectionState = Schema.Struct({
   status: Schema.Literals([
@@ -64,18 +72,25 @@ export const FeishuBaseConnectionState = Schema.Struct({
     "ready",
     "unavailable",
   ]),
+  cliVersion: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  appName: Schema.optionalKey(Schema.String),
+  cliProfile: Schema.optionalKey(Schema.String),
+  cliProfiles: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        appName: Schema.optionalKey(Schema.String),
+        authorized: Schema.Boolean,
+      }),
+    ),
+  ),
+  source: Schema.optionalKey(Schema.Literals(["cli", "mcp"])),
   authorizationUrl: Schema.NullOr(Schema.String),
   ingress: Schema.Literals(["idle", "managed", "paused"]),
-  connectAuthorization: Schema.optionalKey(
-    Schema.Union([
-      Schema.Struct({ status: Schema.Literals(["starting", "linking", "failed", "unavailable"]) }),
-      Schema.Struct({
-        status: Schema.Literal("awaiting_approval"),
-        url: Schema.String,
-        code: Schema.String,
-      }),
-    ]),
+  funnel: Schema.optionalKey(
+    Schema.Literals(["missing", "offline", "available", "starting", "failed", "active"]),
   ),
+  funnelApprovalUrl: Schema.optionalKey(Schema.String),
   error: Schema.NullOr(Schema.String),
 });
 export type FeishuBaseConnectionState = typeof FeishuBaseConnectionState.Type;

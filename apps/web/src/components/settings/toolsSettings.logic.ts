@@ -166,6 +166,34 @@ export function gatewayOffImpact(
 const variablesOf = (transport: McpServerTransport) =>
   transport.type === "stdio" ? transport.env : transport.headers;
 
+/** Identify versioned Codex plugin directories on the selected environment. */
+export function pluginDirectory(cwd?: string) {
+  const match = cwd
+    ?.replaceAll("\\", "/")
+    .match(/^(.*\/plugins\/cache\/[^/]+\/[^/]+)\/([^/]+)\/?$/);
+  return match ? { root: match[1], version: match[2] } : undefined;
+}
+
+/** Offer a directory change only when it preserves the saved command and variables. */
+export function pluginDirectoryChange(server: AgentMcpServer, saved?: McpServerConfig) {
+  const found = server.transport;
+  const current = saved?.transport;
+  if (
+    server.sources.every((source) => source.disabled) ||
+    found?.type !== "stdio" ||
+    current?.type !== "stdio" ||
+    !found.cwd
+  )
+    return;
+  const from = pluginDirectory(current.cwd);
+  const to = pluginDirectory(found.cwd);
+  if (!from || !to || from.root !== to.root || from.version === to.version) return;
+  const transport = { ...current, cwd: found.cwd };
+  if (sameAddress(found, transport) && sameVariables(found, transport)) {
+    return { from: from.version, to: to.version, transport };
+  }
+}
+
 // Arguments compare one by one: `["a b"]` and `["a", "b"]` show the same command line.
 function sameAddress(found: McpServerTransport, saved: McpServerTransport): boolean {
   if (found.type === "http" || saved.type === "http") {

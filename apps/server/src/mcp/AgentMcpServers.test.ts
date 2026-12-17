@@ -192,6 +192,23 @@ it.effect(
         servers.map(({ transport }) => transport?.type === "stdio" && transport.cwd),
         ["one", "two"].map((name) => path.join(dir, "plugins", "cache", "market", name, "1")),
       );
+      const oldRoot = path.join(dir, "plugins", "cache", "market", "one", "0");
+      const resolve = (command: string) =>
+        AgentMcpServers.resolveImportedPluginCwd("example", {
+          type: "stdio",
+          cwd: oldRoot,
+          command,
+          args: ["server.js"],
+          env: [],
+        }).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(HostProcess.Environment, { CODEX_HOME: dir }),
+        );
+      assert.strictEqual(
+        yield* resolve("node"),
+        path.join(dir, "plugins", "cache", "market", "one", "1"),
+      );
+      assert.strictEqual(yield* resolve("different-command"), oldRoot);
       assert.strictEqual(
         servers[0]?.transport?.type === "stdio" && servers[0].transport.env[0]?.value,
         "",
