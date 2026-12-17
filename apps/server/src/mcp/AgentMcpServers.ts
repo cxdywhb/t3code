@@ -278,8 +278,18 @@ export const resolveImportedPluginCwd = Effect.fn("AgentMcpServers.resolveImport
     const env = yield* HostProcess.Environment;
     const codexHome = env.CODEX_HOME?.trim() || path.join(home, ".codex");
     const cache = path.join(codexHome, "plugins", "cache");
-    const parts = path.relative(cache, cwd).split(path.sep);
-    if (parts.length !== 3 || parts.includes("..") || !path.isAbsolute(cwd)) return cwd;
+    if (!path.isAbsolute(cwd)) return cwd;
+    // Codex 的隔离环境可能通过软链接共享插件缓存。旧版本已删除，只能核对仍存在的缓存根目录。
+    const pluginDir = path.dirname(cwd);
+    const marketDir = path.dirname(pluginDir);
+    const savedCache = path.dirname(marketDir);
+    if (savedCache !== cache) {
+      const actualCache = yield* fs.realPath(cache).pipe(Effect.option);
+      if (Option.isNone(actualCache)) return cwd;
+      const previousCache = yield* fs.realPath(savedCache).pipe(Effect.option);
+      if (Option.isNone(previousCache) || previousCache.value !== actualCache.value) return cwd;
+    }
+    const expectedDir = path.join(cache, path.basename(marketDir), path.basename(pluginDir));
     const file = path.join(codexHome, "config.toml");
     const candidates = yield* fs.readFileString(file).pipe(
       Effect.flatMap((text) => pluginServers(file, text)),
@@ -292,7 +302,7 @@ export const resolveImportedPluginCwd = Effect.fn("AgentMcpServers.resolveImport
         candidate.name !== name ||
         next?.type !== "stdio" ||
         !next.cwd ||
-        path.dirname(next.cwd) !== path.dirname(cwd) ||
+        path.dirname(next.cwd) !== expectedDir ||
         next.command !== transport.command ||
         next.args.length !== transport.args.length ||
         !next.args.every((arg, i) => arg === transport.args[i])

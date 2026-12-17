@@ -193,7 +193,7 @@ it.effect(
         ["one", "two"].map((name) => path.join(dir, "plugins", "cache", "market", name, "1")),
       );
       const oldRoot = path.join(dir, "plugins", "cache", "market", "one", "0");
-      const resolve = (command: string) =>
+      const resolve = (command: string, codexHome = dir) =>
         AgentMcpServers.resolveImportedPluginCwd("example", {
           type: "stdio",
           cwd: oldRoot,
@@ -202,13 +202,24 @@ it.effect(
           env: [],
         }).pipe(
           Effect.provideService(HostProcess.HomeDirectory, home),
-          Effect.provideService(HostProcess.Environment, { CODEX_HOME: dir }),
+          Effect.provideService(HostProcess.Environment, { CODEX_HOME: codexHome }),
         );
       assert.strictEqual(
         yield* resolve("node"),
         path.join(dir, "plugins", "cache", "market", "one", "1"),
       );
       assert.strictEqual(yield* resolve("different-command"), oldRoot);
+      if (path.sep === "/") {
+        const shadow = path.join(home, "shadow");
+        yield* fs.makeDirectory(shadow);
+        yield* fs.symlink(path.join(dir, "plugins"), path.join(shadow, "plugins"));
+        yield* fs.symlink(path.join(dir, "config.toml"), path.join(shadow, "config.toml"));
+        assert.strictEqual(
+          yield* resolve("node", shadow),
+          path.join(shadow, "plugins", "cache", "market", "one", "1"),
+        );
+        assert.strictEqual(yield* resolve("different-command", shadow), oldRoot);
+      }
       assert.strictEqual(
         servers[0]?.transport?.type === "stdio" && servers[0].transport.env[0]?.value,
         "",

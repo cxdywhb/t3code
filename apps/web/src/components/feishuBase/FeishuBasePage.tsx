@@ -585,10 +585,7 @@ export function FeishuBasePage() {
                         ) : (
                           !awaitingAuthorization &&
                           !incompatible &&
-                          !(
-                            viaMcp &&
-                            (state?.status === "missing" || state?.status === "unavailable")
-                          ) &&
+                          !(viaMcp && state?.status === "missing") &&
                           !ready &&
                           state?.error !== "PROFILE_MISSING" &&
                           state?.error !== "APP_NOT_CONFIGURED" &&
@@ -609,7 +606,8 @@ export function FeishuBasePage() {
                                 } else void update("connect");
                               }}
                             >
-                              {(state?.status === "disconnected" &&
+                              {(viaMcp && state?.status === "unavailable") ||
+                              (state?.status === "disconnected" &&
                                 (viaMcp || settings?.feishuBaseCliProfile)) ||
                               state?.status === "needs_consent" ? (
                                 <T>Reauthorize</T>
@@ -621,7 +619,7 @@ export function FeishuBasePage() {
                         )}
                       </div>
                       <div className="ml-6 text-xs leading-5 text-muted-foreground">
-                        {showMcp && switching ? (
+                        {showMcp && (switching || state?.status === "missing") ? (
                           <T>
                             Choose an enabled local stdio server. Importing adds it to T3 Code after
                             confirmation.
@@ -637,8 +635,7 @@ export function FeishuBasePage() {
                             This MCP server lacks required Feishu tools. Choose another server or a
                             local Feishu app.
                           </T>
-                        ) : viaMcp &&
-                          (state?.status === "missing" || state?.status === "unavailable") ? (
+                        ) : viaMcp && state?.status === "unavailable" ? (
                           <T>
                             Check the MCP server command and working directory, then check the
                             connection again.

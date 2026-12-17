@@ -354,31 +354,39 @@ it("filters skills by name and keeps earlier selections until removed", async ()
   await expect.element(screen.getByRole("button", { name: "Remove report" })).toBeVisible();
 });
 
-it("offers manual reauthorization for expired MCP access without requiring the CLI", async () => {
-  run.mockReset().mockResolvedValue({
-    _tag: "Success",
-    value: {
-      ...ready,
-      source: "mcp",
-      status: "disconnected",
-      cliVersion: null,
-      funnel: "active",
-    },
-  });
-  readSettings.mockReturnValue({ ...DEFAULT_SERVER_SETTINGS, feishuBaseMcpServer: "example" });
-  try {
-    await using screen = await render(
-      <RegistryContext.Provider value={AtomRegistry.make()}>
-        <FeishuBasePage />
-      </RegistryContext.Provider>,
-    );
-    const button = screen.getByRole("button", { name: "Reauthorize" });
-    await expect.element(button).toBeVisible();
-    await expect.element(screen.getByRole("link", { name: "Install CLI" })).not.toBeInTheDocument();
-    expect(run.mock.calls.map(([request]) => request.input.action)).toEqual(["status"]);
-    await button.click();
-    expect(run.mock.calls.map(([request]) => request.input.action)).toEqual(["status", "connect"]);
-  } finally {
-    readSettings.mockReset().mockReturnValue(undefined);
-  }
-});
+it.each(["disconnected", "unavailable"] as const)(
+  "offers manual reauthorization for %s MCP access without requiring the CLI",
+  async (status) => {
+    run.mockReset().mockResolvedValue({
+      _tag: "Success",
+      value: {
+        ...ready,
+        source: "mcp",
+        status,
+        cliVersion: null,
+        funnel: "active",
+      },
+    });
+    readSettings.mockReturnValue({ ...DEFAULT_SERVER_SETTINGS, feishuBaseMcpServer: "example" });
+    try {
+      await using screen = await render(
+        <RegistryContext.Provider value={AtomRegistry.make()}>
+          <FeishuBasePage />
+        </RegistryContext.Provider>,
+      );
+      const button = screen.getByRole("button", { name: "Reauthorize" });
+      await expect.element(button).toBeVisible();
+      await expect
+        .element(screen.getByRole("link", { name: "Install CLI" }))
+        .not.toBeInTheDocument();
+      expect(run.mock.calls.map(([request]) => request.input.action)).toEqual(["status"]);
+      await button.click();
+      expect(run.mock.calls.map(([request]) => request.input.action)).toEqual([
+        "status",
+        "connect",
+      ]);
+    } finally {
+      readSettings.mockReset().mockReturnValue(undefined);
+    }
+  },
+);
