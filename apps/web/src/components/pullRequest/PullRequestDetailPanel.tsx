@@ -87,7 +87,10 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { PullRequestStackMenu } from "./PullRequestStackMenu";
 import { pullRequestCompletionScope } from "./PullRequestMarkdownTextarea";
 import { PullRequestChangeBreakdownStat } from "./PullRequestChangeBreakdownStat";
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import {
+  pullRequestAuthenticationSettingsProvider,
+  sourceControlClients,
+} from "@t3tools/client-runtime/source-control-clients";
 import { PullRequestThreadLinks } from "./PullRequestThreadLinks";
 import { vcsEnvironment } from "~/state/vcs";
 import { RelativeTime } from "~/components/RelativeTime";
@@ -1821,6 +1824,9 @@ export function PullRequestDetailPanel({
     );
   }
 
+  const detailFailure = detailQuery.failure;
+  const settingsProvider = pullRequestAuthenticationSettingsProvider(detailFailure);
+
   const reviewTabOpen = tab === "ai-review";
   const panelContent = (
     <div
@@ -2422,7 +2428,7 @@ export function PullRequestDetailPanel({
       >
         {detailQuery.error && !detail ? (
           <PullRequestsUnavailableState
-            {...(isPullRequestNotFound(detailQuery.failure)
+            {...(isPullRequestNotFound(detailFailure)
               ? {
                   title: gt`${select(
                     { term: changeRequestTermKind(terminology) },
@@ -2442,6 +2448,7 @@ export function PullRequestDetailPanel({
                   )}, or this account can't see it.`,
                 }
               : { error: detailQuery.error })}
+            {...(settingsProvider === undefined ? {} : { settingsEnvironmentId: environmentId })}
             refreshing={detailQuery.isPending}
             onRetry={refreshDetail}
             {...(unavailableHostUrl
