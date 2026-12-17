@@ -34,11 +34,14 @@ const terminal: TerminalSummary = {
 };
 
 it.effect.each(["full-access", "approval-required"] satisfies RuntimeMode[])(
-  "reads a shared tab from another thread and gates opening in %s",
+  "reads a shared tab from another thread and gates opening and input in %s",
   (runtimeMode) => {
     const threadId = ThreadId.make("thread:another-project");
     const opened: unknown[] = [];
     const read: unknown[] = [];
+    const writes: unknown[] = [];
+    let access: RuntimeMode = runtimeMode;
+    let revokeBeforeWrite = false;
     const dependencies = Layer.mergeAll(
       ThreadCommandExecutor.layer,
       Layer.succeed(McpInvocationContext.McpInvocationContext, {
@@ -54,7 +57,7 @@ it.effect.each(["full-access", "approval-required"] satisfies RuntimeMode[])(
         issuedAt: 0,
       }),
       Layer.mock(ThreadManagement.ThreadManagementService)({
-        getThreadShell: () => Effect.succeed(liveThreadShell(threadId, { runtimeMode })),
+        getThreadShell: () => Effect.sync(() => liveThreadShell(threadId, { runtimeMode: access })),
       }),
       Layer.mock(TerminalManager.TerminalManager)({
         listGlobal: Effect.succeed([terminal]),
@@ -67,6 +70,13 @@ it.effect.each(["full-access", "approval-required"] satisfies RuntimeMode[])(
           Effect.sync(() => {
             opened.push(input);
             return terminal;
+          }),
+        writeAuthorized: (input, canWrite) =>
+          Effect.gen(function* () {
+            if (revokeBeforeWrite) access = "approval-required";
+            if (!(yield* canWrite)) return false;
+            writes.push(input);
+            return true;
           }),
       }),
     );
@@ -89,12 +99,35 @@ it.effect.each(["full-access", "approval-required"] satisfies RuntimeMode[])(
           terminalId: "build-logs",
         }),
       );
+      const write = () =>
+        result(
+          toolkit.handle("global_terminal_write", {
+            terminalId: "build-logs",
+            pid: 123,
+            data: "npm start\r",
+          }),
+        );
+      const written = yield* write();
       if (runtimeMode === "full-access") {
         expect(openedResult.at(-1)?.result).toEqual(terminal);
         expect(opened).toEqual([{ terminalId: "build-logs" }]);
+        expect(written.at(-1)?.result).toEqual({ sent: true });
+        expect(writes).toEqual([
+          {
+            threadId: GLOBAL_TERMINAL_THREAD_ID,
+            terminalId: "build-logs",
+            expectedPid: 123,
+            data: "npm start\r",
+          },
+        ]);
+        revokeBeforeWrite = true;
+        expect((yield* write()).at(-1)?.result).toMatchObject({ code: "capability_denied" });
+        expect(writes).toHaveLength(1);
       } else {
         expect(openedResult.at(-1)?.result).toMatchObject({ code: "capability_denied" });
         expect(opened).toEqual([]);
+        expect(written.at(-1)?.result).toMatchObject({ code: "capability_denied" });
+        expect(writes).toEqual([]);
       }
     }).pipe(
       Effect.provide(
