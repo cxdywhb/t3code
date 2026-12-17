@@ -36,6 +36,7 @@ import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 import { ACCESS_HINT_STAKES, GH_PROCESS_CONCURRENCY } from "./GitHubCredentials.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubRest from "./GitHubRest.ts";
+import * as GitHubPullRequestScreenshots from "./gitHubPullRequestScreenshots.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubChangeRequestTemplate from "./gitHubChangeRequestTemplate.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
@@ -596,6 +597,7 @@ const contextHost = (context: SourceControlProvider.SourceControlProviderContext
 
 export const make = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
+  const attachScreenshots = yield* GitHubPullRequestScreenshots.make;
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
   const process = sourceControlHost.process;
   const environment = yield* HostProcess.Environment;
@@ -1215,13 +1217,35 @@ export const make = Effect.gen(function* () {
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(
       function* (input) {
         const locator = yield* resolveRepository(input);
-        const body = yield* fileSystem
+        const description = yield* fileSystem
           .readFileString(input.bodyFile)
           .pipe(
             Effect.mapError((cause) =>
               failure("The pull request description could not be read.", cause),
             ),
           );
+        const attachments = input.screenshots
+          ? yield* attachScreenshots({
+              ...locator,
+              body: description,
+              title: input.title,
+              screenshots: input.screenshots,
+            }).pipe(
+              Effect.mapError((error) =>
+                error._tag === "GitHubScreenshotError"
+                  ? failure(
+                      error.message,
+                      error,
+                      error.reason === "permission"
+                        ? "forbidden"
+                        : error.reason === "upload"
+                          ? undefined
+                          : "invalid",
+                    )
+                  : fromGitHubApiError(error, repositoryUnreadable(locator)),
+              ),
+            )
+          : undefined;
         yield* rest(
           {
             host: locator.host,
@@ -1234,12 +1258,22 @@ export const make = Effect.gen(function* () {
               base: input.baseRefName,
               head: input.headSelector,
               title: input.title,
-              body,
+              body: attachments?.body ?? description,
               maintainer_can_modify: true,
               ...(input.draft === true ? { draft: true } : {}),
             },
           },
           repositoryUnreadable(locator),
+        ).pipe(
+          Effect.mapError((error) =>
+            attachments
+              ? failure(
+                  error.detail + GitHubPullRequestScreenshots.recovery(attachments.urls),
+                  error,
+                  error.reason,
+                )
+              : error,
+          ),
         );
       },
       (effect, input) =>

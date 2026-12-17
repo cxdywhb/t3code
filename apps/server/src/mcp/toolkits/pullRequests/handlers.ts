@@ -447,6 +447,30 @@ const make = Effect.gen(function* () {
   const maxRuntimeMode = (yield* ServerSettings.ServerSettingsService).managedPolicy?.limits
     ?.maxRuntimeMode;
 
+  const hasFullAccess = (thread: OrchestrationV2ThreadShell) =>
+    TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) === "permitted";
+
+  // 由服务器读取本地文件，受监督的调用方不能借 PR 写权限绕过文件读取审批。
+  const checkScreenshots = Effect.fn("PullRequestsToolkit.checkScreenshots")(function* (
+    thread: OrchestrationV2ThreadShell,
+    screenshots: readonly string[] | undefined,
+  ) {
+    if (!screenshots) return;
+    if (!hasFullAccess(thread)) {
+      return yield* new PullRequestForgeError({
+        detail: "Uploading local screenshots requires a Full access thread.",
+      });
+    }
+    if (
+      screenshots.some((file) => !path.isAbsolute(file)) ||
+      new Set(screenshots).size !== screenshots.length
+    ) {
+      return yield* new PullRequestForgeError({
+        detail: "Pass distinct absolute screenshot paths on the target machine.",
+      });
+    }
+  });
+
   const commandId = (tag: string, threadId: ThreadId) =>
     random.uuidV4().pipe(
       Effect.orDie,
@@ -1307,6 +1331,7 @@ const make = Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestForgeError, undefined).pipe(
           Effect.mapError(projectUnreadable),
         );
+        yield* checkScreenshots(thread, input.screenshots);
         const project = yield* projectOf(thread, PullRequestForgeError).pipe(
           Effect.mapError(projectUnreadable),
         );
@@ -1326,6 +1351,7 @@ const make = Effect.gen(function* () {
               projectId: project.id,
               title: input.title,
               body: input.body,
+              screenshots: input.screenshots,
               baseBranch: input.base,
               draft: input.draft,
               private: input.private,
@@ -1343,9 +1369,7 @@ const make = Effect.gen(function* () {
             );
         // The repository's push hooks are its owner's code. Below Full access the agent's own
         // commands wait for a person, so these do too: by the rule a worktree's commands follow.
-        const fullAccess =
-          TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
-          "permitted";
+        const fullAccess = hasFullAccess(thread);
         let hooksSkipped = false;
         const createOnceApproved = Effect.gen(function* () {
           // A client asked by the last call's answer is back with the reply. It is read before
@@ -1423,6 +1447,11 @@ const make = Effect.gen(function* () {
           ...(stacked !== null && Result.isFailure(stacked)
             ? [`It is open, but not in a native stack: ${stacked.failure.message}`]
             : []),
+          ...(input.screenshots && created.status === "opened_existing"
+            ? [
+                "PR already open. No screenshots uploaded. Use pull_request_update with screenshots to append them.",
+              ]
+            : []),
           ...(hooksSkipped ? [PUSH_HOOKS_SKIPPED] : []),
           ...(created.labelsAdded === false ? [LABELS_NOT_ADDED] : []),
           ...(created.notDrafted === undefined
@@ -1456,6 +1485,7 @@ const make = Effect.gen(function* () {
         if (
           input.title === undefined &&
           input.body === undefined &&
+          input.screenshots === undefined &&
           input.ready === undefined &&
           input.state === undefined &&
           input.addLabels === undefined &&
@@ -1463,14 +1493,45 @@ const make = Effect.gen(function* () {
           input.requestReviewers === undefined
         ) {
           return yield* new PullRequestNothingToDoError({
-            detail: "Pass title, body, ready, state, addLabels, removeLabels, or requestReviewers.",
+            detail:
+              "Pass title, body, screenshots, ready, state, addLabels, removeLabels, or requestReviewers.",
           });
         }
-        const { target, ref } = yield* locate(input);
-        if (input.title !== undefined || input.body !== undefined) {
+        const { thread, target, ref } = yield* locate(input);
+        yield* checkScreenshots(thread, input.screenshots);
+        const reviewers =
+          input.requestReviewers === undefined
+            ? undefined
+            : yield* Effect.forEach(input.requestReviewers, (name) => reviewerNamed(ref, name));
+        const steps = (
+          ["addLabels", "removeLabels", "requestReviewers", "ready", "state"] as const
+        ).filter((step) => input[step] !== undefined);
+        const stepFailure =
+          (step: (typeof steps)[number]) => (error: { readonly message: string }) => {
+            if (!input.screenshots) return forgeFailure(error);
+            const index = steps.indexOf(step);
+            const done = [
+              ...(["title", "body", "screenshots"] as const).filter(
+                (field) => input[field] !== undefined,
+              ),
+              ...steps.slice(0, index),
+            ];
+            const pending = steps.slice(index + 1);
+            return new PullRequestForgeError({
+              detail: `PR updated (${done.join(", ")}). Failed: ${step}. Not run: ${pending.join(", ") || "none"}. Retry only remaining steps without screenshots or body. ${error.message}`,
+              ...forgeFailureReason(error),
+              cause: error,
+            });
+          };
+        if (
+          input.title !== undefined ||
+          input.body !== undefined ||
+          input.screenshots !== undefined
+        ) {
           yield* pullRequests
             .update({
               ...ref,
+              ...(input.screenshots === undefined ? {} : { screenshots: input.screenshots }),
               ...(input.title === undefined ? {} : { title: input.title }),
               ...(input.body === undefined ? {} : { body: input.body }),
             })
@@ -1483,26 +1544,23 @@ const make = Effect.gen(function* () {
           if (labels !== undefined) {
             yield* pullRequests
               .setLabels({ ...ref, labels, applied })
-              .pipe(Effect.mapError(forgeFailure));
+              .pipe(Effect.mapError(stepFailure(applied ? "addLabels" : "removeLabels")));
           }
         }
-        if (input.requestReviewers !== undefined) {
-          const reviewers = yield* Effect.forEach(input.requestReviewers, (name) =>
-            reviewerNamed(ref, name),
-          );
+        if (reviewers !== undefined) {
           yield* pullRequests
             .requestReviewers({ ...ref, reviewers, requested: true })
-            .pipe(Effect.mapError(forgeFailure));
+            .pipe(Effect.mapError(stepFailure("requestReviewers")));
         }
         if (input.ready !== undefined) {
           yield* pullRequests
             .runAction({ ...ref, action: input.ready ? "ready" : "draft" })
-            .pipe(Effect.mapError(forgeFailure));
+            .pipe(Effect.mapError(stepFailure("ready")));
         }
         if (input.state !== undefined) {
           yield* pullRequests
             .runAction({ ...ref, action: input.state === "closed" ? "close" : "reopen" })
-            .pipe(Effect.mapError(forgeFailure));
+            .pipe(Effect.mapError(stepFailure("state")));
         }
         return identityOf(target);
       }),

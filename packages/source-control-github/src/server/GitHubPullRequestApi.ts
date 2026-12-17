@@ -1,3 +1,4 @@
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { isCommitSha, normalizeHost } from "@t3tools/source-control-core/server/pullRequestUtils";
 import {
   diffFileSection,
@@ -57,6 +58,7 @@ import {
 
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubRest from "./GitHubRest.ts";
+import * as GitHubPullRequestScreenshots from "./gitHubPullRequestScreenshots.ts";
 import * as GitHubPullRequestEvents from "./gitHubPullRequestEvents.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
@@ -347,6 +349,7 @@ class GitHubMergeMethodUnavailableError extends Schema.TaggedError<GitHubMergeMe
 }
 
 export type GitHubPullRequestApiError =
+  | GitHubPullRequestScreenshots.GitHubScreenshotError
   | GitHubBranchDeletionRefusedError
   | GitHubMergeMethodUnavailableError
   | GitHubStackActionError
@@ -940,6 +943,7 @@ export class GitHubPullRequestApi extends Context.Service<
 
     readonly updatePullRequest: (input: {
       readonly maintainerCanModify?: boolean | undefined;
+      readonly screenshots?: readonly string[] | undefined;
       readonly cwd: string;
       readonly repository: string;
       readonly host: string;
@@ -1192,6 +1196,8 @@ interface RestReadInput<A> {
 /** @public */
 export const make = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
+  const bodyLocks = yield* KeyedLock.make<string>();
+  const attachScreenshots = yield* GitHubPullRequestScreenshots.make;
   const appAccess = yield* GitHubAppAccess.GitHubAppAccess;
   const policy = yield* GitHubRequestPolicy.GitHubRequestPolicy;
   const httpClient = yield* HttpClient.HttpClient;
@@ -3715,21 +3721,46 @@ export const make = Effect.gen(function* () {
       );
     }),
 
-    updatePullRequest: Effect.fn("GitHubPullRequestApi.updatePullRequest")(function (input) {
-      return pullRequestNodeId({ ...input, operation: "updatePullRequest" }).pipe(
-        Effect.flatMap((pullRequestId) =>
-          client
-            .UpdatePullRequest({
-              pullRequestId,
-              ...(input.maintainerCanModify === undefined
-                ? {}
-                : { maintainerCanModify: input.maintainerCanModify }),
-              ...(input.title === undefined ? {} : { title: input.title }),
-              ...(input.body === undefined ? {} : { body: input.body }),
-            })
-            .pipe(graphql({ ...input, operation: "updatePullRequest" })),
+    updatePullRequest: Effect.fn("GitHubPullRequestApi.updatePullRequest")(function* (input) {
+      const target = { ...input, operation: "updatePullRequest" };
+      const pullRequestId = yield* pullRequestNodeId(target);
+      const attachments = input.screenshots
+        ? yield* attachScreenshots({
+            ...parseRepositorySelector(input.repository),
+            host: input.host,
+            screenshots: input.screenshots,
+            title: input.title,
+            body: input.body,
+          })
+        : undefined;
+      const write = Effect.gen(function* () {
+        const body =
+          attachments && input.body === undefined
+            ? yield* attachments.appendToCurrent(input.number)
+            : (attachments?.body ?? input.body);
+        yield* client
+          .UpdatePullRequest({
+            pullRequestId,
+            ...(input.maintainerCanModify === undefined
+              ? {}
+              : { maintainerCanModify: input.maintainerCanModify }),
+            ...(input.title === undefined ? {} : { title: input.title }),
+            ...(body === undefined ? {} : { body }),
+          })
+          .pipe(graphql(target));
+      });
+      if (input.body === undefined && !attachments) return yield* write;
+      const key = `${input.host.toLowerCase()}/${pullRequestId}`;
+      yield* bodyLocks.withLock(key, write).pipe(
+        Effect.mapError((cause) =>
+          attachments
+            ? new GitHubPullRequestScreenshots.GitHubScreenshotError({
+                reason: "update",
+                uploaded: attachments.urls,
+                cause,
+              })
+            : cause,
         ),
-        Effect.asVoid,
       );
     }),
 

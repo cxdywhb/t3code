@@ -240,6 +240,7 @@ export class SourceControlProvider extends Context.Service<
       readonly headSelector: string;
       readonly title: string;
       readonly bodyFile: string;
+      readonly screenshots?: readonly string[];
       /** Honored only by a provider with `createsDraftChangeRequests`. */
       readonly draft?: boolean;
       /** Asked only of a provider with `privateChangeRequestRemote`, which holds the head. */
