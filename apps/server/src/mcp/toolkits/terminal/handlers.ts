@@ -37,10 +37,21 @@ export const layer = McpToolAccess.toLayer(TerminalToolkit, {
       const manager = yield* TerminalManager.TerminalManager;
       // A paste can hold the PTY while the caller loses full access.
       const context = yield* Effect.context<Effect.Services<typeof check>>();
+      let checkFailure: OrchestratorMcpFailure | undefined;
+      const canWrite = check.pipe(
+        Effect.provide(context),
+        Effect.match({
+          onFailure: (error) => {
+            checkFailure = error;
+            return false;
+          },
+          onSuccess: () => true,
+        }),
+      );
       const sent = yield* manager
         .writeAuthorized(
           { threadId: GLOBAL_TERMINAL_THREAD_ID, terminalId, expectedPid: pid, data },
-          Effect.isSuccess(check).pipe(Effect.provide(context)),
+          canWrite,
         )
         .pipe(
           Effect.mapError(
@@ -55,9 +66,11 @@ export const layer = McpToolAccess.toLayer(TerminalToolkit, {
           ),
         );
       if (!sent) {
+        if (checkFailure !== undefined) return yield* checkFailure;
         return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: "Writing to a shared terminal requires a live full-access thread.",
+          code: "invalid_request",
+          message:
+            "Input was not sent because earlier input was interrupted. Read the tab again before retrying.",
         });
       }
       return { sent };
