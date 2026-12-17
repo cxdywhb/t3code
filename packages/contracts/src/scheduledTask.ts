@@ -11,6 +11,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { FeishuBaseForm } from "./feishuBase.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import {
   OrchestrationV2Actor,
@@ -24,6 +25,8 @@ const TimeOfDay = TrimmedNonEmptyString.check(
 ).annotate({ description: "Local time as HH:MM, such as 09:30." });
 
 export const MIN_SCHEDULED_TASK_INTERVAL_MS = 60_000;
+export const WEBHOOK_MAX_BODY_BYTES = 1024 * 1024;
+export const WEBHOOK_TOKEN_BYTES = 32;
 
 const ScheduledTaskIntervalMs = Schema.Int.check(Schema.isGreaterThan(0));
 
@@ -175,6 +178,7 @@ const ScheduledTaskWebhookSchedule = Schema.Struct({
   maxDeliveryAgeMinutes: Schema.optional(Schema.NullOr(WebhookMaxDeliveryAgeMinutes)),
   dedupe: Schema.optional(ScheduledTaskWebhookDedupe),
   filters: Schema.optional(ScheduledTaskWebhookFilters),
+  feishuForm: Schema.optional(FeishuBaseForm),
 }).annotate({
   description: "Run on each webhook request.",
 });
@@ -333,6 +337,7 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   prompt: TrimmedNonEmptyString,
   enabled: Schema.Boolean,
   schedule: ScheduledTaskUpsertSchedule,
+  feishuForm: Schema.optional(FeishuBaseForm),
   projectId: ProjectId,
   /** Omitted or null: keep the stored thread, which a first run may have bound since the form opened. */
   threadId: Schema.optional(Schema.NullOr(ThreadId)),

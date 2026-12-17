@@ -107,6 +107,7 @@ const mcpServerFields = <Value extends Schema.Top>(value: Value) =>
   Schema.Struct({
     enabled: Schema.optionalKey(Schema.Boolean),
     command: Schema.optionalKey(TrimmedNonEmptyString),
+    cwd: Schema.optionalKey(TrimmedNonEmptyString),
     args: Schema.optionalKey(Schema.Array(Schema.String)),
     env: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, value)),
     url: Schema.optionalKey(TrimmedNonEmptyString),

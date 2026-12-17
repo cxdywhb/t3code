@@ -60,6 +60,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.issueTrackersConnect]: AuthSettingsWriteScope,
   [WS_METHODS.issueTrackersBindProject]: AuthSettingsWriteScope,
   [WS_METHODS.issueAutomationStartConnectorAuth]: AuthSettingsWriteScope,
+  [WS_METHODS.feishuBaseConnection]: AuthSettingsWriteScope,
+  [WS_METHODS.feishuBaseReadForm]: AuthSettingsWriteScope,
   [WS_METHODS.issueAutomationFinishConnectorAuth]: AuthSettingsWriteScope,
   [WS_METHODS.issueAutomationDeleteConnector]: AuthSettingsWriteScope,
   [WS_METHODS.issueAutomationRefreshScopes]: AuthSettingsWriteScope,
@@ -147,6 +149,15 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (
+    method === WS_METHODS.feishuBaseConnection &&
+    typeof input === "object" &&
+    input !== null &&
+    "action" in input &&
+    (input.action === "enable_funnel" || input.action === "disable_funnel")
+  ) {
+    return [AuthSettingsWriteScope, AuthAccessWriteScope];
+  }
   if (
     method === WS_METHODS.issueAutomationConfirmRepair &&
     input !== undefined &&

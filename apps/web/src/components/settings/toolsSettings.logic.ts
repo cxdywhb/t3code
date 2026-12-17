@@ -1,3 +1,4 @@
+import { pluginDirectory, relocatePluginTransport } from "@t3tools/shared/agentTools";
 import {
   isSuggestedMcpServerName,
   type AgentMcpServer,
@@ -181,6 +182,27 @@ export function gatewayOffImpact(
 const variablesOf = (transport: McpServerTransport) =>
   transport.type === "stdio" ? transport.env : transport.headers;
 
+/** Offer a directory change only when it preserves the saved command and variables. */
+export function pluginDirectoryChange(server: AgentMcpServer, saved?: McpServerConfig) {
+  const found = server.transport;
+  const current = saved?.transport;
+  if (
+    server.sources.every((source) => source.disabled) ||
+    found?.type !== "stdio" ||
+    current?.type !== "stdio" ||
+    !found.cwd
+  )
+    return;
+  const from = pluginDirectory(current.cwd);
+  const to = pluginDirectory(found.cwd);
+  if (!from || !to || from.cache !== to.cache || from.version === to.version) return;
+  const transport = relocatePluginTransport(current, found);
+  if (!transport) return;
+  if (sameAddress(found, transport) && sameVariables(found, transport)) {
+    return { from: from.version, to: to.version, transport };
+  }
+}
+
 // Arguments compare one by one: `["a b"]` and `["a", "b"]` show the same command line.
 function sameAddress(found: McpServerTransport, saved: McpServerTransport): boolean {
   if (found.type === "http" || saved.type === "http") {
@@ -188,6 +210,7 @@ function sameAddress(found: McpServerTransport, saved: McpServerTransport): bool
   }
   return (
     found.command === saved.command &&
+    found.cwd === saved.cwd &&
     found.args.length === saved.args.length &&
     found.args.every((arg, index) => arg === saved.args[index])
   );

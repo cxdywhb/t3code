@@ -79,6 +79,7 @@ describe("RPC authorization scopes", () => {
     }
     expect(
       clientRpcRequiredScopes(WS_METHODS.issueAutomationConfirmRepair, {
+        intent: "confirm",
         taskId: "test",
         workspaceBranch: "main",
       }),
@@ -159,6 +160,44 @@ it("requires operate permission for tool updates even alongside a read-only chec
   );
   expect(requiredScopeForDeviceList({ updateTool: "hub" })).toBe(AuthOrchestrationOperateScope);
 });
+
+it.effect("requires access management before changing public Feishu ingress", () =>
+  Effect.gen(function* () {
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<
+          keyof typeof RPC_REQUIRED_SCOPES,
+          typeof WS_METHODS.feishuBaseConnection
+        > => tag !== WS_METHODS.feishuBaseConnection,
+      ),
+    );
+    const client = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.merge(
+          group.toLayerHandler(WS_METHODS.feishuBaseConnection, () =>
+            Effect.succeed({
+              status: "missing" as const,
+              authorizationUrl: null,
+              error: null,
+              ingress: "idle" as const,
+            }),
+          ),
+          RpcAuthorization.layer([AuthSettingsWriteScope]),
+        ),
+      ),
+    );
+    expect((yield* client[WS_METHODS.feishuBaseConnection]({ action: "status" })).ingress).toBe(
+      "idle",
+    );
+    for (const action of ["enable_funnel", "disable_funnel"] as const) {
+      expect(
+        yield* client[WS_METHODS.feishuBaseConnection]({ action }).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+    }
+  }),
+);
 
 describe("RPC scope middleware", () => {
   const tested = [WS_METHODS.serverProbe, WS_METHODS.serverRetryResourceTelemetry] as const;

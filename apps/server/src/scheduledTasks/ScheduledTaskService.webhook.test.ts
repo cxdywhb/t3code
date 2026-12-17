@@ -92,6 +92,9 @@ const withService = <A, E>(
   options: {
     readonly failLaunches?: { remaining: number };
     readonly gate?: Deferred.Deferred<void>;
+    readonly relayHookBaseUrl?: string;
+    readonly feishuHookBaseUrl?: string;
+    readonly access?: { instruction: string } | { error: string };
     readonly sql?: SqlClient.SqlClient;
     readonly workers?: Map<string, Effect.Effect<void>>;
     readonly policy?: ManagedPolicyDocument;
@@ -146,8 +149,22 @@ const withService = <A, E>(
             : Effect.succeed(value);
         },
       }),
-    });
-
+    }).pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(
+            ScheduledTaskService.ScheduledTaskWebhookOrigin,
+            Effect.succeed({
+              relayHookBaseUrl: options.relayHookBaseUrl ?? null,
+              feishuHookBaseUrl: options.feishuHookBaseUrl ?? null,
+            }),
+          ),
+          Layer.succeed(ScheduledTaskService.FeishuTaskAccess, () =>
+            Effect.succeed(options.access ?? { error: "No Feishu access" }),
+          ),
+        ),
+      ),
+    );
     return yield* Effect.gen(function* () {
       const service = yield* ScheduledTaskService.ScheduledTaskService;
       const sql = yield* SqlClient.SqlClient;
@@ -840,5 +857,156 @@ it.effect("checks filters after the signature and max age, and runs only matchin
         [true, "Filter 2 (body.action) did not match."],
       ]);
     }),
+  ),
+);
+
+it.effect(
+  "filters Feishu form fields and passes the record ID once even with a mislabeled media type",
+  () =>
+    withService(({ service, launches }) =>
+      Effect.gen(function* () {
+        const feishuForm = {
+          baseUrl: "https://tenant.feishu.cn/base/basExample",
+          tableId: "tblExample",
+          questions: [
+            {
+              id: "fldProject",
+              title: "Project",
+              type: "text",
+              required: true,
+              conditional: false,
+            },
+          ],
+        };
+        const { task } = yield* service.upsert(
+          yield* webhookTaskInput({
+            prompt: "Analyze record {{body.record_id}}",
+            feishuForm,
+            schedule: {
+              type: "webhook",
+              filters: [
+                { path: "body.record_id", op: "startsWith", value: "rec" },
+                { path: "body.fields.fldProject", op: "equals", value: "Project Alpha" },
+              ],
+              dedupe: { replayKey: "{{body.record_id}}" },
+            },
+          }),
+        );
+        const request = (bodyText: string) =>
+          requestFor(task, {
+            headers: { "content-type": "text/plain" },
+            bodyText,
+            body: new TextEncoder().encode(bodyText),
+          });
+        const ignored = yield* service.triggerWebhook(
+          request('{"record_id":"https://example.test"}'),
+        );
+        assert.deepInclude(ignored, { _tag: "accepted", outcome: "filtered" });
+        const wrongProject = yield* service.triggerWebhook(
+          request('{"record_id":"recExample","fields":{"fldProject":"S500"}}'),
+        );
+        assert.deepInclude(wrongProject, { _tag: "accepted", outcome: "filtered" });
+        const matchingBody =
+          '{"record_id":"recExample","fields":{"fldProject":"Project Alpha"},"description":"unreferenced input"}';
+        const accepted = yield* service.triggerWebhook(request(matchingBody));
+        assert.deepInclude(accepted, { _tag: "accepted", outcome: "accepted" });
+        const run = yield* Queue.take(launches);
+        assert.include(run.initialMessage?.text ?? "", "recExample");
+        assert.notInclude(run.initialMessage?.text ?? "", "unreferenced input");
+        const replay = yield* service.triggerWebhook(request(matchingBody));
+        assert.deepInclude(replay, { _tag: "accepted", outcome: "duplicate" });
+        const stored = (yield* service.list()).tasks[0];
+        assert.equal(stored?.runCount, 1);
+        assert.deepEqual(
+          stored?.schedule.type === "webhook" ? stored.schedule.feishuForm : undefined,
+          feishuForm,
+        );
+      }),
+    ),
+);
+
+it.effect("keeps Feishu task URLs on Funnel and other tasks on their own relay", () =>
+  withService(
+    ({ service }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(
+          yield* webhookTaskInput({ id: "scheduled-task:feishu-base:demo" }),
+        );
+        const { task: other } = yield* service.upsert(yield* webhookTaskInput());
+        assert.equal(task.webhook?.url, `https://mac.example.ts.net:8443${task.webhook?.path}`);
+        assert.isTrue(other.webhook?.url?.startsWith("https://relay.example/hooks/"));
+      }),
+    {
+      feishuHookBaseUrl: "https://mac.example.ts.net:8443/api/hooks",
+      relayHookBaseUrl: "https://relay.example/hooks",
+    },
+  ),
+);
+
+it.effect("stops before launching a Feishu task when the selected login expires", () =>
+  withService(
+    ({ service, launches, sql }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(
+          yield* webhookTaskInput({ id: "scheduled-task:feishu-base:expired" }),
+        );
+        yield* waitForSpan(
+          service.triggerWebhook(requestFor(task)),
+          "ScheduledTaskService.runWebhookDelivery",
+        );
+        assert.equal(yield* Queue.size(launches), 0);
+        assert.equal((yield* service.list()).tasks[0]?.lastRunError, "Reauthorize MCP");
+        const [delivery] = yield* sql`SELECT outcome, error FROM scheduled_task_webhook_deliveries`;
+        assert.equal(delivery?.outcome, "dispatch_failed");
+        assert.equal(delivery?.error, "Reauthorize MCP");
+        yield* service.upsert(
+          yield* webhookTaskInput({
+            id: task.id,
+            schedule: { type: "interval", everyMs: 3_600_000 },
+          }),
+        );
+        yield* service.runNow({ id: task.id });
+        assert.equal(yield* Queue.size(launches), 1);
+      }),
+    { access: { error: "Reauthorize MCP" } },
+  ),
+);
+
+it.effect("removes the generated form link from legacy Feishu tasks before dispatch", () =>
+  withService(
+    ({ service, launches, sql }) =>
+      Effect.gen(function* () {
+        const header = "飞书多维表格：https://example.feishu.cn/base/Example\n";
+        const body = "子表 ID：tblExample\n记录 ID：{{body.pull_request.url}}\n\nReview this PR";
+        const prompt =
+          header + "飞书提交表单：https://example.feishu.cn/share/base/form/demo\n" + body;
+        const { task } = yield* service.upsert(
+          yield* webhookTaskInput({ id: "scheduled-task:feishu-base:legacy", prompt }),
+        );
+        assert.equal(task.prompt, header + body);
+        yield* sql`UPDATE scheduled_tasks SET prompt = ${prompt} WHERE task_id = ${task.id}`;
+        yield* service.triggerWebhook(requestFor(task));
+        const text = (yield* Queue.take(launches)).initialMessage?.text ?? "";
+        assert.include(text, "tblExample");
+        assert.notInclude(text, "/share/base/form/");
+        assert.equal((yield* service.list()).tasks[0]?.prompt, header + body);
+      }),
+    { access: { instruction: "Use selected MCP only" } },
+  ),
+);
+
+it.effect("passes the verified channel to Feishu task runs without changing the saved prompt", () =>
+  withService(
+    ({ service, launches }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(
+          yield* webhookTaskInput({ id: "scheduled-task:feishu-base:verified" }),
+        );
+        yield* service.triggerWebhook(requestFor(task));
+        const text = (yield* Queue.take(launches)).initialMessage?.text;
+        assert.isTrue(text?.startsWith("Use selected MCP only\n\nReview this PR:"));
+        assert.equal((yield* service.list()).tasks[0]?.prompt, task.prompt);
+      }),
+    { access: { instruction: "Use selected MCP only" } },
   ),
 );

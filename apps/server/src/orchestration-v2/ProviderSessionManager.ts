@@ -1,5 +1,6 @@
 import * as SharedAgentResources from "../provider/SharedAgentResources.ts";
-import { sharedSkillsContext } from "@t3tools/provider-core/server/mcpSession";
+import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
+import { sharedMcpStdio, sharedSkillsContext } from "@t3tools/provider-core/server/mcpSession";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -67,6 +68,8 @@ import {
   type McpProviderSessionTools,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodePath from "@effect/platform-node/NodePath";
+import { resolveImportedPluginTransport } from "../mcp/AgentMcpServers.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import {
@@ -529,8 +532,23 @@ export const layerWithOptions = (
       const withEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
-        const names = environmentReferenceNames(tools.servers);
-        if (names.length === 0) return tools;
+        // 与飞书自检共用插件目录解析，升级后重新计算会话指纹，避免复用旧目录。
+        const servers = yield* Effect.forEach(tools.servers, (server) =>
+          Effect.gen(function* () {
+            const transport = server.transport;
+            if (transport.type !== "stdio" || !transport.cwd) return server;
+            const resolved = yield* resolveImportedPluginTransport(server.name, transport).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provide(NodePath.layer),
+            );
+            return resolved !== transport ? { ...server, transport: resolved } : server;
+          }),
+        );
+        const names = environmentReferenceNames(servers);
+        if (names.length === 0)
+          return servers.some((server, i) => server !== tools.servers[i])
+            ? agentTools(servers, tools.disabledSkills, tools.disabledAgentMcpServers)
+            : tools;
         const environment = yield* HostProcess.Environment;
         // Read each time, so a token rotated in the shell profile reaches the next session.
         const unset = names.filter((name) => environment[name] === undefined);
@@ -541,7 +559,7 @@ export const layerWithOptions = (
                 Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner.value),
               );
         const expanded = expandEnvironmentReferences(
-          tools.servers,
+          servers,
           (name) => environment[name] ?? shell[name],
         );
         if (expanded.missing.length > 0) {
@@ -818,6 +836,35 @@ export const layerWithOptions = (
           },
           tools: McpProviderSessionTools,
         ) {
+          if (tools.servers.some(({ transport }) => transport.type === "stdio" && transport.cwd)) {
+            const nativeCwd = yield* registry.get(providerInstanceId).pipe(
+              Effect.map((adapter) => adapter.driver === "codex"),
+              Effect.orElseSucceed(() => false),
+            );
+            if (!nativeCwd) {
+              const self = yield* resolveSelfInvocation().pipe(Effect.provide(NodePath.layer));
+              const servers = tools.servers.map((server) => {
+                const { transport } = server;
+                if (transport.type !== "stdio" || !transport.cwd) return server;
+                const launch = sharedMcpStdio({ ...transport, env: {} }, self);
+                return {
+                  ...server,
+                  transport: {
+                    ...launch,
+                    env: [
+                      ...transport.env.filter(({ name }) => !Object.hasOwn(launch.env, name)),
+                      ...Object.entries(launch.env).map(([name, value]) => ({
+                        name,
+                        value,
+                        sensitive: true,
+                      })),
+                    ],
+                  },
+                };
+              });
+              tools = agentTools(servers, tools.disabledSkills, tools.disabledAgentMcpServers);
+            }
+          }
           if (Option.isNone(mcpGateway)) return tools;
           return yield* mcpGateway.value.route({
             enabled: yield* mcpGatewayEnabled,

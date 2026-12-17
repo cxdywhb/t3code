@@ -83,6 +83,7 @@ function mcpServersView(servers: { readonly [name: string]: McpServerEntry }) {
             ? {
                 enabled,
                 command: transport.command,
+                ...(transport.cwd ? { cwd: transport.cwd } : {}),
                 args: transport.args,
                 env: values(transport.env),
               }
@@ -117,6 +118,7 @@ type McpValue =
 interface McpServerInput {
   readonly enabled?: boolean;
   readonly command?: string;
+  readonly cwd?: string;
   readonly args?: ReadonlyArray<string>;
   readonly env?: { readonly [name: string]: McpValue };
   readonly url?: string;
@@ -137,7 +139,10 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   if (server.command !== undefined && server.headers !== undefined) {
     return yield* invalid("`headers` go with `url`.");
   }
-  if (server.url !== undefined && (server.args !== undefined || server.env !== undefined)) {
+  if (
+    server.url !== undefined &&
+    (server.cwd !== undefined || server.args !== undefined || server.env !== undefined)
+  ) {
     return yield* invalid("`args` and `env` go with `command`.");
   }
   if (server.command !== undefined && server.oauth !== undefined) {
@@ -228,6 +233,7 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
         : {
             type: "stdio" as const,
             command: server.command,
+            ...(server.cwd ? { cwd: server.cwd } : {}),
             args: server.args ?? [],
             env: variables,
           },
@@ -244,7 +250,12 @@ const projectServerEntry = Effect.fn("EnvironmentToolkit.projectServerEntry")(fu
   if (server.command !== undefined || server.url !== undefined) {
     return yield* mcpServerConfig(server, existing, projectId);
   }
-  if (server.args !== undefined || server.env !== undefined || server.headers !== undefined) {
+  if (
+    server.cwd !== undefined ||
+    server.args !== undefined ||
+    server.env !== undefined ||
+    server.headers !== undefined
+  ) {
     return yield* invalid(
       "Give `command` or `url`, or only `enabled` to switch the environment's.",
     );

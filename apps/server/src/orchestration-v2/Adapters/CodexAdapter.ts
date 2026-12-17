@@ -1904,6 +1904,7 @@ function codexUserMcpServers(
       server.transport.type === "stdio"
         ? {
             command: server.transport.command,
+            ...(server.transport.cwd ? { cwd: server.transport.cwd } : {}),
             args: [...server.transport.args],
             env: {
               ...mcpServerVariableRecord(server.transport.env),

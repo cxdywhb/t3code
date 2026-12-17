@@ -8,6 +8,7 @@ import {
   type AgentMcpServerSource,
   McpServerTransport,
 } from "@t3tools/contracts";
+import { pluginDirectory, relocatePluginTransport } from "@t3tools/shared/agentTools";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -19,6 +20,7 @@ import * as Schema from "effect/Schema";
 import { parse as parseJsonc } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 
+import { readCodexPluginMcp } from "./codexPluginMcp.ts";
 import * as McpServerIcons from "./McpServerIcons.ts";
 
 /** One server as one config file states it. */
@@ -67,6 +69,7 @@ function found(
 const JSON_ENTRY_KEYS = new Set([
   "type",
   "command",
+  "cwd",
   "args",
   "env",
   "url",
@@ -90,12 +93,19 @@ function jsonEntry(name: string, entry: unknown, project?: string): FoundMcpServ
   };
   const command = stringOf(entry.command);
   if (command !== undefined) {
+    const cwd = stringOf(entry.cwd);
     const args = Array.isArray(entry.args)
       ? entry.args.filter((arg) => typeof arg === "string")
       : [];
     return found(
       name,
-      { type: "stdio", command, args, env: variables(entry.env, valuesToEnter) },
+      {
+        type: "stdio",
+        command,
+        ...(cwd ? { cwd } : {}),
+        args,
+        env: variables(entry.env, valuesToEnter),
+      },
       common,
     );
   }
@@ -132,6 +142,7 @@ export function parseClaudeJson(text: string): ReadonlyArray<FoundMcpServer> {
 
 const CODEX_ENTRY_KEYS = new Set([
   "command",
+  "cwd",
   "args",
   "env",
   "env_vars",
@@ -159,14 +170,23 @@ function firstByName<A extends { readonly name: string }>(
 /** Codex's `config.toml` `[mcp_servers.<name>]` tables. */
 export function parseCodexToml(text: string): ReadonlyArray<FoundMcpServer> {
   const file: unknown = parseToml(text);
-  if (!isRecord(file) || !isRecord(file.mcp_servers)) return [];
-  return Object.entries(file.mcp_servers).flatMap(([name, entry]) => {
+  return isRecord(file) && isRecord(file.mcp_servers) ? codexServers(file.mcp_servers) : [];
+}
+
+// 插件与全局配置共用凭证脱敏和环境变量引用规则。
+function codexServers(
+  entries: Record<string, unknown>,
+  plugin?: { root: string; path: Path.Path },
+): ReadonlyArray<FoundMcpServer> {
+  return Object.entries(entries).flatMap(([name, entry]) => {
     if (!isRecord(entry)) return [];
     const valuesToEnter: Array<string> = [];
     const common = {
       valuesToEnter,
-      dropped: Object.keys(entry).filter((key) => !CODEX_ENTRY_KEYS.has(key)),
-      disabled: entry.enabled === false,
+      dropped: Object.keys(entry).filter(
+        (key) => !CODEX_ENTRY_KEYS.has(key) && !(plugin && ["type", "headers"].includes(key)),
+      ),
+      disabled: entry.enabled === false || entry.disabled === true,
     };
     // Names Codex passes through from its own environment, skipping unset ones: an empty default
     // keeps T3 from leaving the whole server out over one.
@@ -180,14 +200,42 @@ export function parseCodexToml(text: string): ReadonlyArray<FoundMcpServer> {
         ? entry.args.filter((arg) => typeof arg === "string")
         : [];
       const env = firstByName([...variables(entry.env, valuesToEnter), ...passedThrough]);
-      return found(name, { type: "stdio", command, args, env }, common) ?? [];
+      if (!plugin) {
+        const cwd = stringOf(entry.cwd);
+        return (
+          found(name, { type: "stdio", command, ...(cwd ? { cwd } : {}), args, env }, common) ?? []
+        );
+      }
+      const { root, path } = plugin;
+      const expand = (value: string) =>
+        value.replace(/\$\{(?:CODEX_PLUGIN_ROOT|CLAUDE_PLUGIN_ROOT|PLUGIN_ROOT)\}/g, () => root);
+      const cwd = path.resolve(root, expand(stringOf(entry.cwd) ?? "."));
+      return (
+        found(
+          name,
+          {
+            type: "stdio",
+            command: expand(command),
+            args: args.map(expand),
+            cwd,
+            env: env.map((variable) => ({ ...variable, value: expand(variable.value) })),
+          },
+          common,
+        ) ?? []
+      );
     }
     const url = stringOf(entry.url);
     if (url === undefined) return [];
+    if (entry.type === "sse")
+      return found(name, undefined, { ...common, unsupported: "sse" }) ?? [];
     const bearer = stringOf(entry.bearer_token_env_var);
     const headers = firstByName(
       [
-        ...variables(entry.http_headers, valuesToEnter, (header) => `${header} header`),
+        ...variables(
+          entry.http_headers ?? entry.headers,
+          valuesToEnter,
+          (header) => `${header} header`,
+        ),
         ...(bearer === undefined ? [] : [{ name: "Authorization", value: `Bearer \${${bearer}}` }]),
         ...(isRecord(entry.env_http_headers)
           ? Object.entries(entry.env_http_headers).flatMap(([header, variable]) =>
@@ -200,6 +248,87 @@ export function parseCodexToml(text: string): ReadonlyArray<FoundMcpServer> {
     return found(name, { type: "http", url, headers }, common) ?? [];
   });
 }
+
+// 只读取显式启用的插件。缓存有多个版本时不猜测当前版本，避免导入旧命令。
+const pluginServers = Effect.fn("AgentMcpServers.pluginServers")(function* (
+  configPath: string,
+  text: string,
+  only?: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const config: unknown = yield* Effect.try({
+    try: () => parseToml(text),
+    catch: () => "unreadable" as const,
+  }).pipe(Effect.orElseSucceed(() => null));
+  if (!isRecord(config) || !isRecord(config.plugins)) return [];
+  const results = yield* Effect.forEach(
+    Object.entries(config.plugins).filter(([id]) => !only || id === only),
+    ([id, settings]) =>
+      Effect.gen(function* () {
+        if (!isRecord(settings) || settings.enabled !== true) return [];
+        const match = /^([a-zA-Z0-9_-][a-zA-Z0-9_.-]*)@([a-zA-Z0-9_-][a-zA-Z0-9_.-]*)$/.exec(id);
+        if (!match?.[1] || !match[2]) return [];
+        const base = path.join(path.dirname(configPath), "plugins", "cache", match[2], match[1]);
+        const versions = (yield* fs.readDirectory(base)).filter((name) => !name.startsWith("."));
+        if (only && versions.length !== 1) return [];
+        const entries = yield* Effect.forEach(versions.toSorted(), (version) =>
+          Effect.gen(function* () {
+            const root = path.join(base, version);
+            const { file, servers } = yield* readCodexPluginMcp(root);
+            return codexServers(servers, { root, path }).map((server) => ({ ...server, file }));
+          }).pipe(Effect.orElseSucceed(() => [])),
+        );
+        return entries.flat();
+      }).pipe(Effect.orElseSucceed(() => [])),
+    { concurrency: 4 },
+  );
+  return results.flat();
+});
+
+// 插件升级会移除旧目录。只允许同一已启用插件、同名且启动命令未变的唯一替代目录。
+export const resolveImportedPluginTransport = Effect.fn(
+  "AgentMcpServers.resolveImportedPluginTransport",
+)(function* (name: string, transport: Extract<McpServerTransport, { type: "stdio" }>) {
+  const cwd = transport.cwd;
+  const from = pluginDirectory(cwd);
+  if (!cwd || !from) return transport;
+  const path = yield* Path.Path;
+  if (!path.isAbsolute(cwd) || path.normalize(cwd) !== cwd) return transport;
+  const fs = yield* FileSystem.FileSystem;
+  if (yield* fs.exists(cwd).pipe(Effect.orElseSucceed(() => true))) return transport;
+  const home = yield* HostProcess.HomeDirectory;
+  const env = yield* HostProcess.Environment;
+  const codexHome = env.CODEX_HOME?.trim() || path.join(home, ".codex");
+  const cache = path.join(codexHome, "plugins", "cache");
+  if (from.cache !== cache) {
+    const actualCache = yield* fs.realPath(cache).pipe(Effect.option);
+    const previousCache = yield* fs.realPath(from.cache).pipe(Effect.option);
+    if (
+      Option.isNone(actualCache) ||
+      Option.isNone(previousCache) ||
+      previousCache.value !== actualCache.value
+    )
+      return transport;
+  }
+  const file = path.join(codexHome, "config.toml");
+  const candidates = yield* fs.readFileString(file).pipe(
+    Effect.flatMap((text) => pluginServers(file, text, from.plugin + "@" + from.market)),
+    Effect.orElseSucceed(() => []),
+  );
+  const matches = candidates.flatMap((candidate) => {
+    const next = candidate.transport;
+    if (
+      candidate.disabled ||
+      candidate.name !== name ||
+      next?.type !== "stdio" ||
+      pluginDirectory(next.cwd)?.cache !== cache
+    )
+      return [];
+    return relocatePluginTransport(transport, next) ?? [];
+  });
+  return matches.length === 1 ? matches[0]! : transport;
+});
 
 interface ConfigFile {
   readonly agent: string;
@@ -265,7 +394,9 @@ function sameServerKey({ name, transport, unsupported }: Omit<FoundMcpServer, "d
   return [
     name,
     transport.type,
-    ...(transport.type === "stdio" ? [transport.command, ...transport.args] : [transport.url]),
+    ...(transport.type === "stdio"
+      ? [transport.command, transport.cwd ?? "", ...transport.args]
+      : [transport.url]),
     ...values.flatMap(({ name: key, value }) => [key, value]),
   ]
     .map(exact)
@@ -318,11 +449,20 @@ const listFrom = Effect.fn("AgentMcpServers.listFrom")(function* (
       try: () => config.parse(text.value),
       catch: () => "unreadable" as const,
     }).pipe(Effect.orElseSucceed(() => []));
-    for (const { project, disabled, ...server } of servers) {
+    const plugins =
+      config.parse === parseCodexToml
+        ? yield* pluginServers(config.path, text.value).pipe(
+            Effect.provideService(FileSystem.FileSystem, fs),
+          )
+        : [];
+    for (const { project, disabled, file, ...server } of [
+      ...servers.map((server) => ({ ...server, file: config.path })),
+      ...plugins,
+    ]) {
       const source: AgentMcpServerSource = {
         agent: config.agent,
         driver: config.driver,
-        file: tilde(config.path),
+        file: tilde(file),
         ...(project === undefined ? {} : { project: tilde(project) }),
         ...(disabled ? { disabled } : {}),
       };

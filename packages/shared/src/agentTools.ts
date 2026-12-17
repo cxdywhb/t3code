@@ -1,4 +1,4 @@
-import type { ServerSettings, ThreadToolOverrides } from "@t3tools/contracts";
+import type { McpStdioTransport, ServerSettings, ThreadToolOverrides } from "@t3tools/contracts";
 
 import { mergeProjectDisabledSkills } from "./projectSettings.ts";
 
@@ -80,4 +80,49 @@ export function applyThreadToolOverrides<Tools extends EffectiveTools>(
     Object.fromEntries(Object.entries(skills).map(([name, on]) => [name, !on])),
   );
   return { ...effective, mcpServers, disabledSkills };
+}
+
+export function pluginDirectory(cwd?: string) {
+  const match = cwd?.match(
+    /^(.*[\\/]plugins[\\/]cache)[\\/]([^\\/]+)[\\/]([^\\/]+)[\\/]([^\\/]+)((?:[\\/].*)?)$/,
+  );
+  if (!match || !match[1] || !match[2] || !match[3] || !match[4]) return;
+  const [, cache, market, plugin, version, suffix] = match;
+  const folder = cwd!.slice(0, cwd!.length - (suffix?.length ?? 0));
+  return { cache, market, plugin, version, suffix, folder };
+}
+
+// 只替换完整版本目录，保留用户修改过的参数和环境变量。
+export function relocatePluginTransport(saved: McpStdioTransport, next: McpStdioTransport) {
+  const from = pluginDirectory(saved.cwd);
+  const to = pluginDirectory(next.cwd);
+  if (
+    !from ||
+    !to ||
+    from.market !== to.market ||
+    from.plugin !== to.plugin ||
+    from.suffix !== to.suffix ||
+    from.version === to.version
+  )
+    return;
+  const replace = (value: string) =>
+    value === from.folder
+      ? to.folder
+      : value
+          .replaceAll(from.folder + "/", () => to.folder + "/")
+          .replaceAll(from.folder + "\\", () => to.folder + "\\");
+  const args = saved.args.map(replace);
+  if (
+    replace(saved.command) !== next.command ||
+    args.length !== next.args.length ||
+    !args.every((arg, i) => arg === next.args[i])
+  )
+    return;
+  return {
+    ...saved,
+    cwd: next.cwd!,
+    command: next.command,
+    args,
+    env: saved.env.map((item) => (item.sensitive ? item : { ...item, value: replace(item.value) })),
+  };
 }
