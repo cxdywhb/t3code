@@ -23,6 +23,7 @@ it.effect(
       const nonce = "authorization-state";
       let challenge = "";
       let grant = "first-token";
+      let pageLimit = 20;
       const toolsCalled: string[] = [];
       const grants: string[] = [];
 
@@ -115,7 +116,31 @@ it.effect(
               case "tools/call": {
                 const { name, arguments: args } = request.params;
                 toolsCalled.push(name);
-                if (name === "search_bugs") assert.equal(args.productID, 5);
+                if (
+                  (name === "list_products" || name === "search_bugs") &&
+                  args.pageSize > pageLimit
+                ) {
+                  result = {
+                    isError: true,
+                    content: [{ type: "text", text: `pageSize 必须在 1 到 ${pageLimit} 之间` }],
+                  };
+                  break;
+                }
+                if (name === "search_bugs") expect([5, 60]).toContain(args.productID);
+                if (name === "search_bugs" && args.productID === 60) {
+                  const offset = (args.page - 1) * args.pageSize;
+                  result = {
+                    content: [],
+                    structuredContent: {
+                      total: 60,
+                      bugs: Array.from({ length: args.pageSize }, (_, i) => ({
+                        id: 60 - offset - i,
+                        product: 60,
+                      })),
+                    },
+                  };
+                  break;
+                }
                 const data =
                   name === "list_products"
                     ? {
@@ -237,6 +262,20 @@ it.effect(
       expect(page.items[0]?.reactivatedAt).toBe("2026-11-25T13:00:00+08:00");
       assert.deepEqual(grants, ["authorization_code", "refresh_token"]);
       assert.deepEqual(toolsCalled, ["list_products", "list_products", "search_bugs"]);
+      const nextPage = yield* adapter.listIssues({
+        scopeId: "60",
+        browseType: "all",
+        page: 2,
+        pageSize: 25,
+        credentials,
+      });
+      expect(nextPage.items.map((item) => item.key)).toEqual(
+        Array.from({ length: 25 }, (_, i) => String(35 - i)),
+      );
+      expect(nextPage.total).toBe(60);
+      pageLimit = 10;
+      const failure = yield* adapter.probeAndListScopes(credentials).pipe(Effect.flip);
+      expect(failure.detail).toContain("pageSize 必须在 1 到 10 之间");
       const located = yield* adapter.findIssueByKey({ credentials, issueKey: "9" });
       expect(located).toMatchObject({ key: "9", scopeId: "5" });
       const detail = yield* adapter.getIssueDetail({ credentials, issueKey: "9", scopeId: "5" });

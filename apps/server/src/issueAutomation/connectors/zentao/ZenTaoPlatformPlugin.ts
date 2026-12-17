@@ -49,6 +49,7 @@ const descriptor: IssueAutomationPlatformDescriptor = {
   ],
 };
 
+const maxMcpPageSize = 20;
 const readTools = ["list_products", "search_bugs", "get_bug"];
 const writeTools = {
   comment: "add_bug_comment",
@@ -103,7 +104,17 @@ async function callTool(client: Client, name: string, args: Record<string, unkno
       result.structuredContent ?? (typeof block?.text === "string" ? JSON.parse(block.text) : {}),
     );
   } catch {
-    throw McpConnectionError.create("禅道 MCP 返回了无法识别的数据。");
+    if (!result.isError) throw McpConnectionError.create("禅道 MCP 返回了无法识别的数据。");
+    // Tool errors can contain credentials. Only reproduce known validation fields and bounds.
+    const range = /^(pageSize|page) 必须在 (\d{1,6}) 到 (\d{1,6}) 之间[。.]?$/.exec(
+      text(block?.text),
+    );
+    if (range) {
+      throw McpConnectionError.create(
+        `禅道 MCP（${name}）的 ${range[1]} 必须在 ${range[2]} 到 ${range[3]} 之间。`,
+      );
+    }
+    body = {};
   }
   const data = record(body.data ?? body);
   const errorCode = text(body.code ?? body.error ?? data.code ?? data.error);
@@ -330,7 +341,10 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
         const scopes = new Map<string, { id: string; name: string }>();
         let totalPages = 1;
         for (let page = 1; page <= totalPages; page += 1) {
-          const products = await callTool(client, "list_products", { page, pageSize: 100 });
+          const products = await callTool(client, "list_products", {
+            page,
+            pageSize: maxMcpPageSize,
+          });
           if (!isRecord(products.products)) {
             throw McpConnectionError.create("该 MCP 服务未返回兼容的禅道产品列表。");
           }
@@ -351,21 +365,37 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
     listIssues: ({ credentials, scopeId, browseType, keyword, page, pageSize }) =>
       credentials.withClient("zentao.listIssues", async (client) => {
         const unresolved = browseType === "unresolved";
-        const data = await callTool(client, "search_bugs", {
+        const query = {
           productID: parseId(scopeId),
           browseType: unresolved ? "all" : browseType,
           ...(unresolved ? { filters: [{ field: "status", operator: "=", value: "active" }] } : {}),
-          page,
-          pageSize,
+          pageSize: Math.min(pageSize, maxMcpPageSize),
           orderBy: "id_desc",
-        });
-        if (!Array.isArray(data.bugs) && (typeof data.bugs !== "object" || data.bugs === null)) {
-          throw McpConnectionError.create("禅道 MCP 未返回兼容的 Bug 列表。");
+        };
+        // Polls and rule scans use larger pages. Slice before filtering to preserve their offsets.
+        const offset = (page - 1) * pageSize;
+        const end = offset + pageSize;
+        const items: PlatformIssueSummary[] = [];
+        let total = 0;
+        for (let start = offset - (offset % query.pageSize); start < end; start += query.pageSize) {
+          const data = await callTool(client, "search_bugs", {
+            ...query,
+            page: start / query.pageSize + 1,
+          });
+          if (!Array.isArray(data.bugs) && (typeof data.bugs !== "object" || data.bugs === null)) {
+            throw McpConnectionError.create("禅道 MCP 未返回兼容的 Bug 列表。");
+          }
+          const bugs = records(data.bugs);
+          const reported = Number(data.total ?? record(data.pager).recTotal);
+          total = Number.isSafeInteger(reported) && reported >= 0 ? reported : start + bugs.length;
+          for (const bug of bugs.slice(Math.max(0, offset - start), end - start)) {
+            items.push(summarize(bug, data, scopeId, credentials.baseUrl));
+          }
+          if (start + query.pageSize >= total || bugs.length < query.pageSize) break;
         }
         const needle = keyword?.toLowerCase().trim() ?? "";
-        const items = records(data.bugs)
-          .map((bug) => summarize(bug, data, scopeId, credentials.baseUrl))
-          .filter(
+        return {
+          items: items.filter(
             (item) =>
               item.key &&
               item.scopeId === scopeId &&
@@ -373,11 +403,8 @@ export function makeZenTaoPlatformPlugin(): IssuePlatformPlugin {
                 [item.title, item.key, item.moduleName].some((value) =>
                   value?.toLowerCase().includes(needle),
                 )),
-          );
-        const total = Number(data.total ?? record(data.pager).recTotal);
-        return {
-          items,
-          total: Number.isSafeInteger(total) && total >= 0 ? total : items.length,
+          ),
+          total,
           page,
           pageSize,
         };

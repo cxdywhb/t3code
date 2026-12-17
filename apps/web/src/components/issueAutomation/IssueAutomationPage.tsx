@@ -709,7 +709,7 @@ export function IssueAutomationPage() {
               browseType,
               ...(keyword.trim() ? { keyword: keyword.trim() } : {}),
               page,
-              pageSize: 25,
+              pageSize: 20,
             },
           })
       : null,
@@ -777,7 +777,10 @@ export function IssueAutomationPage() {
 
   const issuePage = remoteIssuesQuery.data;
   const hasNextIssuesPage =
-    issuePage && ("hasNextPage" in issuePage ? issuePage.hasNextPage : issues.length >= 25);
+    issuePage &&
+    ("hasNextPage" in issuePage
+      ? issuePage.hasNextPage
+      : issuePage.page * issuePage.pageSize < issuePage.total);
   const changeIssuePage = (next: number) => {
     if (scannedProfile !== null && environmentId !== null) {
       const query = issueAutomationEnvironment.scanProfileIssues({
