@@ -41,6 +41,7 @@
       "types": "./src/legacyIssueAutomationSummary.ts",
       "import": "./src/legacyIssueAutomationSummary.ts"
     },
+    "./pullRequestArtifact": "./src/pullRequestArtifact.ts",
     "./changedFileKind": {
       "types": "./src/changedFileKind.ts",
       "import": "./src/changedFileKind.ts"

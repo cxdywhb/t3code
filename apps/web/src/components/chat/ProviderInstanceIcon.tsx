@@ -94,6 +94,7 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   acpRegistryAgentId?: string | undefined;
   acpRegistryIconUrl?: string | undefined;
   showBadge?: boolean;
+  badgeText?: string | undefined;
   badgeContent?: "initials" | "none";
   /**
    * "overlap" sets the tab on the logo's corner and keeps the logo's slot; "corner" hangs it
@@ -193,7 +194,9 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
         style={{ borderColor: indicatorBackground }}
         aria-hidden
       >
-        {badgeContent === "initials" ? providerInstanceInitials(props.displayName) : null}
+        {badgeContent === "initials"
+          ? (props.badgeText ?? providerInstanceInitials(props.displayName))
+          : null}
       </span>
     ) : null;
 

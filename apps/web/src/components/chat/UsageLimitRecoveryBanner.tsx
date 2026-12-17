@@ -166,7 +166,8 @@ function RecoveryActions({
 }: RecoveryProps & { canSchedule: boolean }) {
   const gt = useGT();
   const m = useMessages();
-  const [pending, setPending] = useState(false);
+  const [pendingAction, setPendingAction] = useState<"resume" | "snooze" | null>(null);
+  const pending = pendingAction !== null;
 
   const scheduled =
     recovery?.runId === runId && recovery.resetAt === resetAt && recovery.autoResume;
@@ -187,7 +188,7 @@ function RecoveryActions({
       deadlineStore(Date.parse(resetAt)).refresh();
       return;
     }
-    setPending(true);
+    setPendingAction(action);
     try {
       await onChange({
         runId,
@@ -204,7 +205,7 @@ function RecoveryActions({
         description: thrownErrorMessage(cause, m) ?? m(msg("An error occurred.")),
       });
     }
-    setPending(false);
+    setPendingAction(null);
   }
   // Inline errors would widen the actions column and crush the title.
   return (
@@ -224,7 +225,7 @@ function RecoveryActions({
           disabled={pending || resumePending}
           onClick={() => void toggle("resume")}
         >
-          {pending
+          {pendingAction === "resume"
             ? gt`Saving...`
             : scheduled
               ? gt`Cancel auto-resume`
@@ -239,7 +240,11 @@ function RecoveryActions({
           disabled={pending || resumePending || (!snoozed && resetPassed)}
           onClick={() => void toggle("snooze")}
         >
-          {pending ? gt`Saving...` : snoozed ? gt`Wake now` : gt`Snooze until reset`}
+          {pendingAction === "snooze"
+            ? gt`Saving...`
+            : snoozed
+              ? gt`Wake now`
+              : gt`Snooze until reset`}
         </InlineButton>
       ) : null}
     </span>
