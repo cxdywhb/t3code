@@ -79,8 +79,6 @@ import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as IssueAutomationRepository from "./issueAutomation/IssueAutomationRepository.ts";
 import * as IssueAutomationService from "./issueAutomation/IssueAutomationService.ts";
 import * as IssueAutomationOAuthCallback from "./issueAutomation/oauthCallbackHttp.ts";
-import * as FeishuFunnel from "./feishuBase/FeishuFunnel.ts";
-import * as FeishuBaseConnection from "./feishuBase/FeishuBaseConnection.ts";
 import * as IssueAutomationPluginRegistry from "./issueAutomation/plugin/PluginRegistry.ts";
 import * as PrReviewService from "./prReview/PrReviewService.ts";
 import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
@@ -217,7 +215,6 @@ import * as McpOAuth from "./auth/McpOAuth.ts";
 import * as McpOAuthHttp from "./auth/mcpOAuthHttp.ts";
 import {
   relayHookBaseUrl,
-  FeishuTaskAccess,
   ScheduledTaskWebhookOrigin,
 } from "./scheduledTasks/ScheduledTaskService.ts";
 import {
@@ -666,7 +663,6 @@ const layerCloudManagedEndpointRuntime = Layer.mergeAll(
 const layerScheduledTaskWebhookOrigin = Layer.effect(
   ScheduledTaskWebhookOrigin,
   Effect.gen(function* () {
-    const funnel = yield* FeishuFunnel.FeishuFunnel;
     const secrets = yield* ServerSecretStore.ServerSecretStore;
     return Effect.gen(function* () {
       const [relayUrl, tunnelConfig] = yield* Effect.all([
@@ -674,11 +670,10 @@ const layerScheduledTaskWebhookOrigin = Layer.effect(
         secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG),
       ]).pipe(Effect.orElseSucceed(() => [Option.none(), Option.none()] as const));
       if (Option.isNone(relayUrl) || Option.isNone(tunnelConfig)) {
-        return { relayHookBaseUrl: null, feishuHookBaseUrl: funnel.baseUrl() };
+        return { relayHookBaseUrl: null };
       }
       const config = decodeRuntimeConfig(new TextDecoder().decode(tunnelConfig.value));
       return {
-        feishuHookBaseUrl: funnel.baseUrl(),
         relayHookBaseUrl: relayHookBaseUrl({
           relayUrl: new TextDecoder().decode(relayUrl.value),
           tunnelName: Option.isSome(config) ? config.value.tunnelName : undefined,
@@ -702,14 +697,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
   Layer.provide(layerGitWorkflow),
 );
 
-const layerFeishuConnection = FeishuBaseConnection.layer.pipe(Layer.provide(layerServerSettings));
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
-  Layer.provide(
-    Layer.effect(
-      FeishuTaskAccess,
-      Effect.map(FeishuBaseConnection.FeishuBaseConnection, (service) => service.prepareTask),
-    ).pipe(Layer.provide(layerFeishuConnection)),
-  ),
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
@@ -1073,7 +1061,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ).pipe(Layer.provideMerge(HandoffGit.layer)),
   ),
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
-  Layer.provide(Layer.merge(layerPullRequestService, layerFeishuConnection)),
+  Layer.provide(layerPullRequestService),
   Layer.provide(
     IssueAutomationService.layer.pipe(
       Layer.provide(
@@ -1180,10 +1168,6 @@ const layerMakeServer = Layer.unwrap(
           return;
         }
 
-        const funnel = yield* FeishuFunnel.FeishuFunnel;
-        yield* funnel
-          .activate(`http://${loopbackUrlHostForAddress(address)}:${address.port}`)
-          .pipe(Effect.forkScoped);
         const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
         const state = yield* makePersistedServerRuntimeState({
           config,
@@ -1495,7 +1479,6 @@ const layerMakeServer = Layer.unwrap(
     return layerServerApplication.pipe(
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
       Layer.provideMerge(layerRuntimeServices),
-      Layer.provide(FeishuFunnel.layer.pipe(Layer.provide(ManagedPolicy.layer))),
       // Serve and session recovery can shut down together while the HTTP listener still owns its port.
       Layer.merge(layerTailscaleServe),
       // One gateway for the sessions that route through it and the /mcp/up route that serves them.

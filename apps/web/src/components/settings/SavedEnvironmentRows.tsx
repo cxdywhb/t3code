@@ -1,4 +1,3 @@
-import { useUser } from "@clerk/react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
@@ -683,8 +682,6 @@ function ConfiguredCloudLinkRow({
 }) {
   const setting = useSearchableSetting();
   const gt = useGT();
-  const { user } = useUser();
-  const account = user?.primaryEmailAddress?.emailAddress ?? user?.fullName ?? user?.username;
   const updateEnvironmentSettings = useUpdateEnvironmentSettings(environmentId);
   const {
     isSignedIn,
@@ -840,7 +837,7 @@ function ConfiguredCloudLinkRow({
           description={
             connectDenial !== undefined && !managedTunnelActive
               ? connectDenial
-              : signedOut && !managedTunnelActive
+              : signedOut
                 ? gt`Sign in to make this environment available to your other devices through T3 Connect.`
                 : linkRevoked
                   ? gt`This environment was removed from T3 Connect. Turn it on to link it again.`
@@ -869,9 +866,6 @@ function ConfiguredCloudLinkRow({
             )
           }
         >
-          {isSignedIn && account ? (
-            <p className="pb-2 text-xs text-muted-foreground">{account}</p>
-          ) : null}
           {signedOut || connectDenial !== undefined ? null : (
             <T3ConnectTunnelUsage tunnelLimit={tunnelLimit} />
           )}

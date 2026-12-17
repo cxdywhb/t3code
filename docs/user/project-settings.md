@@ -71,7 +71,3 @@ Choose **On webhook** as a task's schedule to trigger runs from external service
 - **Deduplication & coalescing**: Set a **Duplicate request key** (e.g. `{{headers.delivery-id}}`; ignores repeats for 7 days) or a **Coalesce key** with a 10–3600s window (default 120s; runs once with the latest payload when the window closes). Coalesced updates are rate-limited to 60/min (`HTTP 429`).
 - **Offline delivery**: By default, offline environments return an error. Enable **Settings → Sharing & access → Hold webhooks while offline** to buffer T3 Connect webhooks for up to 24 hours, and optionally set **Skip requests older than** on the task.
 - **Debugging**: Open **Deliveries** from a task's menu (web/desktop) to inspect recent payloads and rendered prompts.
-
-#### Feishu Base workflows
-
-In **Feishu Base webhooks**, enable Tailscale Funnel and create a task with your own prompt. Copy its **Webhook URL** into Feishu’s **Send HTTP request** step. Send the new record ID as `record_id` in a JSON POST. Receiving the ID requires no Feishu login. Reading a form or querying records requires access to the corresponding data.

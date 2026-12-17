@@ -109,7 +109,6 @@ const decodeScheduledTaskId = Schema.decodeUnknownOption(ScheduledTaskId);
 export function validateScheduledTasksSearch(raw: Record<string, unknown>): {
   environmentId?: EnvironmentId | undefined;
   taskId?: ScheduledTaskId | undefined;
-  preset?: "feishu-base" | undefined;
 } {
   // A present but invalid key decodes to explicit undefined so the router's search merge cannot
   // keep the raw value; an absent key stays absent so retainSettingsScope still carries the scope.
@@ -119,9 +118,6 @@ export function validateScheduledTasksSearch(raw: Record<string, unknown>): {
       : {}),
     ...(Object.hasOwn(raw, "taskId")
       ? { taskId: Option.getOrUndefined(decodeScheduledTaskId(raw.taskId)) }
-      : {}),
-    ...(Object.hasOwn(raw, "preset")
-      ? { preset: raw.preset === "feishu-base" ? ("feishu-base" as const) : undefined }
       : {}),
   };
 }

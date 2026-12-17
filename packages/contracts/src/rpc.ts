@@ -13,12 +13,6 @@ import {
   AgentToolsListInput,
 } from "./agentTools.ts";
 import {
-  FeishuBaseConnectionInput,
-  FeishuBaseConnectionState,
-  FeishuBaseFormInput,
-  FeishuBaseFormResult,
-} from "./feishuBase.ts";
-import {
   McpAppCallToolInput,
   McpAppCallToolResult,
   McpAppReadResourceInput,
@@ -839,8 +833,6 @@ export const WS_METHODS = {
   issueTrackersBindProject: "issueTrackers.bindProject",
 
   // Pluggable issue automation methods
-  feishuBaseConnection: "feishuBase.connection",
-  feishuBaseReadForm: "feishuBase.readForm",
   issueAutomationFirstPass: "issueAutomation.firstPass",
   issueAutomationHistory: "issueAutomation.history",
   issueAutomationGetState: "issueAutomation.getState",
@@ -1796,18 +1788,6 @@ const WsIssueTrackersBindProjectRpc = Rpc.make(WS_METHODS.issueTrackersBindProje
 });
 
 const IssueAutomationRpcError = Schema.Union([IssueAutomationError, EnvironmentAuthorizationError]);
-
-const WsFeishuBaseConnectionRpc = Rpc.make(WS_METHODS.feishuBaseConnection, {
-  payload: FeishuBaseConnectionInput,
-  success: FeishuBaseConnectionState,
-  error: EnvironmentAuthorizationError,
-});
-
-const WsFeishuBaseReadFormRpc = Rpc.make(WS_METHODS.feishuBaseReadForm, {
-  payload: FeishuBaseFormInput,
-  success: FeishuBaseFormResult,
-  error: EnvironmentAuthorizationError,
-});
 
 const WsIssueAutomationHistoryRpc = Rpc.make(WS_METHODS.issueAutomationHistory, {
   payload: IssueAutomationHistoryInput,
@@ -3336,8 +3316,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
-  WsFeishuBaseConnectionRpc,
-  WsFeishuBaseReadFormRpc,
   WsIssueAutomationGetStateRpc,
   WsIssueAutomationFirstPassRpc,
   WsIssueAutomationHistoryRpc,

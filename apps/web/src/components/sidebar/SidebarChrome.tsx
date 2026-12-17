@@ -257,10 +257,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     closeMobileSidebar();
     void navigate({ to: "/issue-automation" });
   };
-  const handleFeishuBaseClick = () => {
-    closeMobileSidebar();
-    void navigate({ to: "/feishu-base" });
-  };
   const handleRepositoriesClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/repositories" });
@@ -325,23 +321,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleIssueAutomationClick}
             />
           ) : null}
-          <SidebarUtilityItem
-            icon={
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={1.65}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M3 8h11M8 8v11M11 14l11-4-4 12-2-6-5-2Zm5 2 6-6" />
-              </svg>
-            }
-            label={gt`Feishu Base webhooks`}
-            onClick={handleFeishuBaseClick}
-          />
           <SidebarUtilityItem
             icon={<FolderGit2Icon />}
             label={gt({ context: "sidebar shortcut" })`Repositories`}
