@@ -21,6 +21,7 @@ const { readCachedTask, readSettings, run } = vi.hoisted(() => ({
   readSettings: vi.fn<() => ServerSettings | undefined>(() => undefined),
   run: vi.fn(),
 }));
+// oxlint-disable t3code/no-mock-soup-in-tests -- 隔离外部授权和公网操作，浏览器用例不能打开真实登录页、导入本机服务或发布 Funnel。
 vi.mock("@t3tools/client-runtime/state/runtime", async (original) => {
   const { Atom } = await import("effect/reactivity");
   const permission = Atom.make(true);
@@ -93,6 +94,7 @@ vi.mock("../settings/ScheduledTasksSettings", async () => {
   };
 });
 
+// oxlint-enable t3code/no-mock-soup-in-tests
 const ready: FeishuBaseConnectionState = {
   status: "ready",
   cliVersion: "1.0.57",

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- 通过 Node HTTP 流按原始字节转发签名请求并管理 Funnel 进程。
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -126,7 +126,7 @@ const make = Effect.gen(function* () {
     };
     processHandle.once("error", failed);
     processHandle.once("exit", failed);
-    // @effect-diagnostics-next-line globalTimers:off -- The CLI owns this timer until its exit or readiness event.
+    // oxlint-disable-next-line effecttsgo/global-timers -- The CLI owns this timer until its exit or readiness event.
     deadline = setTimeout(failed, 120000);
     let output = "";
     const inspect = (chunk: Buffer) => {

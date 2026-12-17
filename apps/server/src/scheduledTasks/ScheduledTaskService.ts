@@ -48,7 +48,7 @@ import * as Duration from "effect/Duration";
 import * as Metric from "effect/Metric";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { FeishuBaseConnection } from "../feishuBase/FeishuBaseConnection.ts";
+import type { FeishuBaseConnection } from "../feishuBase/FeishuBaseConnection.ts";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -163,6 +163,13 @@ export class ScheduledTaskWebhookOrigin extends Context.Reference<Effect.Effect<
     defaultValue: () => Effect.succeed({ relayHookBaseUrl: null }),
   },
 ) {}
+
+// 调度器只需检查当前读取身份，无需访问应用凭据或表单接口。
+export class FeishuTaskAccess extends Context.Reference<
+  FeishuBaseConnection["Service"]["prepareTask"]
+>("t3/scheduledTasks/FeishuTaskAccess", {
+  defaultValue: () => Effect.succeed({ error: "飞书连接服务不可用，任务已停止。请检查运行环境。" }),
+}) {}
 
 class WebhookDeliverySkipped extends Schema.TaggedError<WebhookDeliverySkipped>()(
   "WebhookDeliverySkipped",
@@ -564,7 +571,7 @@ export const layer = Layer.effect(
     const secretRequests = yield* SecretRequests.SecretRequests;
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
-    const feishu = yield* Effect.serviceOption(FeishuBaseConnection);
+    const prepareFeishuTask = yield* FeishuTaskAccess;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
@@ -1532,9 +1539,7 @@ export const layer = Layer.effect(
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
         // 新线程与绑定线程在派发前统一检查，失败沿用任务运行记录，不启动智能体。
         const access = active.id.startsWith(FEISHU_BASE_TASK_ID_PREFIX)
-          ? Option.isSome(feishu)
-            ? yield* feishu.value.prepareTask
-            : { error: "飞书连接服务不可用，任务已停止。请检查运行环境。" }
+          ? yield* prepareFeishuTask
           : null;
         const original = webhook?.prompt ?? active.prompt;
         const prompt =

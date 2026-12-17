@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off - real HTTP boundary test.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- 使用回环 HTTP 服务验证真实请求体和请求头。
 import * as NodeHttp from "node:http";
 import { expect, it } from "vite-plus/test";
 import { createFeishuIngress } from "./FeishuFunnel.ts";

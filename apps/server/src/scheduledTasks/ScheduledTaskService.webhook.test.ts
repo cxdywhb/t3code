@@ -23,7 +23,6 @@ import {
   makeScheduledTaskServiceLayer,
   makeStubLaunchResult,
 } from "../../testkit/ScheduledTaskHarness.ts";
-import { FeishuBaseConnection } from "../feishuBase/FeishuBaseConnection.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
@@ -160,9 +159,10 @@ const withService = <A, E>(
               feishuHookBaseUrl: options.feishuHookBaseUrl ?? null,
             }),
           ),
-          Layer.mock(FeishuBaseConnection)({
-            prepareTask: Effect.succeed(options.access ?? { error: "No Feishu access" }),
-          }),
+          Layer.succeed(
+            ScheduledTaskService.FeishuTaskAccess,
+            Effect.succeed(options.access ?? { error: "No Feishu access" }),
+          ),
         ),
       ),
     );

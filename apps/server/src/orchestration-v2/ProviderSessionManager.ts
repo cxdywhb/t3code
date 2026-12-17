@@ -548,7 +548,7 @@ export const layerWithOptions = (
         const names = environmentReferenceNames(servers);
         if (names.length === 0)
           return servers.some((server, i) => server !== tools.servers[i])
-            ? agentTools(servers, tools.disabledSkills)
+            ? agentTools(servers, tools.disabledSkills, tools.disabledAgentMcpServers)
             : tools;
         const environment = yield* HostProcess.Environment;
         // Read each time, so a token rotated in the shell profile reaches the next session.

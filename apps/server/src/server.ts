@@ -217,6 +217,7 @@ import * as McpOAuth from "./auth/McpOAuth.ts";
 import * as McpOAuthHttp from "./auth/mcpOAuthHttp.ts";
 import {
   relayHookBaseUrl,
+  FeishuTaskAccess,
   ScheduledTaskWebhookOrigin,
 } from "./scheduledTasks/ScheduledTaskService.ts";
 import {
@@ -703,7 +704,12 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 
 const layerFeishuConnection = FeishuBaseConnection.layer.pipe(Layer.provide(layerServerSettings));
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
-  Layer.provide(layerFeishuConnection),
+  Layer.provide(
+    Layer.effect(
+      FeishuTaskAccess,
+      Effect.map(FeishuBaseConnection.FeishuBaseConnection, (service) => service.prepareTask),
+    ).pipe(Layer.provide(layerFeishuConnection)),
+  ),
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
