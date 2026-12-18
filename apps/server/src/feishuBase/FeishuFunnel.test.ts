@@ -1,8 +1,17 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- 使用回环 HTTP 服务验证真实请求体和请求头。
 import * as NodeHttp from "node:http";
 import { WEBHOOK_MAX_BODY_BYTES } from "@t3tools/contracts";
-import { expect, it } from "vite-plus/test";
-import { createFeishuIngress } from "./FeishuFunnel.ts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import { ServerConfig } from "../config.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { makeApplyDesktopShellEnvironmentSnapshot } from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
+import { it } from "@effect/vitest";
+import { expect } from "vite-plus/test";
+import { createFeishuIngress, makeFunnel, tailscaleEnvironment } from "./FeishuFunnel.ts";
 
 // 使用真实的回环端口验证公网入口，避免依赖公网、账号或已有任务。
 async function listen(server: NodeHttp.Server) {
@@ -64,3 +73,53 @@ it("forwards only Feishu POSTs and preserves the signed body without relay crede
   expect(received[0]?.headers.cookie).toBeUndefined();
   expect(received[0]?.headers["x-t3-relay-delivery-id"]).toBeUndefined();
 });
+
+it("forces Tailscale CLI mode only for macOS child processes", () => {
+  const env = { PATH: "/usr/bin", TAILSCALE_BE_CLI: "0" };
+  expect(tailscaleEnvironment("darwin", env)).toEqual({ PATH: "/usr/bin", TAILSCALE_BE_CLI: "1" });
+  expect(env.TAILSCALE_BE_CLI).toBe("0");
+  expect(tailscaleEnvironment("linux", env)).toBe(env);
+  expect(tailscaleEnvironment("win32", env)).toBe(env);
+});
+
+it.effect("finds the CLI after desktop shell discovery without restarting Funnel", (ctx) =>
+  Effect.gen(function* () {
+    if ((yield* HostProcess.Platform) === "win32") return ctx.skip("Requires a POSIX executable.");
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* fs.makeTempDirectoryScoped();
+    const cli = dir + "/tailscale";
+    yield* fs.writeFileString(
+      cli,
+      `#!/bin/sh
+[ "$TAILSCALE_BE_CLI" = 1 ] || exit 1
+[ "$*" = "status --json" ] || exit 2
+echo '{"BackendState":"Running"}'
+`,
+    );
+    yield* fs.chmod(cli, 0o700);
+    const env: NodeJS.ProcessEnv = { PATH: dir + "/empty" };
+    const funnel = yield* makeFunnel("tailscale").pipe(
+      Effect.provideService(HostProcess.Environment, env),
+      Effect.provideService(HostProcess.Platform, "darwin"),
+    );
+    yield* funnel.activate("http://127.0.0.1:1");
+    expect((yield* funnel.refresh("status")).funnel).toBe("missing");
+    const applySnapshot = makeApplyDesktopShellEnvironmentSnapshot(env, "darwin");
+    yield* applySnapshot({
+      version: 1,
+      type: "shellEnvironment",
+      platform: "darwin",
+      discovered: true,
+      environment: { PATH: dir },
+    });
+    expect((yield* funnel.refresh("status")).funnel).toBe("available");
+    expect(env.TAILSCALE_BE_CLI).toBeUndefined();
+  }).pipe(
+    Effect.provide(
+      Layer.merge(
+        ServerConfig.layerTest("/", { prefix: "funnel-path-" }),
+        ManagedPolicy.layerTest(),
+      ).pipe(Layer.provideMerge(NodeServices.layer)),
+    ),
+  ),
+);
