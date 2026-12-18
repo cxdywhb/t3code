@@ -537,6 +537,7 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         reportRun,
       ),
     ).toBe(diagnosisReport);
+    let latestAnswer = diagnosisReport;
     const projection = () => ({
       ...baseProjection,
       turnItems: failedModelRun
@@ -572,7 +573,17 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         : baseProjection.thread,
       runs: [...runs],
       messages: [
-        ...(runs.length > 1 ? [reply(newRunId, diagnosisReport)] : []),
+        ...(runs.length > 1
+          ? [
+              reply(newRunId, latestAnswer),
+              {
+                ...reply(newRunId, "补充日志"),
+                role: "user" as const,
+                createdBy: "user" as const,
+                id: runs[1]!.userMessageId,
+              },
+            ]
+          : []),
         reply(oldRunId, "Cancelled diagnosis fragment"),
       ],
     });
@@ -1520,6 +1531,101 @@ it.effect("handles diagnosis retries, repair review and write-back, and Feishu n
         primaryRunId: newRunId,
         diagnosisReport,
       });
+      const pendingReview = {
+        ...final.tasks.find((task) => task.id === restarted.id)!,
+        issueKey: "review-evidence",
+        id: IssueAutomationTaskId.make("review-evidence"),
+        stage: "needs_human" as const,
+        primaryRunId: oldRunId,
+        diagnosisReport: "原诊断报告",
+        commentSyncedAt: null,
+      };
+      yield* repository.upsertTask(pendingReview);
+      const followUp = (messageId: MessageId) =>
+        service.reviewTask({
+          taskId: pendingReview.id,
+          updatedAt: pendingReview.updatedAt,
+          action: { kind: "continue", messageId },
+        });
+      expect((yield* Effect.result(followUp(runs[0]!.userMessageId)))._tag).toBe("Failure");
+      const newerAttempt = {
+        ...pendingReview,
+        id: IssueAutomationTaskId.make("newer-review"),
+        createdAt: "2027-01-01T00:00:00.000Z",
+        stage: "completed" as const,
+      };
+      yield* repository.upsertTask(newerAttempt);
+      expect((yield* Effect.result(followUp(runs[1]!.userMessageId)))._tag).toBe("Failure");
+      yield* repository.upsertTask({ ...newerAttempt, primaryThreadId: null });
+      yield* followUp(runs[1]!.userMessageId);
+      const finished = yield* Stream.fromQueue(snapshots).pipe(
+        Stream.map((state) => state.tasks.find((t) => t.id === pendingReview.id)),
+        Stream.filter((t) => t?.primaryRunId === newRunId && t.completedAt !== null),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+      expect(finished).toMatchObject({
+        stage: "needs_human",
+        diagnosisReport,
+        commentSyncedAt: null,
+      });
+      expect(finished?.steps.at(-1)?.message).toContain("待补证");
+      const finish = {
+        taskId: pendingReview.id,
+        updatedAt: finished!.updatedAt,
+        action: { kind: "complete" as const },
+      };
+      yield* service.reviewTask(finish);
+      expect(yield* repository.getTask(pendingReview.id)).toMatchObject({
+        stage: "completed",
+        commentSyncedAt: null,
+        stateSyncedAt: null,
+      });
+      expect(
+        (yield* Effect.result(service.reviewTask({ ...finish, action: { kind: "stop" } })))._tag,
+      ).toBe("Failure");
+      latestAnswer = [
+        "```t3-evidence",
+        JSON.stringify({
+          observations: [],
+          location: "records.ts",
+          cause: "missing refresh",
+          reproduction: "",
+          failureSignal: "",
+          normal: "",
+          blocked: "",
+        }),
+        "```",
+        diagnosisReport,
+      ].join("\n");
+      const verified = {
+        ...pendingReview,
+        id: IssueAutomationTaskId.make("verified-report"),
+        issueKey: "verified-report",
+        steps: [],
+      };
+      yield* repository.upsertTask(verified);
+      yield* service.reviewTask({
+        taskId: verified.id,
+        updatedAt: verified.updatedAt,
+        action: { kind: "continue", messageId: runs[1]!.userMessageId },
+      });
+      const verifiedState = yield* whenSettled(verified.id);
+      expect(verifiedState.tasks.find((task) => task.id === verified.id)).toMatchObject({
+        stage: "completed",
+        diagnosisReport: latestAnswer,
+        commentSyncedAt: null,
+        stateSyncedAt: null,
+      });
+      latestAnswer = diagnosisReport;
+      const stopId = IssueAutomationTaskId.make("stop-history");
+      yield* repository.upsertTask({ ...pendingReview, id: stopId, primaryThreadId: null });
+      yield* service.reviewTask({
+        taskId: stopId,
+        updatedAt: pendingReview.updatedAt,
+        action: { kind: "stop" },
+      });
+      expect((yield* repository.getTask(stopId))?.stage).toBe("cancelled");
       const diagnosisComment = [
         "问题原因：保存记录后，列表仍显示旧数据。",
         "解决方案：建议在保存成功后刷新列表。",

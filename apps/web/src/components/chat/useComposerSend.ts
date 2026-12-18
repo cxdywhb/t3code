@@ -1,3 +1,4 @@
+import { issueAutomationEnvironment } from "~/state/issueAutomation";
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -27,6 +28,7 @@ import {
   type ComposerContextRecord,
   DEFAULT_MODEL,
   type EnvironmentId,
+  type IssueAutomationTask,
   type ModelSelection,
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
@@ -229,6 +231,7 @@ type UsageLimitsPanel = ReturnType<typeof useUsageLimitsPanel>;
 type TimelineFollow = ReturnType<typeof useTimelineFollow>;
 
 interface ComposerSendInput {
+  readonly issueFollowUp: IssueAutomationTask | undefined;
   readonly workspaceMissing?: boolean;
   readonly environmentId: EnvironmentId;
   readonly routeThreadKey: string;
@@ -415,6 +418,9 @@ export function useComposerSend(input: ComposerSendInput) {
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
   const clientSettingsHydrated = useClientSettingsHydrated();
+  const reviewTask = useAtomCommand(issueAutomationEnvironment.reviewTask, {
+    reportFailure: false,
+  });
   const startThreadTurn = useOrchestrationCommand(startComposerTurn, {
     reportFailure: false,
   });
@@ -1186,12 +1192,27 @@ export function useComposerSend(input: ComposerSendInput) {
     );
     const messageIdForSend = newMessageId();
     const messageCreatedAt = new Date().toISOString();
+    const followUp =
+      input.issueFollowUp?.primaryThreadId === threadIdForSend &&
+      freshArm === undefined &&
+      !multipleModelSelections &&
+      turnDispatchMode !== "steer" &&
+      !trimmed.startsWith("/")
+        ? input.issueFollowUp
+        : undefined;
     const outgoingMessageText = formatOutgoingPrompt({
       provider: ctxSelectedProvider,
       model: ctxSelectedModel,
       models: ctxSelectedProviderModels,
       effort: ctxSelectedPromptEffort,
-      text: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+      text: followUp
+        ? [
+            messageTextForSend,
+            "请结合以上补充材料继续本次诊断，沿用原报告格式，重新输出完整的 t3-evidence 和禅道评论小节。证据不足请填写 blocked。仅分析，不改代码、不写回禅道。",
+          ]
+            .filter(Boolean)
+            .join("\n\n")
+        : messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
     });
     if (
       isCurrentRouteThread() &&
@@ -1742,6 +1763,25 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (followUp) {
+          void reviewTask({
+            environmentId,
+            input: {
+              taskId: followUp.id,
+              updatedAt: followUp.updatedAt,
+              action: { kind: "continue", messageId: messageIdForSend },
+            },
+          }).then((result) => {
+            if (result._tag === "Failure") {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add({
+                type: "warning",
+                title: m(msg("Message sent, but the diagnosis could not resume.")),
+                description: error instanceof Error ? error.message : undefined,
+              });
+            }
+          });
+        }
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

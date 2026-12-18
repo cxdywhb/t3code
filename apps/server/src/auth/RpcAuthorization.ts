@@ -196,6 +196,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.issueAutomationTriggerPoll]: AuthOrchestrationOperateScope,
   [WS_METHODS.issueAutomationAnalyzeIssues]: AuthOrchestrationOperateScope,
   [WS_METHODS.issueAutomationCancelTask]: AuthOrchestrationOperateScope,
+  [WS_METHODS.issueAutomationReviewTask]: AuthOrchestrationOperateScope,
   [WS_METHODS.issueAutomationConfirmRepair]: AuthOrchestrationOperateScope,
   [WS_METHODS.issueAutomationWriteBack]: AuthSourceControlWriteScope,
   [WS_METHODS.prReviewListSkills]: AuthOrchestrationReadScope,

@@ -1,5 +1,7 @@
+import { IssueTaskActions } from "./IssueTaskActions";
 import { WORKSPACE_TAB_PANEL_CLASS } from "~/components/WorkspacePageHeader";
 import {
+  canReviewIssueTask,
   issueAutomationRepairTargetHead,
   type EnvironmentId,
   type IssueAutomationActionMode,
@@ -856,6 +858,14 @@ export function IssueAutomationInspectorContent({
                       <T>Cross-review Thread</T>
                     </Button>
                   ) : null}
+                  {canReviewIssueTask(activeTask) && (
+                    <IssueTaskActions
+                      inspector
+                      key={activeTask.id + activeTask.updatedAt}
+                      task={activeTask}
+                      environmentId={environmentId}
+                    />
+                  )}
                   {isTaskCancellable(activeTask) ? (
                     <Button
                       size="xs"

@@ -24,6 +24,7 @@ import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
 import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
+import { IssueConversation } from "../issueAutomation/IssueTaskActions";
 import { IssueTaskSummary } from "../issueAutomation/IssueTaskSummary";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { AssistantCitationSource } from "./AssistantCitationSource";
@@ -38,6 +39,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
+  const issue = use(IssueConversation);
   const gt = useGT();
   // The timeline holds a streaming message's row while only its text grows.
   const liveText = useAssistantMessageText(
@@ -113,7 +115,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             !ctx.findActive &&
             !row.message.streaming &&
             (row.showAssistantMeta || row.assistantMetaBelow) &&
-            (row.issueDisplayKey || /^## (禅道评论|问题根因分析)\s*$/m.test(messageText)) ? (
+            (row.issueDisplayKey ||
+              (issue?.task && issue.task.primaryRunId === row.message.runId) ||
+              /^## (禅道评论|问题根因分析)\s*$/m.test(messageText)) ? (
               <IssueTaskSummary
                 threadRef={ctx.threadRef}
                 runId={row.message.runId}

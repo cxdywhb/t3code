@@ -197,6 +197,13 @@ function createIssueAutomationAtoms() {
       onSettled: (target, registry) =>
         Effect.sync(() => registry.refresh(refreshState(target.environmentId))),
     }),
+    reviewTask: createEnvironmentRpcCommand(connectionAtomRuntime, {
+      label: "issue-automation:review-task",
+      tag: WS_METHODS.issueAutomationReviewTask,
+      scheduler,
+      onSettled: (target, registry) =>
+        Effect.sync(() => registry.refresh(refreshState(target.environmentId))),
+    }),
     confirmRepair: createEnvironmentRpcCommand(connectionAtomRuntime, {
       label: "issue-automation:confirm-repair",
       tag: WS_METHODS.issueAutomationConfirmRepair,
@@ -244,12 +251,15 @@ export function useIssueAutomationSupported(): boolean {
   return false;
 }
 
-export function useIssueAutomationLiveState(environmentId: EnvironmentId | null): {
+export function useIssueAutomationLiveState(
+  environmentId: EnvironmentId | null,
+  enabled = true,
+): {
   readonly snapshot: IssueAutomationStateSnapshot;
   readonly isLoading: boolean;
 } {
   const primaryId = usePrimaryEnvironmentId();
-  const targetEnvId = environmentId ?? primaryId;
+  const targetEnvId = enabled ? (environmentId ?? primaryId) : null;
 
   const streamed = useAtomValue(liveStreamSnapshotAtom(targetEnvId));
   const queried = useEnvironmentQuery(

@@ -3706,6 +3706,7 @@ const layerWsRpc = (
           [WS_METHODS.issueAutomationAnalyzeIssues]: (input) =>
             issueAutomation.analyzeIssues(input, canWriteToSourceControl),
           [WS_METHODS.issueAutomationCancelTask]: (input) => issueAutomation.cancelTask(input),
+          [WS_METHODS.issueAutomationReviewTask]: (input) => issueAutomation.reviewTask(input),
           [WS_METHODS.issueAutomationConfirmRepair]: (input) =>
             issueAutomation.confirmRepair(input),
           [WS_METHODS.issueAutomationWriteBack]: (input) => issueAutomation.writeBack(input),

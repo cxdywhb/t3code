@@ -266,6 +266,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   issueAutomation: Schema.optionalKey(Schema.Boolean),
   issueAutomationFeishuNotifications: Schema.optionalKey(Schema.Boolean),
   issueAutomationRuleScan: Schema.optionalKey(Schema.Boolean),
+  issueAutomationTaskReview: Schema.optionalKey(Schema.Boolean),
   issueAutomationRetry: Schema.optionalKey(Schema.Boolean),
   issueAutomationRepair: Schema.optionalKey(Schema.Boolean),
   issueAutomationResolveAfterCommit: Schema.optionalKey(Schema.Boolean),

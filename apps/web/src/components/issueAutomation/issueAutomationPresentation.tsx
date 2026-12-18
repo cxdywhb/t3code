@@ -335,7 +335,8 @@ export function StageBadge({
         <Badge variant="success" size={size}>
           {task?.repairConfirmedAt ? (
             <T>Repair confirmed</T>
-          ) : task?.actionMode === "diagnose_only" ? (
+          ) : task?.actionMode === "diagnose_only" &&
+            task.steps.at(-1)?.localReview !== "complete" ? (
             <T>Diagnosis complete</T>
           ) : (
             <T>Completed</T>

@@ -240,6 +240,7 @@ export const make = Effect.gen(function* () {
       issueAutomation: true,
       issueAutomationFeishuNotifications: true,
       issueAutomationRuleScan: true,
+      issueAutomationTaskReview: true,
       issueAutomationRetry: true,
       issueAutomationRepair: true,
       issueAutomationWorkspaceSync: true,

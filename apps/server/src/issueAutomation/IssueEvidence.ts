@@ -251,6 +251,7 @@ export function assessIssueEvidence(
   return {
     score,
     eligible,
+    diagnosed: root === 2 && !blocked,
     blocked,
     blocker,
     summary: `日志 ${log}/5，根因 ${root}/2，原故障 ${verified ? 2 : 0}/2，正常路径 ${normalPassed ? 1 : 0}/1`,

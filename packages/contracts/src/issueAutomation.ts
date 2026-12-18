@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 
 import {
   IsoDateTime,
+  MessageId,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
@@ -212,6 +213,8 @@ export const IssueAutomationStage = Schema.Literals([
 export type IssueAutomationStage = typeof IssueAutomationStage.Type;
 
 export const IssueAutomationStepLog = Schema.Struct({
+  evidenceRunId: Schema.optionalKey(RunId),
+  localReview: Schema.optionalKey(Schema.Literals(["complete", "stop", "continue"])),
   evidenceSources: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -653,6 +656,20 @@ export const IssueAutomationAnalyzeIssuesResult = Schema.Struct({
   tasks: Schema.Array(IssueAutomationTask),
 });
 export type IssueAutomationAnalyzeIssuesResult = typeof IssueAutomationAnalyzeIssuesResult.Type;
+
+export function canReviewIssueTask(task: IssueAutomationTask) {
+  return task.stage === "needs_human" && !task.workspaceSync && !task.repairOfTaskId;
+}
+
+export const IssueAutomationReviewTaskInput = Schema.Struct({
+  taskId: IssueAutomationTaskId,
+  updatedAt: IsoDateTime,
+  action: Schema.Union([
+    Schema.Struct({ kind: Schema.Literals(["complete", "stop"]) }),
+    Schema.Struct({ kind: Schema.Literal("continue"), messageId: MessageId }),
+  ]),
+});
+export type IssueAutomationReviewTaskInput = typeof IssueAutomationReviewTaskInput.Type;
 
 export const IssueAutomationCancelTaskInput = Schema.Struct({
   taskId: IssueAutomationTaskId,

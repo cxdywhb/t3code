@@ -25,6 +25,8 @@ import {
   type IssueAutomationAnalyzeIssuesInput,
   type IssueAutomationAnalyzeIssuesResult,
   type IssueAutomationConfirmRepairInput,
+  canReviewIssueTask,
+  type IssueAutomationReviewTaskInput,
   type IssueAutomationCancelTaskInput,
   type IssueAutomationConnector,
   type IssueAutomationDeleteConnectorInput,
@@ -607,6 +609,9 @@ export class IssueAutomationService extends Context.Service<
     readonly cancelTask: (
       input: IssueAutomationCancelTaskInput,
     ) => Effect.Effect<void, IssueAutomationError>;
+    readonly reviewTask: (
+      input: IssueAutomationReviewTaskInput,
+    ) => Effect.Effect<void, IssueAutomationError>;
     readonly confirmRepair: (
       input: IssueAutomationConfirmRepairInput,
     ) => Effect.Effect<void, IssueAutomationError>;
@@ -947,6 +952,8 @@ const make = Effect.gen(function* () {
     task: IssueAutomationTask,
     patch: Partial<IssueAutomationTask>,
     stepMessage?: {
+      readonly evidenceRunId?: RunId;
+      readonly localReview?: IssueAutomationTask["steps"][number]["localReview"];
       readonly evidenceSources?: NonNullable<
         IssueAutomationTask["steps"][number]["evidenceSources"]
       >;
@@ -963,6 +970,11 @@ const make = Effect.gen(function* () {
         if (expectedStage !== undefined && latest.stage !== expectedStage) return latest;
         if (latest.stage === "cancelled" && patch.workspaceSync) return latest;
         const nextStage = patch.stage ?? latest.stage;
+        const localReview =
+          expectedStage === "needs_human" &&
+          latest.updatedAt === task.updatedAt &&
+          canReviewIssueTask(latest) &&
+          stepMessage?.localReview;
         const confirmsRepair =
           (latest.repairOfTaskId !== undefined || latest.workspaceSync !== undefined) &&
           latest.stage === "needs_human" &&
@@ -973,6 +985,7 @@ const make = Effect.gen(function* () {
           nextStage !== latest.stage &&
           ((isTerminalStage(latest.stage) &&
             !confirmsRepair &&
+            !localReview &&
             !(
               latest.stage === "needs_human" &&
               nextStage === "writing_back" &&
@@ -1005,6 +1018,10 @@ const make = Effect.gen(function* () {
                   stage: stepMessage.stage ?? nextStage,
                   ...(stepMessage.modelLabel ? { modelLabel: stepMessage.modelLabel } : {}),
                   message: stepMessage.message,
+                  ...(localReview ? { localReview } : {}),
+                  ...(stepMessage.evidenceRunId
+                    ? { evidenceRunId: stepMessage.evidenceRunId }
+                    : {}),
                   ...(stepMessage.evidenceSources
                     ? { evidenceSources: stepMessage.evidenceSources }
                     : {}),
@@ -1272,6 +1289,7 @@ const make = Effect.gen(function* () {
       readonly runId: RunId;
       readonly messageId?: MessageId;
       readonly captureRepair?: boolean;
+      readonly priorEvidenceRuns?: ReadonlyArray<RunId>;
       readonly onUserInputPending: (notify?: boolean) => Effect.Effect<void>;
       readonly onResume?: (() => Effect.Effect<void>) | undefined;
       readonly onIdle?: (() => Effect.Effect<void, IssueAutomationError>) | undefined;
@@ -1397,7 +1415,11 @@ const make = Effect.gen(function* () {
           operation: MISSING_FINAL_REPORT,
           detail: "模型轮次已结束，但没有可核实的最终报告，请检查关联会话。",
         });
-      const evidenceRuns = new Set([...taskRunIds, terminalRun.id]);
+      const evidenceRuns = new Set([
+        ...(input.priorEvidenceRuns ?? []),
+        ...taskRunIds,
+        terminalRun.id,
+      ]);
       const runsById = new Map(projection.runs.map((run) => [run.id, run]));
       // A paused diagnosis resumes in a new run. Earlier unrelated attempts can share the same thread.
       for (const id of evidenceRuns) {
@@ -4471,6 +4493,9 @@ const make = Effect.gen(function* () {
         projectId,
         threadId,
         runId,
+        priorEvidenceRuns: task.steps.flatMap((step) =>
+          step.evidenceRunId ? [step.evidenceRunId] : [],
+        ),
         captureRepair:
           task.stage === "diagnosing" &&
           task.execution?.repairTarget !== undefined &&
@@ -4552,17 +4577,20 @@ const make = Effect.gen(function* () {
         );
       }
     }
+    const followUp = task.steps.some((step) => step.localReview === "continue");
+    const assessment = assessIssueEvidence(
+      solved.reportText,
+      sources,
+      solved.commands,
+      solved.lastChange,
+      solved.viewedImages,
+    );
     const localDiagnosis =
       !reviewing &&
       task.actionMode === "diagnose_only" &&
-      task.execution?.autoWriteComment === false &&
-      !assessIssueEvidence(
-        solved.reportText,
-        sources,
-        solved.commands,
-        solved.lastChange,
-        solved.viewedImages,
-      ).blocked;
+      (followUp
+        ? assessment.diagnosed && /^## (禅道评论|问题根因分析)\s*$/m.test(solved.reportText)
+        : task.execution?.autoWriteComment === false && !assessment.blocked);
     return yield* updateTaskState(
       task,
       {
@@ -4577,11 +4605,102 @@ const make = Effect.gen(function* () {
       {
         message: localDiagnosis
           ? "已在原会话完成诊断"
-          : "已恢复原轮次报告，请核实剩余的验证或平台写回。",
+          : followUp && task.actionMode === "diagnose_only"
+            ? "待补证：请核对本轮报告和现场证据，或继续补充资料。"
+            : "已恢复原轮次报告，请核实剩余的验证或平台写回。",
       },
       task.stage,
     );
   });
+
+  const reviewTask: IssueAutomationService["Service"]["reviewTask"] = Effect.fn(
+    "IssueAutomationService.reviewTask",
+  )(
+    function* ({ taskId, updatedAt, action }) {
+      const task = yield* repo.getTask(taskId).pipe(Effect.mapError(mapRepoErr("reviewTask")));
+      const stale = new IssueAutomationError({
+        operation: "reviewTask",
+        detail: "任务状态已变化，请刷新后核对本次执行记录。",
+      });
+      if (!task || !canReviewIssueTask(task) || task.updatedAt !== updatedAt) return yield* stale;
+      if (action.kind !== "continue") {
+        const complete = action.kind === "complete";
+        const stage = complete ? "completed" : "cancelled";
+        const updated = yield* updateTaskState(
+          task,
+          { stage, lastError: null },
+          {
+            localReview: action.kind,
+            message: complete
+              ? "已手动确认完成，仅更新本次任务状态。"
+              : "已手动中止本次任务，保留会话和记录。",
+          },
+          "needs_human",
+        );
+        if (updated.stage !== stage) return yield* stale;
+        return;
+      }
+
+      const { primaryThreadId: threadId, targetProjectId: projectId } = task;
+      if (
+        !threadId ||
+        !projectId ||
+        !task.primaryRunId ||
+        task.execution?.repairTarget ||
+        (yield* Ref.get(activeTaskFibers)).has(task.id)
+      )
+        return yield* stale;
+      const projection = yield* threadManagement
+        .getThreadProjection(threadId)
+        .pipe(Effect.mapError(mapRepoErr("reviewTask")));
+      const source = projection.runs.find((run) => run.id === task.primaryRunId);
+      const run = projection.runs.find((run) => run.userMessageId === action.messageId);
+      if (
+        projection.thread.projectId !== projectId ||
+        !source ||
+        !run ||
+        run.ordinal <= source.ordinal ||
+        !projection.messages.some(
+          (message) =>
+            message.id === action.messageId &&
+            message.role === "user" &&
+            message.createdBy === "user" &&
+            !message.delegatedCompletion,
+        )
+      )
+        return yield* stale;
+      const instanceKey = task.execution?.instanceKey ?? task.historicalInstanceKey;
+      if (!instanceKey) return yield* stale;
+      const history = yield* repo
+        .listIssueTasks(task.connectorId, task.issueKey, task.scopeId, instanceKey)
+        .pipe(Effect.mapError(mapRepoErr("reviewTask")));
+      if (
+        history.find((other) => other.primaryThreadId === threadId)?.id !== task.id ||
+        history.some((other) => other.id !== task.id && blocksNewTask(other))
+      )
+        return yield* stale;
+      const current = yield* updateTaskState(
+        task,
+        { stage: "diagnosing", primaryRunId: run.id, completedAt: null, lastError: null },
+        {
+          localReview: "continue",
+          evidenceRunId: source.id,
+          message: "已收到补充资料，正在原会话继续分析。",
+        },
+        "needs_human",
+      );
+      if (current.stage !== "diagnosing" || current.primaryRunId !== run.id) return yield* stale;
+      yield* trackTaskExecution(
+        current,
+        recoverModelRun(current, projectId, threadId, run.id).pipe(
+          Effect.asVoid,
+          Effect.ignoreCause({ log: true }),
+        ),
+      );
+    },
+    taskStarts.withPermits(1),
+    Effect.uninterruptible,
+  );
 
   yield* repo.listInterruptedTasks.pipe(
     Effect.flatMap((tasks) =>
@@ -5092,6 +5211,7 @@ const make = Effect.gen(function* () {
     triggerPoll,
     analyzeIssues,
     cancelTask,
+    reviewTask,
     confirmRepair,
     writeBack,
   });

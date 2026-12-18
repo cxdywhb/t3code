@@ -13,6 +13,7 @@ import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { StageBadge, TaskStageGlyph, WorkspaceSyncBadge } from "./issueAutomationPresentation";
 import { findReportTask, issueReviewStep, readIssueReport } from "./issueTaskSummary.logic";
+import { IssueTaskActions } from "./IssueTaskActions";
 import { openRepairDiff } from "./openRepairDiff";
 
 export function IssueTaskSummary({
@@ -101,6 +102,11 @@ function TaskReport({
   const gt = useGT();
   const navigate = useNavigate();
   const primary = usePrimaryEnvironmentId();
+  const openTask = () =>
+    void navigate({
+      to: "/issue-automation",
+      search: { task: task.id, issue: task.displayKey },
+    });
   const report = readIssueReport(text);
   const sync = task.workspaceSync;
   const preview =
@@ -115,8 +121,10 @@ function TaskReport({
     writeBack: gt`ZenTao sync failed. Check the task before retrying.`,
     review: gt`Review the report and next steps`,
   };
-  const note =
-    step === "evidence" && report.blocked
+  const last = task.steps.at(-1);
+  const note = last?.localReview
+    ? last.message
+    : step === "evidence" && report.blocked
       ? report.blocked
       : task.lastError || (step ? sync?.message || task.steps.at(-1)?.message : null);
   const unknown = gt`Not recorded`;
@@ -129,13 +137,23 @@ function TaskReport({
           <TaskStageGlyph stage={task.stage} />
           <span className="font-medium">{task.displayKey}</span>
           <StageBadge stage={task.stage} task={task} size="default" />
+          {primary === threadRef.environmentId && step !== "commit" ? (
+            <div className="ms-auto">
+              <Button size="xs" variant="ghost" onClick={openTask}>
+                {gt`Open task`}
+              </Button>
+            </div>
+          ) : null}
           {sync || task.execution?.repairPreparation ? <WorkspaceSyncBadge task={task} /> : null}
           {sync ? (
             <code className="min-w-0 text-xs text-muted-foreground">{sync.branch}</code>
           ) : null}
         </div>
+        <div className="font-medium">{task.issueTitle}</div>
         {step || note ? (
-          <div className="space-y-1 border-s-2 border-warning ps-3">
+          <div
+            className={step ? "space-y-1 border-s-2 border-warning ps-3" : "text-muted-foreground"}
+          >
             {step ? <p className="font-medium">{instructions[step]}</p> : null}
             {note ? <p className="whitespace-pre-wrap text-muted-foreground">{note}</p> : null}
           </div>
@@ -165,34 +183,24 @@ function TaskReport({
             <T>ZenTao status</T> · {task.stateSyncedAt ? synced : notSynced}
           </span>
         </div>
-        {preview || primary === threadRef.environmentId ? (
-          <div className="flex flex-wrap items-center gap-2">
-            {preview ? (
-              <Button
-                size="xs"
-                variant="outline"
-                onClick={() => openRepairDiff(threadRef, preview)}
-              >
-                <FileDiffIcon />
-                <T>Review changes</T>
-              </Button>
-            ) : null}
-            {primary === threadRef.environmentId ? (
-              <Button
-                size="xs"
-                variant={step ? "default" : "outline"}
-                onClick={() =>
-                  void navigate({
-                    to: "/issue-automation",
-                    search: { task: task.id, issue: task.displayKey },
-                  })
-                }
-              >
-                {step === "commit" ? gt`Review commit` : gt`Open task`}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <IssueTaskActions
+            key={task.updatedAt}
+            environmentId={threadRef.environmentId}
+            task={task}
+          />
+          {preview ? (
+            <Button size="xs" variant="outline" onClick={() => openRepairDiff(threadRef, preview)}>
+              <FileDiffIcon />
+              <T>Review changes</T>
+            </Button>
+          ) : null}
+          {primary === threadRef.environmentId && step === "commit" ? (
+            <Button size="xs" variant="default" onClick={openTask}>
+              {gt`Review commit`}
+            </Button>
+          ) : null}
+        </div>
       </div>
       <div className="divide-y divide-border/60 border-t border-border/60 px-3 sm:px-4">
         <ReportSection label={gt`Full report`}>{children}</ReportSection>

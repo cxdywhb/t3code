@@ -258,6 +258,7 @@ import {
   IssueAutomationAnalyzeIssuesInput,
   IssueAutomationAnalyzeIssuesResult,
   IssueAutomationCancelTaskInput,
+  IssueAutomationReviewTaskInput,
   IssueAutomationConfirmRepairInput,
   IssueAutomationConnector,
   IssueAutomationDeleteConnectorInput,
@@ -861,6 +862,7 @@ export const WS_METHODS = {
   issueAutomationTriggerPoll: "issueAutomation.triggerPoll",
   issueAutomationAnalyzeIssues: "issueAutomation.analyzeIssues",
   issueAutomationCancelTask: "issueAutomation.cancelTask",
+  issueAutomationReviewTask: "issueAutomation.reviewTask",
   issueAutomationConfirmRepair: "issueAutomation.confirmRepair",
   issueAutomationWriteBack: "issueAutomation.writeBack",
 
@@ -1932,6 +1934,12 @@ const WsIssueAutomationAnalyzeIssuesRpc = Rpc.make(WS_METHODS.issueAutomationAna
 
 const WsIssueAutomationCancelTaskRpc = Rpc.make(WS_METHODS.issueAutomationCancelTask, {
   payload: IssueAutomationCancelTaskInput,
+  success: Schema.Void,
+  error: IssueAutomationRpcError,
+});
+
+const WsIssueAutomationReviewTaskRpc = Rpc.make(WS_METHODS.issueAutomationReviewTask, {
+  payload: IssueAutomationReviewTaskInput,
   success: Schema.Void,
   error: IssueAutomationRpcError,
 });
@@ -3365,6 +3373,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsIssueAutomationTriggerPollRpc,
   WsIssueAutomationAnalyzeIssuesRpc,
   WsIssueAutomationCancelTaskRpc,
+  WsIssueAutomationReviewTaskRpc,
   WsIssueAutomationConfirmRepairRpc,
   WsIssueAutomationWriteBackRpc,
   WsPrReviewListSkillsRpc,
