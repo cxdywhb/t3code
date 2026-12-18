@@ -95,10 +95,12 @@ export function tailscaleEnvironment(platform: NodeJS.Platform, env: NodeJS.Proc
   return platform === "darwin" ? { ...env, TAILSCALE_BE_CLI: "1" } : env;
 }
 
-const make = Effect.gen(function* () {
+// 将可执行文件的选择与通道生命周期分开，独立 CLI 可通过 PATH 解析。
+export const makeFunnel = Effect.fnUntraced(function* (cli: string) {
   const platform = yield* HostProcess.Platform;
-  const cli = executable(platform);
-  const env = tailscaleEnvironment(platform, yield* HostProcess.Environment);
+  const environment = yield* HostProcess.Environment;
+  // 桌面端会在服务启动后更新 PATH，每次调用都从原环境读取最新值。
+  const childEnv = () => tailscaleEnvironment(platform, environment);
   const config = yield* ServerConfig;
   const policy = yield* ManagedPolicy.ManagedPolicy;
   const allowed =
@@ -149,7 +151,7 @@ const make = Effect.gen(function* () {
     const processHandle = NodeChildProcess.spawn(
       cli,
       ["funnel", "--https=8443", `http://127.0.0.1:${address.port}`],
-      { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+      { env: childEnv(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
     );
     child = processHandle;
     const failed = () => {
@@ -190,9 +192,14 @@ const make = Effect.gen(function* () {
       await NodeFSP.rm(marker, { force: true });
     } else if (allowed && target && !child) {
       const run = NodeUtil.promisify(NodeChildProcess.execFile);
-      const options = { env, timeout: 5000, maxBuffer: 4 * 1024 * 1024, windowsHide: true };
+      const options = () => ({
+        env: childEnv(),
+        timeout: 5000,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+      });
       // 未登录时部分版本以非零状态退出，但仍会返回可用的 JSON 状态。
-      const info = await run(cli, ["status", "--json"], options).catch((error: unknown) => {
+      const info = await run(cli, ["status", "--json"], options()).catch((error: unknown) => {
         if (
           error instanceof Error &&
           "stdout" in error &&
@@ -205,7 +212,7 @@ const make = Effect.gen(function* () {
       const state = JSON.parse(info.stdout);
       if (state.BackendState !== "Running") status = "offline";
       else if (action === "enable_funnel" || status === "failed") {
-        const routes = await run(cli, ["serve", "status", "--json"], options);
+        const routes = await run(cli, ["serve", "status", "--json"], options());
         if (/"(?:[^"]*:)?8443"\s*:/.test(routes.stdout)) throw new Error("Port in use");
         if (action === "enable_funnel") await start(target);
         else status = "available";
@@ -245,7 +252,11 @@ const make = Effect.gen(function* () {
       }).pipe(lock.withPermits(1)),
   };
 });
-export class FeishuFunnel extends Context.Service<FeishuFunnel, Effect.Success<typeof make>>()(
-  "t3/feishuBase/FeishuFunnel",
-) {}
-export const layer = Layer.effect(FeishuFunnel, make);
+export class FeishuFunnel extends Context.Service<
+  FeishuFunnel,
+  Effect.Success<ReturnType<typeof makeFunnel>>
+>()("t3/feishuBase/FeishuFunnel") {}
+export const layer = Layer.effect(
+  FeishuFunnel,
+  Effect.flatMap(HostProcess.Platform, (platform) => makeFunnel(executable(platform))),
+);
