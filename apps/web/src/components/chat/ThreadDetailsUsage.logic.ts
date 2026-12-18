@@ -12,10 +12,11 @@ import {
   displayLimitWindows,
   hubRoutes,
   instanceHubs,
+  isPerAccountDashboardDriver,
   sortUsageWindows,
   type LimitPoolWindow,
 } from "@t3tools/shared/usageLimits";
-import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
+import { limitAccountEmailPrefix, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 
 export type ThreadDetailsLimits =
   | { readonly kind: "instance"; readonly limits: ServerProviderUsageLimits }
@@ -124,4 +125,41 @@ export function poolSources(window: Pick<LimitPoolWindow, "members">) {
   );
   const signedIn = window.members.some(({ account }) => account.environments.length > 0);
   return { hubs: [...new Set(hubs)], signedIn };
+}
+
+export function resolveThreadDetailsAccountBadge(input: {
+  readonly driver: ServerProvider["driver"] | undefined;
+  readonly label: string;
+  readonly accountLabel: string | undefined;
+  readonly pool: LimitPoolWindow | null;
+  readonly provider: ServerProvider | undefined;
+  readonly limits: ServerProviderUsageLimits | undefined;
+}): string | undefined {
+  if (!input.driver || !isPerAccountDashboardDriver(input.driver) || input.accountLabel) {
+    return undefined;
+  }
+  const source = input.pool
+    ? input.pool.columns.length === 1 && input.pool.members.length === 1
+      ? {
+          email: input.pool.members[0]?.account.email,
+          accountEmailPrefix: input.pool.members[0]?.account.limits.accountEmailPrefix,
+        }
+      : undefined
+    : {
+        email: input.provider?.auth.email,
+        accountEmailPrefix:
+          input.limits?.accountEmailPrefix ?? input.provider?.usageLimits?.accountEmailPrefix,
+      };
+  if (!source) return undefined;
+  const prefix = limitAccountEmailPrefix(source);
+  if (!prefix) return undefined;
+  const normalizedLabel = input.label.trim().toLowerCase();
+  const normalizedEmail = source.email?.trim().toLowerCase();
+  if (
+    normalizedLabel === prefix.toLowerCase() ||
+    (normalizedEmail !== undefined && normalizedLabel === normalizedEmail)
+  ) {
+    return undefined;
+  }
+  return prefix;
 }

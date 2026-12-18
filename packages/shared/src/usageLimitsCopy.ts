@@ -56,6 +56,15 @@ export function dashboardLimitWindowLabel(pool: LimitPoolWindow, resolve: M): st
   return pool.label;
 }
 
+export function limitAccountEmailPrefix(input: {
+  readonly email?: string | undefined;
+  readonly accountEmailPrefix?: string | undefined;
+}): string | undefined {
+  const explicit = input.accountEmailPrefix?.trim();
+  if (explicit) return explicit;
+  return input.email?.trim().match(/^([^@]+)@[^@]+$/)?.[1];
+}
+
 export function limitDashboardAccountTitle(
   pool: LimitPool,
   providerLabel: string,
@@ -63,7 +72,10 @@ export function limitDashboardAccountTitle(
 ) {
   const account = isPerAccountDashboardDriver(pool.driver) ? pool.accounts[0] : undefined;
   const email = account?.email?.trim();
-  const emailPrefix = account?.limits.accountEmailPrefix ?? email?.match(/^([^@]+)@[^@]+$/)?.[1];
+  const emailPrefix = limitAccountEmailPrefix({
+    email,
+    accountEmailPrefix: account?.limits.accountEmailPrefix,
+  });
   const configuredName = account?.displayName;
   const displayName =
     pool.driver === "antigravity"

@@ -33,6 +33,7 @@ import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { providerClients } from "../settings/providerDriverMeta";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -47,6 +48,7 @@ import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import {
   nextPoolReset,
   poolSources,
+  resolveThreadDetailsAccountBadge,
   resolveThreadDetailsLimits,
   resolveThreadHttpQuotas,
 } from "./ThreadDetailsUsage.logic";
@@ -185,13 +187,22 @@ export function ThreadDetailsUsage({
             (driver === provider?.driver && !pool && provider?.displayName?.trim()) ||
             (driver ? (providerClients.get(driver)?.label ?? driver) : gt`Usage limits`);
           const count = pool?.columns.length ?? 1;
+          const accountBadge = resolveThreadDetailsAccountBadge({
+            driver,
+            label,
+            accountLabel,
+            pool,
+            provider,
+            limits: resolved?.kind === "instance" ? resolved.limits : undefined,
+          });
           const [weekly] = weeklyLimits;
+          const isOpen = !(collapsed[key] ?? Boolean(weekly));
           const summary = weekly ? [weekly] : limits.length > 3 ? limits.slice(0, 2) : limits;
           const overflow = (weekly ? weeklyLimits : limits).length - summary.length;
           return (
             <Collapsible
               key={key}
-              open={!(collapsed[key] ?? Boolean(weekly))}
+              open={isOpen}
               onOpenChange={(open) =>
                 setCollapsed((current) => ({ ...collapsedGroups(current), [key]: !open }))
               }
@@ -205,8 +216,12 @@ export function ThreadDetailsUsage({
                     iconClassName="size-4"
                   />
                 ) : null}
-                <span className="flex min-w-0 items-baseline gap-1.5">
-                  <span className="truncate">{label}</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className={cn("truncate", isOpen && accountBadge && "max-w-[60%] shrink-0")}
+                  >
+                    {label}
+                  </span>
                   {weekly ? (
                     <span className="truncate text-xs font-normal text-muted-foreground group-aria-expanded/limits:hidden">
                       {weekly.reading.window.label}
@@ -228,6 +243,15 @@ export function ThreadDetailsUsage({
                         )}`,
                       )}
                     </span>
+                  ) : isOpen && accountBadge ? (
+                    <Badge
+                      variant="outline"
+                      size="sm"
+                      title={accountBadge}
+                      className="min-w-0 shrink"
+                    >
+                      <span className="truncate">{accountBadge}</span>
+                    </Badge>
                   ) : null}
                 </span>
                 <span className="ms-auto flex shrink-0 items-center gap-2">
