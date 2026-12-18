@@ -1,7 +1,6 @@
 import {
   ISSUE_AUTOMATION_HISTORY_PAGE_SIZE,
   IssueAutomationStage,
-  issueAutomationRepairPreviewRange,
   issueAutomationRepairTargetHead,
   issueAutomationRepairIntent,
 } from "@t3tools/contracts";
@@ -81,8 +80,7 @@ import {
   WorkspacePageTitle,
 } from "~/components/WorkspacePageHeader";
 import { isElectron } from "~/env";
-import { useDiffPanelStore } from "~/diffPanelStore";
-import { useRightPanelStore } from "~/rightPanelStore";
+import { openRepairDiff } from "./openRepairDiff";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { useNowMinute } from "~/hooks/useNowMinute";
@@ -212,7 +210,13 @@ function TaskDurationBadge({
   );
 }
 
-export function IssueAutomationPage() {
+export function IssueAutomationPage({
+  initialTaskId,
+  initialQuery,
+}: {
+  initialTaskId?: string | undefined;
+  initialQuery?: string | undefined;
+}) {
   const gt = useGT();
   const m = useMessages();
   const locale = useLocale();
@@ -260,8 +264,10 @@ export function IssueAutomationPage() {
 
   const [historyPage, setHistoryPage] = useState(0);
   const [fromAnalytics, setFromAnalytics] = useState(false);
-  const activeTab = prefs.activeTab;
+  const [fromChat, setFromChat] = useState(Boolean(initialTaskId));
+  const activeTab = fromChat ? "runs" : prefs.activeTab;
   const setActiveTab = (next: WorkbenchTab) => {
+    setFromChat(false);
     setFromAnalytics(false);
     setHistoryPage(0);
     setPrefs((prev) => ({ ...prev, activeTab: next }));
@@ -322,7 +328,7 @@ export function IssueAutomationPage() {
     sortedConnectorScopes.find((s) => s.id === effectiveScopeId)?.name ?? effectiveScopeId;
 
   const browseType = issueKey ? "all" : prefs.browseType;
-  const runFilter = prefs.runFilter;
+  const runFilter = fromChat ? "all" : prefs.runFilter;
   const analyticsRange = prefs.analyticsRange;
   const analyticsScopeMode = prefs.analyticsScopeMode;
   const inspectorWidth = Math.max(
@@ -331,7 +337,7 @@ export function IssueAutomationPage() {
   );
 
   const [page, setPage] = useState(1);
-  const [runQuery, setRunQuery] = useState("");
+  const [runQuery, setRunQuery] = useState(initialQuery ?? "");
   const [runProject, setRunProject] = useState<IssueAutomationHistoryInput["project"]>(undefined);
   const showAnalytics = activeTab === "analytics" || (activeTab === "runs" && fromAnalytics);
   const nowMs = Date.parse(`${useNowMinute()}:00Z`);
@@ -499,9 +505,11 @@ export function IssueAutomationPage() {
     scope: string;
     keys: ReadonlyArray<string>;
   } | null>(null);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<InspectorSubTab>("detail");
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(initialTaskId ?? null);
+  const [inspectorOpen, setInspectorOpen] = useState(Boolean(initialTaskId));
+  const [inspectorTab, setInspectorTab] = useState<InspectorSubTab>(
+    initialTaskId ? "trace" : "detail",
+  );
   const [isDraggingInspector, setIsDraggingInspector] = useState(false);
 
   const [connectorModalOpen, setConnectorModalOpen] = useState(false);
@@ -668,7 +676,8 @@ export function IssueAutomationPage() {
 
   const handleSelectRunFilter = (nextFilter: RunStatusFilter) => {
     setHistoryPage(0);
-    setPrefs((prev) => ({ ...prev, runFilter: nextFilter }));
+    setFromChat(false);
+    setPrefs((prev) => ({ ...prev, activeTab: "runs", runFilter: nextFilter }));
   };
 
   const handleSelectAnalyticsRange = (nextRange: AnalyticsTimeRange) => {
@@ -728,13 +737,14 @@ export function IssueAutomationPage() {
         null)
       : (snapshot.tasks.find((task) => task.id === selectedIssueSummary?.latestTaskId) ?? null);
   const inspectingRun = selectedTaskId !== null;
+  const detailIssueKey = inspectingRun ? activeTask?.issueKey : selectedIssueKey;
   const detailConnectorId = inspectingRun ? activeTask?.connectorId : activeConnector?.id;
   const detailScopeId = inspectingRun ? (activeTask?.scopeId ?? "") : effectiveScopeId;
   const remoteDetailQuery = useEnvironmentQuery(
     environmentId !== null &&
       detailConnectorId !== undefined &&
       detailScopeId.length > 0 &&
-      selectedIssueKey !== null &&
+      detailIssueKey != null &&
       inspectorOpen
       ? issueAutomationEnvironment.remoteIssueDetail({
           environmentId,
@@ -745,7 +755,7 @@ export function IssueAutomationPage() {
               : {}),
             connectorId: detailConnectorId,
             scopeId: detailScopeId,
-            issueKey: selectedIssueKey,
+            issueKey: detailIssueKey,
           },
         })
       : null,
@@ -824,12 +834,7 @@ export function IssueAutomationPage() {
   const openThread = (threadId: ThreadId, sync?: IssueAutomationWorkspaceSync) => {
     if (!environmentId) return;
     const ref = scopeThreadRef(environmentId, threadId);
-    if (sync) {
-      useDiffPanelStore
-        .getState()
-        .selectCommit(ref, sync.repair, null, issueAutomationRepairPreviewRange(sync));
-      useRightPanelStore.getState().open(ref, "diff");
-    }
+    if (sync) openRepairDiff(ref, sync);
     const params = buildThreadRouteParams(ref);
     void navigate({
       to: "/$environmentId/$threadId",

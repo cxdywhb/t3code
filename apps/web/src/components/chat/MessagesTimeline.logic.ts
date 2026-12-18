@@ -18,6 +18,7 @@ import {
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
+import { readLegacyIssueAutomationSummary } from "@t3tools/shared/legacyIssueAutomationSummary";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
 import {
   IDLE_COMPACTING_LABELS,
@@ -703,6 +704,7 @@ type MessagesTimelineRowContent =
       createdAt: string;
       message: ChatMessage;
       projectedItem?: OrchestrationV2ProjectedTurnItem;
+      issueDisplayKey?: string | undefined;
       showAssistantMeta: boolean;
       /** The footer moved to an assistant-meta row below this run's trailing rows. */
       assistantMetaBelow?: boolean;
@@ -1970,7 +1972,13 @@ export function deriveMessagesTimelineRows(
 ): MessagesTimelineRow[] {
   const timelineEntries = timelineRowEntries(input);
   const embeddedResultRunIds = new Set<RunId>();
+  const issueByRun = new Map<RunId, string>();
   for (const entry of timelineEntries) {
+    if (entry.kind === "message" && entry.message.role === "user" && entry.message.runId) {
+      const issue =
+        entry.message.context?.issueAutomation ?? readLegacyIssueAutomationSummary(entry.message);
+      if (issue && issue.mode !== "review") issueByRun.set(entry.message.runId, issue.issueKey);
+    }
     if ((entry.kind === "html-render" || entry.kind === "mcp-app") && entry.runId !== null) {
       embeddedResultRunIds.add(entry.runId);
     }
@@ -2810,6 +2818,9 @@ export function deriveMessagesTimelineRows(
       ...(timelineEntry.projectedItem === undefined
         ? {}
         : { projectedItem: timelineEntry.projectedItem }),
+      ...(showAssistantMeta && timelineEntry.message.runId && issueByRun.size
+        ? { issueDisplayKey: issueByRun.get(timelineEntry.message.runId) }
+        : {}),
       showAssistantMeta,
       suppressEmptyResponse:
         timelineEntry.message.role === "assistant" &&
@@ -3442,6 +3453,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.message === bm.message &&
         a.projectedItem === bm.projectedItem &&
+        a.issueDisplayKey === bm.issueDisplayKey &&
         a.showAssistantMeta === bm.showAssistantMeta &&
         a.assistantMetaBelow === bm.assistantMetaBelow &&
         a.suppressEmptyResponse === bm.suppressEmptyResponse &&

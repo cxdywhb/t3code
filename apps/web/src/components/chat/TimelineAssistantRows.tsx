@@ -24,6 +24,7 @@ import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
 import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
+import { IssueTaskSummary } from "../issueAutomation/IssueTaskSummary";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
@@ -50,6 +51,42 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
       ? gt`(empty response)`
       : text;
 
+  const markdown = (
+    <ChatMarkdown
+      text={messageText}
+      renderInsights
+      previewMarkdownFences
+      cwd={ctx.markdownCwd}
+      agentDirectories={() => {
+        const { threadRef, markdownCwd } = ctx;
+        const reply = row.projectedItem;
+        if (!threadRef || !reply || !markdownCwd) return [];
+        const items = readThreadTurnItems(threadRef);
+        const visited = agentWorkingDirectories(items, reply, markdownCwd);
+        return [
+          () => visited,
+          async () =>
+            agentDelegateWorktrees(
+              items,
+              reply,
+              [markdownCwd, ...visited],
+              await readEnvironmentThreadsWithFamily(threadRef.environmentId, reply.sourceThreadId),
+            ),
+        ];
+      }}
+      threadRef={ctx.threadRef ?? undefined}
+      isStreaming={Boolean(row.message.streaming)}
+      streamingId={row.message.id}
+      lineBreaks={shouldPreserveAssistantLineBreaks(messageText)}
+      skills={ctx.skills}
+      headingLevelOffset={MESSAGE_HEADING_LEVEL}
+      onUseArtifactTemplate={ctx.onUseArtifactTemplate}
+      onRunShellCommand={ctx.onRunShellCommand}
+      onImageExpand={ctx.onImageExpand}
+      mediaSizes={row.message.mediaSizes}
+    />
+  );
+
   return (
     <>
       <div className="relative min-w-0 px-1 py-0.5">
@@ -72,42 +109,22 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             request={ctx.citationRequest}
             listRef={ctx.listRef}
           >
-            <ChatMarkdown
-              text={messageText}
-              renderInsights
-              previewMarkdownFences
-              cwd={ctx.markdownCwd}
-              agentDirectories={() => {
-                const { threadRef, markdownCwd } = ctx;
-                const reply = row.projectedItem;
-                if (!threadRef || !reply || !markdownCwd) return [];
-                const items = readThreadTurnItems(threadRef);
-                const visited = agentWorkingDirectories(items, reply, markdownCwd);
-                return [
-                  () => visited,
-                  async () =>
-                    agentDelegateWorktrees(
-                      items,
-                      reply,
-                      [markdownCwd, ...visited],
-                      await readEnvironmentThreadsWithFamily(
-                        threadRef.environmentId,
-                        reply.sourceThreadId,
-                      ),
-                    ),
-                ];
-              }}
-              threadRef={ctx.threadRef ?? undefined}
-              isStreaming={Boolean(row.message.streaming)}
-              streamingId={row.message.id}
-              lineBreaks={shouldPreserveAssistantLineBreaks(messageText)}
-              skills={ctx.skills}
-              headingLevelOffset={MESSAGE_HEADING_LEVEL}
-              onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-              onRunShellCommand={ctx.onRunShellCommand}
-              onImageExpand={ctx.onImageExpand}
-              mediaSizes={row.message.mediaSizes}
-            />
+            {ctx.threadRef &&
+            !ctx.findActive &&
+            !row.message.streaming &&
+            (row.showAssistantMeta || row.assistantMetaBelow) &&
+            (row.issueDisplayKey || /^## (禅道评论|问题根因分析)\s*$/m.test(messageText)) ? (
+              <IssueTaskSummary
+                threadRef={ctx.threadRef}
+                runId={row.message.runId}
+                issueDisplayKey={row.issueDisplayKey}
+                text={messageText}
+              >
+                {markdown}
+              </IssueTaskSummary>
+            ) : (
+              markdown
+            )}
           </AssistantCitationSource>
         </div>
         {!row.showAssistantMeta &&
