@@ -90,8 +90,15 @@ function executable(platform: NodeJS.Platform) {
   return platform === "darwin" && NodeFS.existsSync(mac) ? mac : "tailscale";
 }
 
+// macOS 桌面进程没有终端，Tailscale 可能误启动图形界面。只为子进程指定命令行模式。
+export function tailscaleEnvironment(platform: NodeJS.Platform, env: NodeJS.ProcessEnv) {
+  return platform === "darwin" ? { ...env, TAILSCALE_BE_CLI: "1" } : env;
+}
+
 const make = Effect.gen(function* () {
-  const cli = executable(yield* HostProcess.Platform);
+  const platform = yield* HostProcess.Platform;
+  const cli = executable(platform);
+  const env = tailscaleEnvironment(platform, yield* HostProcess.Environment);
   const config = yield* ServerConfig;
   const policy = yield* ManagedPolicy.ManagedPolicy;
   const allowed =
@@ -142,7 +149,7 @@ const make = Effect.gen(function* () {
     const processHandle = NodeChildProcess.spawn(
       cli,
       ["funnel", "--https=8443", `http://127.0.0.1:${address.port}`],
-      { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+      { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
     );
     child = processHandle;
     const failed = () => {
@@ -183,7 +190,7 @@ const make = Effect.gen(function* () {
       await NodeFSP.rm(marker, { force: true });
     } else if (allowed && target && !child) {
       const run = NodeUtil.promisify(NodeChildProcess.execFile);
-      const options = { timeout: 5000, maxBuffer: 4 * 1024 * 1024, windowsHide: true };
+      const options = { env, timeout: 5000, maxBuffer: 4 * 1024 * 1024, windowsHide: true };
       // 未登录时部分版本以非零状态退出，但仍会返回可用的 JSON 状态。
       const info = await run(cli, ["status", "--json"], options).catch((error: unknown) => {
         if (

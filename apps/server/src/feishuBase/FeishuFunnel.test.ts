@@ -2,7 +2,7 @@
 import * as NodeHttp from "node:http";
 import { WEBHOOK_MAX_BODY_BYTES } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
-import { createFeishuIngress } from "./FeishuFunnel.ts";
+import { createFeishuIngress, tailscaleEnvironment } from "./FeishuFunnel.ts";
 
 // 使用真实的回环端口验证公网入口，避免依赖公网、账号或已有任务。
 async function listen(server: NodeHttp.Server) {
@@ -63,4 +63,12 @@ it("forwards only Feishu POSTs and preserves the signed body without relay crede
   expect(received[1]?.body).toBe(body);
   expect(received[0]?.headers.cookie).toBeUndefined();
   expect(received[0]?.headers["x-t3-relay-delivery-id"]).toBeUndefined();
+});
+
+it("forces Tailscale CLI mode only for macOS child processes", () => {
+  const env = { PATH: "/usr/bin", TAILSCALE_BE_CLI: "0" };
+  expect(tailscaleEnvironment("darwin", env)).toEqual({ PATH: "/usr/bin", TAILSCALE_BE_CLI: "1" });
+  expect(env.TAILSCALE_BE_CLI).toBe("0");
+  expect(tailscaleEnvironment("linux", env)).toBe(env);
+  expect(tailscaleEnvironment("win32", env)).toBe(env);
 });
