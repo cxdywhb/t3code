@@ -74,6 +74,7 @@ import { IssueAutomationRepairSyncDialog } from "./IssueAutomationRepairSyncDial
 import {
   cleanIssueText,
   formatIssueNumber,
+  formatIssueSteps,
   isStageActive,
   isTaskCancellable,
   RemoteIssueStatusGlyph,
@@ -676,7 +677,7 @@ export function IssueAutomationInspectorContent({
                     <PullRequestMarkdown
                       text={
                         issueDetail.stepsMarkdown.trim().length > 0
-                          ? issueDetail.stepsMarkdown
+                          ? formatIssueSteps(issueDetail.stepsMarkdown)
                           : gt`_No reproduction steps provided._`
                       }
                       cwd={cwd}

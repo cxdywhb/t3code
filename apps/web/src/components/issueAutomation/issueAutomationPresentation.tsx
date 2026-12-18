@@ -29,6 +29,46 @@ export function cleanIssueText(input: string): string {
     .replace(/&amp;/gi, "&");
 }
 
+const ISSUE_STEP_HEADING =
+  /^(?:\*\*\s*)?【(前置条件|复现步骤|重现步骤|预期结果|实测结果|实际结果|复现概率|概率)】(?:\s*\*\*)?$/;
+
+export function formatIssueSteps(markdown: string): string {
+  if (!markdown.includes("【")) return markdown;
+
+  // ZenTao's rich text indentation can turn whole sections into Markdown code blocks.
+  let inSection = false;
+  let fence = "";
+  return markdown
+    .split("\n")
+    .map((line, index, lines) => {
+      const text = line.trim();
+      const marker = /^`{3,}|^~{3,}/.exec(text)?.[0];
+      if (fence) {
+        if (marker === text && marker.startsWith(fence)) fence = "";
+        return line;
+      }
+      if (marker) {
+        fence = marker;
+        return line;
+      }
+
+      const heading = ISSUE_STEP_HEADING.exec(text);
+      if (heading) {
+        inSection = true;
+        const before = lines[index - 1]?.trim() ? "\n" : "";
+        const after = lines[index + 1]?.trim() ? "\n" : "";
+        return `${before}**【${heading[1]}】**${after}`;
+      }
+      // Leave existing Markdown lists and their nested content alone.
+      if (/^ {0,3}(?:(?:#{1,6}|[-+*]|\d{1,9}[.)])\s|(?:\*\*)?【)/.test(line)) inSection = false;
+      if (!inSection) return line;
+      return line
+        .replace(/^\s+(?=\p{Script=Han}|\d{1,9}[.)]\s)/u, "")
+        .replace(/^\s*(\d{1,9})(?:[、．）]|[.)](?=\p{Script=Han}))\s*/u, "$1. ");
+    })
+    .join("\n");
+}
+
 export function formatIssueNumber(displayKey: string, fallbackKey?: string): string {
   const normalized = displayKey.replace(/^bug\s+/i, "").trim();
   if (normalized.length > 0) {
